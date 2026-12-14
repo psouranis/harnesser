@@ -1,6 +1,6 @@
 # Harnesser
 
-![Harnesser — TUI, Dracula theme](docs/screenshot-0.0.1.png)
+![Harnesser — TUI, Dracula theme](docs/screenshot.png)
 
 Give every task an OpenCode profile: agents, commands, skills, plugins, MCP
 servers, and built-in tools — toggled per profile, launched isolated. One

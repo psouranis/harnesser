@@ -1,0 +1,14 @@
+{
+  "protocol": 1,
+  "suite": "hard",
+  "suite_path": "evals/hard.json",
+  "profile": "lean",
+  "model": "local/qwen4",
+  "opencode_version": "opencode v2.5.1",
+  "started_at_unix": 1797261188,
+  "repeat": 3,
+  "auto": true,
+  "timeout_secs": 300,
+  "profile_dir": "/home/panagiotis/.cache/harnesser/opencode/lean",
+  "overrides_path": "/home/panagiotis/.cache/harnesser/opencode/lean/overrides.json"
+}

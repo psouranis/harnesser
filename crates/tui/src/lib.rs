@@ -51,7 +51,6 @@ enum Mode {
     RenameProfile,
     ConfirmDeleteProfile,
     ConfirmClone,
-    PluginModes,
     Harness,
 }
 
@@ -137,15 +136,12 @@ struct App<'a> {
     rename_old: String,
     rename_name: String,
     delete_target: String,
-    profile_hits: Vec<(u16, u16, usize)>,
-    header_tabs: Rect,
     kind_tabs: Rect,
     list_top: u16,
     harness_cursor: usize,
     harness_top: usize,
     harness_area: Rect,
     harness_rows: Vec<(u16, Option<usize>)>,
-    new_profile_hit: Option<(u16, u16)>,
     tab_hits: Vec<(u16, u16, usize)>,
     dirty: bool,
     quit_armed: bool,
@@ -153,10 +149,6 @@ struct App<'a> {
     doctor: Vec<String>,
     pending_remove: Option<(ItemKind, String)>,
     pending_clone: Option<String>,
-    plugin_modes: Vec<String>,
-    plugin_modes_cursor: usize,
-    plugin_modes_pin: Option<(String, PathBuf)>,
-    plugin_modes_text: Vec<Option<String>>,
     sidebar_rect: Rect,
     sidebar_rows: Vec<(u16, usize)>,
     profile_sizes: Vec<(String, Option<u64>)>,
@@ -425,6 +417,93 @@ fn thousands(value: u64) -> String {
     }
 }
 
+/// Word-aware wrap with a hard fallback for tokens wider than the pane, so no
+/// line can overflow (ratatui's Wrap panics on unbroken words wider than the
+/// area).
+fn wrap_lines(lines: &[Line<'static>], width: usize, max_lines: usize) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for line in lines {
+        let flat: Vec<(char, Style)> = line
+            .spans
+            .iter()
+            .flat_map(|span| span.content.chars().map(|ch| (ch, span.style)))
+            .collect();
+        if flat.is_empty() {
+            out.push(Line::from(""));
+            if out.len() >= max_lines {
+                break;
+            }
+            continue;
+        }
+        let mut current: Vec<(char, Style)> = Vec::new();
+        let flush = |out: &mut Vec<Line<'static>>, current: &mut Vec<(char, Style)>| {
+            if !current.is_empty() {
+                out.push(chars_to_line(std::mem::take(current)));
+            }
+        };
+        let mut index = 0;
+        while index < flat.len() {
+            if flat[index].0 == ' ' {
+                if !current.is_empty() && current.len() < width {
+                    current.push(flat[index]);
+                } else if current.len() == width {
+                    flush(&mut out, &mut current);
+                }
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index < flat.len() && flat[index].0 != ' ' {
+                index += 1;
+            }
+            let mut word = &flat[start..index];
+            if current.len() + word.len() > width && !current.is_empty() {
+                flush(&mut out, &mut current);
+            }
+            while word.len() > width {
+                let (head, tail) = word.split_at(width);
+                current.extend_from_slice(head);
+                flush(&mut out, &mut current);
+                word = tail;
+            }
+            if current.len() + word.len() > width {
+                flush(&mut out, &mut current);
+            }
+            current.extend_from_slice(word);
+            if out.len() >= max_lines {
+                return out;
+            }
+        }
+        flush(&mut out, &mut current);
+        while out.last().is_some_and(|line| {
+            line.spans
+                .iter()
+                .all(|span| span.content.chars().all(|ch| ch == ' '))
+        }) {
+            out.pop();
+        }
+        if out.len() >= max_lines {
+            break;
+        }
+    }
+    out.truncate(max_lines);
+    out
+}
+
+fn chars_to_line(chars: Vec<(char, Style)>) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (ch, style) in chars {
+        match spans.last_mut() {
+            Some(span) if span.style == style => span.content.to_mut().push(ch),
+            _ => spans.push(Span::styled(ch.to_string(), style)),
+        }
+    }
+    Line::from(spans)
+}
+
 fn plugin_code_file(item: &harnesser_core::domain::Item) -> Option<PathBuf> {
     let dir = match &item.path {
         Some(path) if path.is_file() => return Some(path.clone()),
@@ -578,26 +657,19 @@ impl<'a> App<'a> {
             rename_old: String::new(),
             rename_name: String::new(),
             delete_target: String::new(),
-            profile_hits: Vec::new(),
-            header_tabs: Rect::default(),
             kind_tabs: Rect::default(),
             list_top: 0,
             harness_cursor: 0,
             harness_top: 0,
             harness_area: Rect::default(),
             harness_rows: Vec::new(),
-            new_profile_hit: None,
             tab_hits: Vec::new(),
             dirty: false,
             quit_armed: false,
-            status: "tab profile · ←→ section · / search · : commands".to_string(),
+            status: "ready · ? for keys".to_string(),
             doctor: Vec::new(),
             pending_remove: None,
             pending_clone: None,
-            plugin_modes: Vec::new(),
-            plugin_modes_cursor: 0,
-            plugin_modes_pin: None,
-            plugin_modes_text: Vec::new(),
             sidebar_rect: Rect::default(),
             sidebar_rows: Vec::new(),
             profile_sizes: Vec::new(),
@@ -878,55 +950,6 @@ impl<'a> App<'a> {
                         self.rename_name.pop();
                     }
                     KeyCode::Char(ch) if !ch.is_control() => self.rename_name.push(ch),
-                    _ => {}
-                }
-                return Ok(Action::None);
-            }
-            Mode::PluginModes => {
-                match code {
-                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
-                    KeyCode::Up => {
-                        self.plugin_modes_cursor = self.plugin_modes_cursor.saturating_sub(1)
-                    }
-                    KeyCode::Down => {
-                        if self.plugin_modes_cursor + 1 < self.plugin_modes.len() {
-                            self.plugin_modes_cursor += 1;
-                        }
-                    }
-                    KeyCode::Enter => {
-                        let mode = self.plugin_modes[self.plugin_modes_cursor].clone();
-                        let pin = self.plugin_modes_pin.clone();
-                        if let Some((name, _dir)) = pin {
-                            let text = if mode == "off" {
-                                Some("nothing is injected in off mode".to_string())
-                            } else {
-                                self.plugin_modes_text
-                                    .get(self.plugin_modes_cursor)
-                                    .cloned()
-                                    .flatten()
-                            };
-                            match text {
-                                Some(text) => {
-                                    let mut view = SourceView {
-                                        title: format!("injected prompt · {name} · {mode}"),
-                                        files: Vec::new(),
-                                        index: 0,
-                                        lines: Vec::new(),
-                                        scroll: 0,
-                                        note: Some(format!(
-                                            "profile {} · mode {mode} · from the pinned copy",
-                                            self.profile_id
-                                        )),
-                                        text: Some(text),
-                                    };
-                                    view.load();
-                                    self.source = Some(view);
-                                    self.mode = Mode::Source;
-                                }
-                                None => self.status = format!("cannot build mode {mode}"),
-                            }
-                        }
-                    }
                     _ => {}
                 }
                 return Ok(Action::None);
@@ -1290,6 +1313,72 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            KeyCode::Char('i') => {
+                let plugin = self
+                    .selected_item()
+                    .filter(|item| item.kind == ItemKind::Plugin)
+                    .map(|item| item.name.clone());
+                match plugin {
+                    Some(name) => {
+                        match harnesser_opencode::packages::pin_profile(
+                            self.core,
+                            &self.profile_id,
+                            Some(&name),
+                        ) {
+                            Ok(messages) => {
+                                if let Err(err) = self.save() {
+                                    self.status = err.to_string();
+                                } else {
+                                    self.reload();
+                                    // Keep the cursor on the plugin we just pinned.
+                                    if let Some(index) = self.items().iter().position(|item| {
+                                        item.kind == ItemKind::Plugin && item.name == name
+                                    }) {
+                                        self.selected = index;
+                                    }
+                                    self.status = messages.join(" · ");
+                                }
+                            }
+                            Err(err) => self.status = err.to_string(),
+                        }
+                    }
+                    None => self.status = "select a plugin to pin".to_string(),
+                }
+                Ok(Action::None)
+            }
+            KeyCode::Char('u') => {
+                let plugin = self
+                    .selected_item()
+                    .filter(|item| item.kind == ItemKind::Plugin)
+                    .map(|item| item.name.clone());
+                match plugin {
+                    Some(name) => {
+                        let mut profile = match self.core.profile(&self.profile_id) {
+                            Ok(profile) => profile,
+                            Err(err) => {
+                                self.status = err.to_string();
+                                return Ok(Action::None);
+                            }
+                        };
+                        let before = profile.plugins.len();
+                        profile.plugins.retain(|pin| pin.name != name);
+                        if profile.plugins.len() == before {
+                            self.status = format!("{name} is not pinned");
+                        } else {
+                            if let Err(err) = self.core.save_profile(&self.profile_id, &profile) {
+                                self.status = err.to_string();
+                            } else if let Err(err) = self.save() {
+                                self.status = err.to_string();
+                            } else {
+                                self.reload();
+                                self.status = format!("{name} unpinned; follows installed version");
+                            }
+                        }
+                    }
+                    None => self.status = "select a plugin to unpin".to_string(),
+                }
+                Ok(Action::None)
+            }
             KeyCode::Char('x') => {
                 if let Some(item) = self.selected_item() {
                     if matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp) {
@@ -1398,20 +1487,11 @@ impl<'a> App<'a> {
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
                 Constraint::Min(6),
                 Constraint::Length(3),
             ])
             .split(area);
 
-        // r4 — reserved spacer; profiles live in the left sidebar.
-        self.header_tabs = v[4];
-        self.profile_hits.clear();
-        self.new_profile_hit = None;
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!(" harn {} // profiles", env!("CARGO_PKG_VERSION")),
@@ -1444,11 +1524,11 @@ impl<'a> App<'a> {
             v[0],
         );
 
-        // r2 — sections: all, agents, commands, … (left/right arrows).
-        self.layout.tabs = v[2];
+        // r1 — sections: all, agents, commands, … (left/right arrows).
+        self.layout.tabs = v[1];
         self.tab_hits.clear();
         let mut section_row = vec![Span::styled("sections ", Style::default().fg(t.muted))];
-        let mut tab_x = v[2].x + 9;
+        let mut tab_x = v[1].x + 9;
         let sections: Vec<(String, usize, bool)> = std::iter::once((
             "all".to_string(),
             self.inventory.items.len(),
@@ -1488,31 +1568,22 @@ impl<'a> App<'a> {
             tab_x += width + 2;
             section_row.push(Span::raw("  "));
         }
-        frame.render_widget(Paragraph::new(Line::from(section_row)), v[2]);
+        frame.render_widget(Paragraph::new(Line::from(section_row)), v[1]);
 
-        // r6 — profile info bar: description left, actions right.
-        let mut info = vec![Span::styled("actions ", Style::default().fg(t.muted))];
+        // r2 — profile line: which profile is open, plus its description.
+        let mut info = vec![Span::styled(
+            format!("profile {} ", self.profile_id),
+            Style::default().fg(t.accent),
+        )];
         if !self.profile.description.is_empty() {
             info.push(Span::styled(
-                format!("{}  ·  ", self.profile.description),
+                format!("· {}", self.profile.description),
                 Style::default().fg(t.muted),
             ));
         }
-        info.push(Span::styled(
-            "n copy · r rename · X delete · E json",
-            Style::default().fg(t.border),
-        ));
-        frame.render_widget(
-            Paragraph::new(Line::from(info)),
-            Rect {
-                x: v[6].x + 11,
-                y: v[6].y,
-                width: v[6].width.saturating_sub(3),
-                height: 1,
-            },
-        );
+        frame.render_widget(Paragraph::new(Line::from(info)), v[2]);
 
-        // r4 — query row: always visible, match tally right.
+        // r3 — query row: always visible, match tally right.
         let items_now = self.items();
         let mut query = vec![Span::styled("▸ ", Style::default().fg(t.accent))];
         if self.mode == Mode::Filter || !self.filter.is_empty() {
@@ -1528,7 +1599,7 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             ));
         }
-        frame.render_widget(Paragraph::new(Line::from(query)), v[8]);
+        frame.render_widget(Paragraph::new(Line::from(query)), v[3]);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled("match ", Style::default().fg(t.muted)),
@@ -1538,7 +1609,7 @@ impl<'a> App<'a> {
                 ),
             ]))
             .alignment(ratatui::layout::Alignment::Right),
-            v[8],
+            v[3],
         );
 
         // r4 — the rule lights while the query is active.
@@ -1550,25 +1621,33 @@ impl<'a> App<'a> {
             };
             frame.render_widget(
                 Paragraph::new(Span::styled(
-                    "─".repeat(v[9].width as usize),
+                    "─".repeat(v[4].width as usize),
                     Style::default().fg(lit),
                 )),
-                v[9],
+                v[4],
             );
         }
 
         // body — grouped list left, detail page right; hairline corners, no boxes.
+        // The sidebar grows with the longest profile id, within bounds.
+        let name_cap = self
+            .profiles
+            .iter()
+            .map(|summary| summary.id.chars().count())
+            .max()
+            .unwrap_or(12)
+            .clamp(12, 20);
+        let sidebar_width = (name_cap as u16 + 10).clamp(22, 30);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(26), Constraint::Min(40)])
-            .split(v[10]);
+            .constraints([Constraint::Length(sidebar_width), Constraint::Min(40)])
+            .split(v[5]);
         self.sidebar_rect = columns[0];
         self.sidebar_rows.clear();
         let mut sidebar = vec![Line::from(Span::styled(
             "profiles",
             Style::default().fg(t.muted),
         ))];
-        self.profile_hits.clear();
         for (index, summary) in self.profiles.iter().enumerate() {
             let active = summary.id == self.profile_id;
             let tokens = self
@@ -1584,13 +1663,13 @@ impl<'a> App<'a> {
                     }
                 })
                 .unwrap_or_else(|| "-".to_string());
-            let name: String = if summary.id.chars().count() > 12 {
-                summary.id.chars().take(11).chain(['…']).collect()
+            let name: String = if summary.id.chars().count() > name_cap {
+                summary.id.chars().take(name_cap - 1).chain(['…']).collect()
             } else {
                 summary.id.clone()
             };
             let text = format!(
-                "{} {:<12} {:>6}",
+                "{} {:<name_cap$} {:>6}",
                 if active { "▍" } else { " " },
                 name,
                 tokens
@@ -1853,19 +1932,6 @@ impl<'a> App<'a> {
                         Style::default().fg(t.text),
                     ),
                 ]));
-                let over = harnesser_opencode::overrides::load(self.core)
-                    .overrides
-                    .into_iter()
-                    .find(|value| value.profile == self.profile_id && value.plugin == item.name);
-                if let Some(value) = over {
-                    detail.push(Line::from(vec![
-                        Span::styled("override ", Style::default().fg(t.muted)),
-                        Span::styled(
-                            harnesser_opencode::overrides::status(self.core, &value).to_string(),
-                            Style::default().fg(t.text),
-                        ),
-                    ]));
-                }
             }
             if let Some(policy) = &item.policy {
                 detail.push(Line::from(vec![
@@ -1894,8 +1960,10 @@ impl<'a> App<'a> {
             )));
         }
         if wide {
+            let inner = right.width.saturating_sub(3) as usize;
+            let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
             frame.render_widget(
-                Paragraph::new(detail).wrap(Wrap { trim: true }).block(
+                Paragraph::new(wrapped).block(
                     Block::default()
                         .borders(Borders::LEFT)
                         .border_style(Style::default().fg(t.border))
@@ -1904,8 +1972,10 @@ impl<'a> App<'a> {
                 right,
             );
         } else {
+            let inner = right.width.saturating_sub(1) as usize;
+            let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
             frame.render_widget(
-                Paragraph::new(detail).wrap(Wrap { trim: true }).block(
+                Paragraph::new(wrapped).block(
                     Block::default()
                         .borders(Borders::TOP)
                         .border_style(Style::default().fg(t.border)),
@@ -1916,10 +1986,10 @@ impl<'a> App<'a> {
 
         // footer: keycap hints over the status line.
         self.layout.actions = Rect {
-            x: v[11].x + 1,
-            y: v[11].y,
+            x: v[6].x + 1,
+            y: v[6].y,
             width: v[6].width.saturating_sub(2),
-            height: 1,
+            height: 2,
         };
         let key_line = match self.mode {
             Mode::Filter => vec![Line::from(Span::styled(
@@ -1969,7 +2039,7 @@ impl<'a> App<'a> {
                     ));
                 }
                 let row1 = Line::from(Span::styled(
-                    "[←→] section   [H] harness   [n] copy   [r] rename   [X] delete   [E] json   [s] save   [l] launch   [d] doctor   [w] warnings   [t] theme   [:] commands   [?] keys   [q] quit",
+                    "[←→] section   [H] harness   [s] save   [l] launch   [d] doctor   [:] commands   [?] keys   [q] quit",
                     Style::default().fg(t.muted),
                 ));
                 vec![Line::from(row0), row1]
@@ -1987,9 +2057,9 @@ impl<'a> App<'a> {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(self.status.clone(), status_style))),
             Rect {
-                x: v[11].x + 1,
-                y: v[11].y + 2,
-                width: v[7].width.saturating_sub(2),
+                x: v[6].x + 1,
+                y: v[6].y + 2,
+                width: v[6].width.saturating_sub(2),
                 height: 1,
             },
         );
@@ -2008,19 +2078,22 @@ impl<'a> App<'a> {
                     "5. Press : for profile, theme, doctor, remove, bulk actions.".to_string(),
                     "".to_string(),
                     "keys".to_string(),
-                    "1-9 / p / P     switch profile (header chips clickable)".to_string(),
+                    "1-9 / p / P     switch profile (sidebar clickable)".to_string(),
                     "Tab / Shift-Tab toggle profile".to_string(),
                     "←→              switch section (all · agents · commands · …)".to_string(),
-                    "Tab / BackTab   cycle capability kinds".to_string(),
                     "Space / Enter   toggle selected".to_string(),
-                    "e               edit source or config in $EDITOR".to_string(),
-                    "v               view readable source".to_string(),
+                    "e               edit plugin code / item source in $EDITOR".to_string(),
+                    "v               view injected prompt (plugin) or code".to_string(),
+                    "i               pin plugin: copy installed version into this profile"
+                        .to_string(),
+                    "u               unpin plugin: follow the installed version again".to_string(),
+                    "V (harness)     verify full assembly with one live session".to_string(),
                     "s               save and generate".to_string(),
                     "l               save, launch, return".to_string(),
                     "x               remove plugin or MCP (confirm)".to_string(),
                     "d               doctor".to_string(),
                     "w               warnings".to_string(),
-                    "H               harness config and instructions".to_string(),
+                    "H               harness config, prompt assembly, verify".to_string(),
                     "E               edit current profile JSON".to_string(),
                     "t               change theme".to_string(),
                     "/               search across all kinds".to_string(),
@@ -2100,34 +2173,6 @@ impl<'a> App<'a> {
                     "Enter rename · Esc cancel".to_string(),
                 ],
             ),
-            Mode::PluginModes => {
-                let mut rows = Vec::new();
-                for (index, mode) in self.plugin_modes.iter().enumerate() {
-                    let size = if mode == "off" {
-                        "nothing injected".to_string()
-                    } else {
-                        self.plugin_modes_text
-                            .get(index)
-                            .cloned()
-                            .flatten()
-                            .map(|text| format!("{} chars", text.chars().count()))
-                            .unwrap_or_else(|| "not built".to_string())
-                    };
-                    rows.push(format!(
-                        "{} {:<8} {}",
-                        if index == self.plugin_modes_cursor {
-                            "▸"
-                        } else {
-                            " "
-                        },
-                        mode,
-                        size
-                    ));
-                }
-                rows.push(String::new());
-                rows.push("enter inspect · esc close".to_string());
-                self.render_modal(frame, "modes", rows);
-            }
             Mode::ConfirmClone => {
                 let target = self.pending_clone.clone().unwrap_or_default();
                 self.render_modal(
@@ -2280,25 +2325,6 @@ impl<'a> App<'a> {
                 {
                     if let Err(err) = self.switch_profile_to(*index) {
                         self.status = err.to_string();
-                    }
-                }
-                return Ok(Action::None);
-            }
-            if mouse.row == self.header_tabs.y {
-                if let Some((_, _, index)) = self
-                    .profile_hits
-                    .iter()
-                    .find(|(start, end, _)| mouse.column >= *start && mouse.column < *end)
-                {
-                    if let Err(err) = self.switch_profile_to(*index) {
-                        self.status = err.to_string();
-                    }
-                    return Ok(Action::None);
-                }
-                if let Some((start, end)) = self.new_profile_hit {
-                    if mouse.column >= start && mouse.column < end {
-                        self.open_new_profile();
-                        return Ok(Action::None);
                     }
                 }
                 return Ok(Action::None);
@@ -3016,6 +3042,12 @@ impl<'a> App<'a> {
             self.status = Error::io(format!("rename {}", old_path.display()), err).to_string();
             return;
         }
+        // Machine-local extras follow the profile.
+        let extras = self.core.roots().state_dir.join("profile-extras");
+        let old_extra = extras.join(format!("{old_id}.json"));
+        if old_extra.exists() {
+            let _ = fs::rename(&old_extra, extras.join(format!("{new_id}.json")));
+        }
         if self.profile_id == old_id {
             self.profile_id = new_id.clone();
         }
@@ -3066,6 +3098,20 @@ impl<'a> App<'a> {
         if let Err(err) = fs::rename(&source, &backup) {
             self.status = Error::io(format!("back up {}", source.display()), err).to_string();
             return;
+        }
+        let extra = self
+            .core
+            .roots()
+            .state_dir
+            .join(format!("profile-extras/{id}.json"));
+        if extra.exists() {
+            let _ = fs::rename(
+                &extra,
+                backup_dir.join(format!(
+                    "{}-{id}.extras.json",
+                    harnesser_core::util::now_unix()
+                )),
+            );
         }
         if let Ok(profiles) = self.core.profiles() {
             self.profiles = profiles;
@@ -4196,6 +4242,41 @@ mod tests {
     }
 
     #[test]
+    fn wrap_keeps_words_intact_and_breaks_long_tokens() {
+        let lines = vec![Line::from("path     compiled into OpenCode — press v")];
+        let wrapped = wrap_lines(&lines, 20, 10);
+        let text: Vec<String> = wrapped
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(text.iter().all(|line| line.chars().count() <= 20));
+        assert!(text.iter().any(|line| line.contains("press v")));
+
+        let spaced = vec![Line::from("one"), Line::from(""), Line::from("two")];
+        let wrapped = wrap_lines(&spaced, 20, 10);
+        assert_eq!(wrapped.len(), 3);
+        assert!(wrapped[1].spans.is_empty());
+
+        let long = vec![Line::from("x".repeat(45))];
+        let wrapped = wrap_lines(&long, 10, 10);
+        let lengths: Vec<usize> = wrapped
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.chars().count())
+                    .sum()
+            })
+            .collect();
+        assert_eq!(lengths, vec![10, 10, 10, 10, 5]);
+    }
+
+    #[test]
     fn info_bar_shows_description() {
         let (core, temp) = core();
         let mut defaults = core.profile("default").unwrap();
@@ -4212,7 +4293,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(content.contains("review only"));
-        assert!(content.contains("r rename"));
+        assert!(content.contains("profile default"));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

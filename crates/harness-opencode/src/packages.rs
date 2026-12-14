@@ -3,6 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
+pub fn source_hash(path: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
 pub struct Package {
     pub dir: PathBuf,
     pub version: String,
@@ -89,6 +99,42 @@ pub fn store(package: &Package, profile: &str, name: &str, store_dir: &Path) -> 
     Some(dest)
 }
 
+fn dir_hash(dir: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut stack = vec![dir.to_path_buf()];
+    let mut entries = Vec::new();
+    while let Some(path) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let child = entry.path();
+            if child.is_dir() {
+                stack.push(child);
+            } else if let Ok(bytes) = std::fs::read(&child) {
+                entries.push((child, bytes));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, bytes) in entries {
+        path.hash(&mut hasher);
+        bytes.hash(&mut hasher);
+    }
+    format!("{:x}", hasher.finish())
+}
+
+/// Copies a local plugin directory into the per-profile store, replacing an
+/// older copy so explicit update picks up changes.
+fn store_local(source: &Path, profile: &str, name: &str, store_dir: &Path) -> Option<PathBuf> {
+    let dest = store_dir.join(profile).join(name).join("local");
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(dest.parent()?).ok()?;
+    copy_tree(source, &dest).ok()?;
+    Some(dest)
+}
+
 fn copy_tree(source: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(source)? {
@@ -118,7 +164,7 @@ pub fn pin_profile(
     let mut pinned = Vec::new();
     let mut messages = Vec::new();
     for item in core.inventory()?.items {
-        if item.kind != harnesser_core::domain::ItemKind::Plugin || item.path.is_some() {
+        if item.kind != harnesser_core::domain::ItemKind::Plugin {
             continue;
         }
         if disabled.contains(&item.id) {
@@ -128,6 +174,22 @@ pub fn pin_profile(
             if item.name != only {
                 continue;
             }
+        }
+        if let Some(local) = &item.path {
+            let Some(dir) = store_local(local, profile_id, &item.name, &store_dir) else {
+                messages.push(format!("{}: cannot copy", item.name));
+                continue;
+            };
+            messages.push(format!("{} local copy pinned", item.name));
+            pinned.push(harnesser_core::domain::PluginPin {
+                name: item.name.clone(),
+                spec: item.id.clone(),
+                version: "local".to_string(),
+                dir,
+                hash: dir_hash(local),
+                source: None,
+            });
+            continue;
         }
         let Some(package) = find(&item.name) else {
             messages.push(format!("{}: not installed", item.name));
@@ -140,7 +202,7 @@ pub fn pin_profile(
         let hash = package
             .source
             .as_deref()
-            .map(crate::overrides::source_hash)
+            .map(source_hash)
             .unwrap_or_default();
         messages.push(format!("{} {} pinned", item.name, package.version));
         pinned.push(harnesser_core::domain::PluginPin {

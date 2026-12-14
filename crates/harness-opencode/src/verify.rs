@@ -90,6 +90,13 @@ pub fn capture(core: &Core, profile: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
+/// An MCP server's name can appear in ordinary instructions (AGENTS.md), so
+/// check for the server block and tool namespace OpenCode emits instead.
+fn mcp_present(prompt: &str, id: &str) -> bool {
+    prompt.contains(&format!("<server name=\"{id}\">"))
+        || prompt.contains(&format!("tools[\"{id}\"]"))
+}
+
 pub fn path_hint() -> &'static str {
     "verification writes a temporary probe plugin, runs one real turn, removes it"
 }
@@ -164,7 +171,7 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
             .disabled
             .is_disabled(harnesser_core::domain::ItemKind::Mcp, &item.id)
         {
-            let ok = !joined.contains(&item.id);
+            let ok = !mcp_present(&joined, &item.id);
             if !ok {
                 failures += 1;
             }
@@ -243,4 +250,17 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
         failures
     ));
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mcp_present;
+
+    #[test]
+    fn mcp_marker_ignores_plain_mentions() {
+        let mention = "load the owner's standing rules from claude-mem";
+        assert!(!mcp_present(mention, "claude-mem"));
+        assert!(mcp_present("<server name=\"claude-mem\">", "claude-mem"));
+        assert!(mcp_present("tools[\"claude-mem\"].search", "claude-mem"));
+    }
 }

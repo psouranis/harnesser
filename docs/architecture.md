@@ -1,21 +1,20 @@
 # Architecture
 
-`harnesser` separates the domain from every frontend so a new harness or UI
+`Harnesser` separates the domain from every frontend so a new harness or UI
 does not duplicate profile logic.
 
 ```
 core  <-  harness-opencode
 core  <-  tui
-core + harness-opencode + tui  <-  app (harnesser)
-app  --versioned JSON-->  frontends/opencode (TSX)
+core + harness-opencode + tui  <-  app (harn)
 ```
 
 ## Crates
 
 | Crate | Owns | Must not know |
 |---|---|---|
-| `harnesser-core` | domain, ports, services, protocol, state, locks | OpenCode, Ratatui, TSX |
-| `harnesser-opencode` | scan, plan, apply, policy map, launch spec | UI, CLI |
+| `harnesser-core` | domain, ports, services, profile store, state, locks | OpenCode, Ratatui |
+| `harnesser-opencode` | scan, plan, apply, policy map, launch spec, packages | UI, CLI |
 | `harnesser-tui` | Ratatui rendering and keys | filesystem scan, policy |
 | `harnesser` | CLI, composition root, process launch | rendering details |
 
@@ -36,31 +35,44 @@ a fork of the core.
 
 ## Frontends
 
-- Rust frontends link `harnesser-core` directly.
-- The OpenCode plugin cannot link Rust. It calls the `harnesser` binary through
-  the versioned JSON protocol and never edits profile files or policy itself.
+The TUI and the CLI both link `harnesser-core` directly; there is no IPC
+protocol between them. Inspection commands accept `--json` as a stable
+interface for scripts and automated checks (see [protocol.md](protocol.md)).
 
-`Plan` is pure: links, managed directories, override JSON, warnings. `apply`
-executes a plan; it does not decide what the plan should be. This makes preview,
-tests, and live diffs deterministic.
+`Plan` is pure: links, managed directories, filtered config values, warnings.
+`apply` executes a plan; it does not decide what the plan should be. This makes
+preview, tests, and live diffs deterministic.
 
 ## Data
 
 ```
-profiles/                  repo source
-~/.config/harnesser/config.json  theme and UI settings
-~/.config/harnesser/profiles   installed symlink to repo profiles
+profiles/<id>.json                  repo source (portable)
+~/.config/harnesser/profiles/       installed symlink to repo profiles
+~/.config/harnesser/config.json     theme and UI settings
+~/.local/state/harnesser/profile-extras/<id>.json
+                                    machine-local pins and short_skills
 ~/.cache/harnesser/opencode/<id>/   generated config dir
-~/.local/state/harnesser/running/  pid state
-~/.local/state/harnesser/locks/    per-profile write lock
+~/.cache/harnesser/plugin-store/<id>/<name>/
+                                    pinned plugin copies
+~/.local/state/harnesser/running/   pid state
+~/.local/state/harnesser/locks/     per-profile write lock
 ```
 
-## Live apply
+`plugins` (pins) and `short_skills` are deliberately kept out of the portable
+profile JSON: they reference absolute paths and installed versions. The profile
+store merges the sidecar on load and splits it on save, so profiles can be
+shared between machines.
 
-Full apply wipes only the cache directory and rebuilds. Live apply diffs the
-managed `agents/`, `commands/`, `skills/`, and `plugins/` directories, rewrites
-`overrides.json` last, and returns a reload hint. A per-profile lock serializes
-the standalone panel and the in-session panel.
+## Apply modes
+
+- **Full** removes and rebuilds the generated directory. Used by `harn apply`
+  and by the TUI when the profile is not running.
+- **Live** diffs the managed `agents/`, `commands/`, `skills/`, and `plugins/`
+  directories and rewrites the config last, returning a reload hint. Used by
+  the TUI while the profile is running; OpenCode picks the changes up at the
+  next model step.
+
+A per-profile lock serializes writers.
 
 Policies are deny-only. There is no `allow` path from a profile, so a profile
 can never widen the shared configuration.

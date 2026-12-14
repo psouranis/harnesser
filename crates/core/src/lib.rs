@@ -26,7 +26,10 @@ pub struct Core {
 
 impl Core {
     pub fn new(roots: Roots, harness: Box<dyn Harness>) -> Self {
-        let store = ProfileStore::new(roots.profiles_dir.clone());
+        let store = ProfileStore::new(
+            roots.profiles_dir.clone(),
+            roots.state_dir.join("profile-extras"),
+        );
         let state = StateStore::new(roots.running_dir());
         Self {
             roots,

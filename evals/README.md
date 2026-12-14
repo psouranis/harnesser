@@ -3,12 +3,14 @@
 Run a profile against a local suite and keep the raw trajectory plus a report.
 
 ```sh
-harn eval run evals/hard.json --profile default --model local/qwen4 --auto
+harn eval run evals/hard.json --profile default --model local/qwen4 --auto --sandbox
 ```
 
-`--auto` approves tool calls inside a disposable working directory. Use it only
-with fixtures, never in your home directory. `--repeat N` repeats every case;
-`--out DIR` chooses the output directory.
+`--auto` approves tool calls; it requires `--sandbox` (bubblewrap: `/`
+read-only, private writable `HOME` and work directory) or an explicit
+`--unsafe`. `--repeat N` repeats every case; `--out DIR` chooses the output
+directory. `harn eval compare <run-dir>...` prints runs, pass rate, and mean
+calls/time/tokens per run across profiles.
 
 The runner creates a work directory per case under `<out>/cases/<id>-<run>/work`,
 copies the optional `fixture` there, and runs:

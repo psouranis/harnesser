@@ -7,11 +7,25 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct ProfileStore {
     dir: PathBuf,
+    extras_dir: PathBuf,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Default)]
+struct Extras {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<crate::domain::PluginPin>,
 }
 
 impl ProfileStore {
-    pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+    pub fn new(dir: impl Into<PathBuf>, extras_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            extras_dir: extras_dir.into(),
+        }
+    }
+
+    fn extras_path(&self, id: &str) -> PathBuf {
+        self.extras_dir.join(format!("{id}.json"))
     }
 
     pub fn dir(&self) -> &Path {
@@ -57,11 +71,18 @@ impl ProfileStore {
             }
             Err(err) => return Err(Error::io(format!("read {}", path.display()), err)),
         };
-        let profile: Profile =
+        let mut profile: Profile =
             serde_json::from_slice(&bytes).map_err(|err| Error::InvalidProfile {
                 profile: id.to_string(),
                 message: err.to_string(),
             })?;
+        // Pins carry absolute paths, so they are machine-local state kept
+        // beside the portable profile JSON rather than inside it.
+        if let Ok(bytes) = fs::read(self.extras_path(id)) {
+            if let Ok(extras) = serde_json::from_slice::<Extras>(&bytes) {
+                profile.plugins = extras.plugins;
+            }
+        }
         validate_profile(id, &profile)?;
         Ok(profile)
     }
@@ -71,9 +92,24 @@ impl ProfileStore {
         validate_profile(id, profile)?;
         fs::create_dir_all(&self.dir)
             .map_err(|err| Error::io(format!("create {}", self.dir.display()), err))?;
-        let mut bytes = serde_json::to_vec_pretty(profile)?;
+        let mut portable = profile.clone();
+        let extras = Extras {
+            plugins: std::mem::take(&mut portable.plugins),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&portable)?;
         bytes.push(b'\n');
-        atomic_write(&self.path(id), &bytes, 0o644)
+        atomic_write(&self.path(id), &bytes, 0o644)?;
+        let extra_path = self.extras_path(id);
+        if extras.plugins.is_empty() {
+            let _ = fs::remove_file(extra_path);
+        } else {
+            fs::create_dir_all(&self.extras_dir)
+                .map_err(|err| Error::io(format!("create {}", self.extras_dir.display()), err))?;
+            let mut bytes = serde_json::to_vec_pretty(&extras)?;
+            bytes.push(b'\n');
+            atomic_write(&extra_path, &bytes, 0o644)?;
+        }
+        Ok(())
     }
 
     pub fn exists(&self, id: &str) -> bool {
@@ -121,4 +157,52 @@ fn validate_profile(id: &str, profile: &Profile) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::PluginPin;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn pins_stay_out_of_the_portable_profile() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("harnesser-profiles-{}-{stamp}", std::process::id()));
+        let store = ProfileStore::new(base.join("profiles"), base.join("state/profile-extras"));
+        let pin = PluginPin {
+            name: "caveman".into(),
+            spec: "/config/plugins/caveman".into(),
+            version: "local".into(),
+            dir: base.join("store/caveman/local"),
+            hash: "abc".into(),
+            source: None,
+        };
+        let mut profile = Profile {
+            plugins: vec![pin.clone()],
+            ..Default::default()
+        };
+        store.save("work", &profile).unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path("work")).unwrap()).unwrap();
+        assert!(raw.get("plugins").is_none(), "pin leaked into profile JSON");
+        let extras: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.extras_path("work")).unwrap()).unwrap();
+        assert_eq!(extras["plugins"][0]["name"], "caveman");
+        assert_eq!(store.load("work").unwrap().plugins, vec![pin]);
+
+        profile.plugins.clear();
+        store.save("work", &profile).unwrap();
+        assert!(
+            !store.extras_path("work").exists(),
+            "empty extras left behind"
+        );
+        assert!(store.load("work").unwrap().plugins.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

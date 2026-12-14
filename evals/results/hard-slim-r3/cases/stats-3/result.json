@@ -1,0 +1,32 @@
+{
+  "id": "stats",
+  "run": 3,
+  "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 16100,
+  "session_id": "ses_d8add7b04ffebc5j0bhqkAMtbm",
+  "output": "done",
+  "tool_calls": [
+    "edit",
+    "read",
+    "shell"
+  ],
+  "tool_call_count": 4,
+  "tokens": {
+    "input": 8480,
+    "output": 359,
+    "reasoning": 0,
+    "cost": 0.0
+  },
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`python3 -m unittest -q test_stats.py` passed"
+    }
+  ],
+  "stdout_path": "evals/results/hard-slim-r3/cases/stats-3/stdout.jsonl",
+  "stderr_path": "evals/results/hard-slim-r3/cases/stats-3/stderr.log"
+}

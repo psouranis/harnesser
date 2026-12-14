@@ -57,7 +57,7 @@ pub enum Check {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
@@ -65,14 +65,14 @@ pub struct Tokens {
     pub cost: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CheckResult {
     pub check: String,
     pub passed: bool,
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CaseResult {
     pub id: String,
     pub run: usize,
@@ -107,7 +107,7 @@ struct Manifest {
     overrides_path: PathBuf,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EvalReport {
     pub suite: String,
     pub profile: String,
@@ -136,13 +136,14 @@ struct Options {
     timeout_secs: u64,
     auto: bool,
     dry_run: bool,
+    sandbox: bool,
     out: PathBuf,
 }
 
 pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
     if args.first().map(String::as_str) != Some("run") {
         return Err(Error::InvalidInput(
-            "usage: harn eval run <suite.json> [--profile id] [--model model] [--repeat n] [--timeout seconds] [--auto] [--out dir] [--dry-run]".to_string(),
+            "usage: harn eval run <suite.json> [--profile id] [--model model] [--repeat n] [--timeout seconds] [--auto] [--sandbox] [--unsafe] [--out dir] [--dry-run]".to_string(),
         ));
     }
     let mut suite_path = None;
@@ -152,6 +153,8 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
     let mut timeout_secs = 300u64;
     let mut auto = false;
     let mut dry_run = false;
+    let mut sandbox = false;
+    let mut unsafe_ = false;
     let mut out = None;
     let mut index = 1;
     while index < args.len() {
@@ -186,6 +189,8 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
             }
             "--auto" => auto = true,
             "--dry-run" => dry_run = true,
+            "--sandbox" => sandbox = true,
+            "--unsafe" => unsafe_ = true,
             other if other.starts_with("--") => {
                 return Err(Error::InvalidInput(format!("unknown eval flag {other:?}")))
             }
@@ -238,8 +243,15 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
         timeout_secs,
         auto,
         dry_run,
+        sandbox,
         out,
     };
+    if auto && !sandbox && !unsafe_ {
+        return Err(Error::InvalidInput(
+            "--auto runs model commands: pass --sandbox (bubblewrap, read-only home) or --unsafe"
+                .into(),
+        ));
+    }
     execute(core, &suite, &suite_path, &suite_name, &options)
 }
 
@@ -426,8 +438,45 @@ fn run_case(
 ) -> Result<CaseResult> {
     let program =
         std::env::var("HARNESSER_OPENCODE_BIN").unwrap_or_else(|_| "opencode".to_string());
-    let mut command = Command::new(&program);
-    command.current_dir(work);
+    let mut sandbox_home = None;
+    let mut command = if options.sandbox {
+        let home = work.parent().unwrap_or(work).join("sandbox-home");
+        let _ = fs::create_dir_all(home.join(".local/share/opencode"));
+        // bubblewrap needs absolute paths even when --out is relative.
+        let work_abs = work.canonicalize().unwrap_or_else(|_| work.to_path_buf());
+        let home_abs = home.canonicalize().unwrap_or_else(|_| home.clone());
+        sandbox_home = Some(home_abs.clone());
+        let mut command = Command::new("bwrap");
+        command.args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+        ]);
+        command.arg(&work_abs);
+        command.arg(&work_abs);
+        command.arg("--bind");
+        command.arg(&home_abs);
+        command.arg(&home_abs);
+        command.arg("--chdir");
+        command.arg(&work_abs);
+        command.arg("--");
+        command.arg(&program);
+        command
+    } else {
+        let mut command = Command::new(&program);
+        command.current_dir(work);
+        command
+    };
+    if let Some(home) = &sandbox_home {
+        command.env("HOME", home);
+    }
     command.args(["run", "--standalone", "--format", "json", "--archived"]);
     command.args(["--title", &format!("eval {} #{}", case.id, run)]);
     if let Some(model) = &options.model {
@@ -471,6 +520,12 @@ fn run_case(
     let parsed = parse_events(&stdout);
     let checks = evaluate_checks(case, &parsed, work);
     let passed = !timed_out && exit_code == Some(0) && checks.iter().all(|check| check.passed);
+    if options.sandbox {
+        // The private HOME holds npm/opencode caches; it is scratch, not evidence.
+        if let Some(parent) = work.parent() {
+            let _ = fs::remove_dir_all(parent.join("sandbox-home"));
+        }
+    }
     Ok(CaseResult {
         id: case.id.clone(),
         run,
@@ -674,6 +729,37 @@ fn write_report(report: &EvalReport) -> Result<()> {
     }
     fs::write(report.output_dir.join("summary.md"), summary)
         .map_err(|err| Error::io("write summary.md", err))
+}
+
+pub fn compare(dirs: &[String]) -> Result<()> {
+    println!(
+        "{:<10} {:>4} {:>7} {:>9} {:>8} {:>10}",
+        "profile", "runs", "passed", "calls/run", "time/run", "tokens/run"
+    );
+    for dir in dirs {
+        let path = Path::new(dir).join("report.json");
+        let bytes =
+            fs::read(&path).map_err(|err| Error::io(format!("read {}", path.display()), err))?;
+        let report: EvalReport = serde_json::from_slice(&bytes)?;
+        let distinct: BTreeSet<&str> = report.cases.iter().map(|case| case.id.as_str()).collect();
+        let runs = if distinct.is_empty() {
+            1
+        } else {
+            (report.cases.len() / distinct.len()).max(1)
+        };
+        let tokens: u64 = report.cases.iter().map(|case| case.tokens.input).sum();
+        println!(
+            "{:<10} {:>4} {:>4}/{:<2} {:>9.1} {:>7.1}s {:>10.1}",
+            report.profile,
+            runs,
+            report.passed,
+            report.total,
+            report.tool_calls as f64 / runs as f64,
+            report.duration_ms as f64 / 1000.0 / runs as f64,
+            tokens as f64 / runs as f64
+        );
+    }
+    Ok(())
 }
 
 pub fn print_report(report: &EvalReport) {

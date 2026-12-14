@@ -3,7 +3,9 @@
   "harness": "opencode",
   "disabled": {
     "agents": [],
-    "commands": [],
+    "commands": [
+      "megacave"
+    ],
     "skills": [
       "built-in-browser",
       "chrome-browser",
@@ -23,7 +25,6 @@
     ],
     "plugins": [
       "/home/panagiotis/.config/opencode/plugins/caveman",
-      "/home/panagiotis/Lab/shared/harnesser/frontends/opencode",
       "github:DietrichGebert/ponytail#main",
       "superpowers"
     ],

@@ -47,25 +47,37 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
             ));
             continue;
         }
-        if item.kind == ItemKind::Skill
-            && item.source == Source::Global
-            && profile.short_skills.contains(&item.id)
-        {
+        if item.kind == ItemKind::Skill && profile.short_skills.contains(&item.id) {
             files.extend(skill_files_with_short_description(
                 target,
                 &dest.join("skills").join(&item.id),
             )?);
             continue;
         }
+        let pinned_target = if item.kind == ItemKind::Plugin {
+            profile
+                .plugins
+                .iter()
+                .find(|pin| pin.spec == item.id)
+                .map(|pin| pin.dir.clone())
+        } else {
+            None
+        };
+        let plugin_link_name = if item.kind == ItemKind::Plugin {
+            item.path.as_ref().map(|path| file_name(path))
+        } else {
+            None
+        };
+        let target = pinned_target.as_ref().unwrap_or(target);
         let path = match item.kind {
             ItemKind::Agent if item.source != Source::Builtin => {
                 dest.join("agents").join(format!("{}.md", item.id))
             }
             ItemKind::Command => dest.join("commands").join(format!("{}.md", item.id)),
             ItemKind::Skill if item.source == Source::Global => dest.join("skills").join(&item.id),
-            ItemKind::Plugin if item.source != Source::Package => {
-                dest.join("plugins").join(file_name(target))
-            }
+            ItemKind::Plugin if item.source != Source::Package => dest
+                .join("plugins")
+                .join(plugin_link_name.unwrap_or_else(|| file_name(target))),
             _ => continue,
         };
         links.push(LinkPlan {
@@ -99,6 +111,16 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
     }
 
     for pin in &profile.plugins {
+        if !pin.dir.exists() {
+            warnings.push(Warning::new(
+                "plugin_pin_missing",
+                format!(
+                    "{} pin directory is missing: {}",
+                    pin.name,
+                    pin.dir.display()
+                ),
+            ));
+        }
         if let Some(current) = crate::packages::find(&pin.name) {
             if current.version != pin.version {
                 warnings.push(Warning::new(
@@ -109,7 +131,7 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
                     ),
                 ));
             } else if let Some(source) = current.source.as_deref() {
-                let hash = crate::overrides::source_hash(source);
+                let hash = crate::packages::source_hash(source);
                 if !pin.hash.is_empty() && hash != pin.hash {
                     warnings.push(Warning::new(
                         "plugin_source_changed",
@@ -125,7 +147,7 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
     let (overrides, mut policy_warnings) = policy::build(profile, inventory);
     warnings.append(&mut policy_warnings);
 
-    if !profile.plugins.is_empty() {
+    if !profile.plugins.is_empty() || !profile.disabled.plugins.is_empty() {
         links.retain(|link| {
             let name = link
                 .path
@@ -134,27 +156,6 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
                 .unwrap_or_default();
             name != "opencode.json" && name != "opencode.jsonc"
         });
-        let pinned_specs: BTreeSet<&str> = profile
-            .plugins
-            .iter()
-            .map(|pin| pin.spec.as_str())
-            .collect();
-        let mut pinned: Vec<String> = profile
-            .plugins
-            .iter()
-            .filter(|pin| !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec))
-            .map(|pin| pin.dir.display().to_string())
-            .collect();
-        // Unpinned package plugins keep following the installed versions.
-        for item in &inventory.items {
-            if item.kind == ItemKind::Plugin
-                && item.source == Source::Package
-                && !profile.disabled.is_disabled(ItemKind::Plugin, &item.id)
-                && !pinned_specs.contains(item.id.as_str())
-            {
-                pinned.push(item.id.clone());
-            }
-        }
         let mut merged = serde_json::Map::new();
         for name in ["opencode.json", "opencode.jsonc"] {
             let path = inventory.source_dir.join(name);
@@ -166,19 +167,80 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
                 }
             }
         }
-        let used_v1 = merged.contains_key("plugin");
-        merged.remove("plugin");
-        merged.remove("plugins");
-        let list: Vec<serde_json::Value> = pinned
+        let pinned_specs: BTreeSet<&str> = profile
+            .plugins
             .iter()
-            .map(|path| serde_json::Value::String(path.clone()))
+            .map(|pin| pin.spec.as_str())
             .collect();
-        // Keep the key family the user's config used; OpenCode ignores the
-        // other one on the versions we support.
-        if used_v1 {
-            merged.insert("plugin".into(), serde_json::Value::Array(list));
-        } else {
-            merged.insert("plugins".into(), serde_json::Value::Array(list));
+        let mut used_pins: BTreeSet<String> = BTreeSet::new();
+        for key in ["plugin", "plugins"] {
+            let Some(list) = merged.get(key).and_then(|value| value.as_array()) else {
+                continue;
+            };
+            let mut kept = Vec::new();
+            for value in list {
+                let Some(spec) = value.as_str() else {
+                    continue;
+                };
+                if crate::config::is_local_spec(spec) {
+                    let resolved = crate::config::resolve_local(spec, &inventory.source_dir);
+                    let id = resolved.display().to_string();
+                    let canonical = std::fs::canonicalize(&resolved)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|_| id.clone());
+                    if profile.disabled.is_disabled(ItemKind::Plugin, &id)
+                        || profile.disabled.is_disabled(ItemKind::Plugin, &canonical)
+                    {
+                        continue;
+                    }
+                    kept.push(serde_json::Value::String(spec.to_string()));
+                    continue;
+                }
+                let id = crate::config::package_id(spec);
+                if let Some(pin) = profile
+                    .plugins
+                    .iter()
+                    .find(|pin| pin.spec == spec || pin.spec == id)
+                {
+                    used_pins.insert(pin.spec.clone());
+                    if !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
+                        kept.push(serde_json::Value::String(pin.dir.display().to_string()));
+                    }
+                    continue;
+                }
+                if profile.disabled.is_disabled(ItemKind::Plugin, spec)
+                    || profile.disabled.is_disabled(ItemKind::Plugin, &id)
+                {
+                    continue;
+                }
+                kept.push(serde_json::Value::String(spec.to_string()));
+            }
+            merged.insert(key.to_string(), serde_json::Value::Array(kept));
+        }
+        // Pins whose plugin was not listed in the config: add to the main key.
+        let remaining: Vec<serde_json::Value> = profile
+            .plugins
+            .iter()
+            .filter(|pin| {
+                !used_pins.contains(&pin.spec)
+                    && !pinned_specs.is_empty()
+                    && !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec)
+            })
+            .map(|pin| serde_json::Value::String(pin.dir.display().to_string()))
+            .collect();
+        if !remaining.is_empty() {
+            let key = if merged.contains_key("plugin") {
+                "plugin"
+            } else {
+                "plugins"
+            };
+            let mut list = merged
+                .get(key)
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default();
+            list.extend(remaining);
+            merged.insert(key.to_string(), serde_json::Value::Array(list));
         }
         let mut bytes =
             serde_json::to_vec_pretty(&serde_json::Value::Object(merged)).unwrap_or_default();
@@ -333,6 +395,66 @@ mod tests {
     use super::*;
     use harnesser_core::domain::{Disabled, Item};
     use std::fs;
+
+    #[test]
+    fn pinned_plugin_links_the_pinned_copy() {
+        let temp = std::env::temp_dir().join(format!("harnesser-plan-pin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let source = temp.join("config/plugins/local");
+        let pin_dir = temp.join("store/local");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&pin_dir).unwrap();
+        fs::write(source.join("index.js"), "old").unwrap();
+        fs::write(pin_dir.join("index.js"), "pinned").unwrap();
+        fs::write(temp.join("config/opencode.json"), "{}").unwrap();
+        let id = source.display().to_string();
+        let inventory = Inventory {
+            harness: "opencode".into(),
+            source_dir: temp.join("config"),
+            items: vec![Item {
+                id: id.clone(),
+                kind: ItemKind::Plugin,
+                name: "local".into(),
+                description: String::new(),
+                source: Source::Global,
+                path: Some(source),
+                policy: None,
+                detail: None,
+            }],
+            warnings: vec![],
+        };
+        let profile = Profile {
+            plugins: vec![harnesser_core::domain::PluginPin {
+                name: "local".into(),
+                spec: id.clone(),
+                version: "local".into(),
+                dir: pin_dir.clone(),
+                hash: String::new(),
+                source: None,
+            }],
+            ..Default::default()
+        };
+        let plan = build(&profile, &inventory, &temp.join("generated")).unwrap();
+        let link = plan
+            .links
+            .iter()
+            .find(|link| link.path.ends_with("plugins/local"))
+            .expect("plugin link");
+        assert_eq!(link.target, pin_dir);
+
+        let mut disabled = harnesser_core::domain::Disabled::default();
+        disabled.set(ItemKind::Plugin, &id, true);
+        let off = Profile {
+            disabled,
+            ..profile
+        };
+        let plan = build(&off, &inventory, &temp.join("generated-off")).unwrap();
+        assert!(!plan
+            .links
+            .iter()
+            .any(|link| link.path.ends_with("plugins/local")));
+        let _ = fs::remove_dir_all(&temp);
+    }
 
     #[test]
     fn links_only_enabled_commands() {

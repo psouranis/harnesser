@@ -1,0 +1,584 @@
+{
+  "suite": "hard",
+  "profile": "lean",
+  "model": "local/qwen4",
+  "started_at_unix": 1797261188,
+  "duration_ms": 305389,
+  "total": 18,
+  "passed": 17,
+  "failed": 1,
+  "tool_calls": 76,
+  "cases": [
+    {
+      "id": "stats",
+      "run": 1,
+      "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 17901,
+      "session_id": "ses_d8ae2a1caffe7M1isGZYAKvHWW",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8670,
+        "output": 358,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_stats.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/stats-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/stats-1/stderr.log"
+    },
+    {
+      "id": "stats",
+      "run": 2,
+      "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 16802,
+      "session_id": "ses_d8ae25be0ffe5ZCt9ZrP5XcK28",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8677,
+        "output": 359,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_stats.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/stats-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/stats-2/stderr.log"
+    },
+    {
+      "id": "stats",
+      "run": 3,
+      "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 16999,
+      "session_id": "ses_d8ae21a33ffenr4ZLkDaOnHLQY",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8677,
+        "output": 359,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_stats.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/stats-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/stats-3/stderr.log"
+    },
+    {
+      "id": "csv",
+      "run": 1,
+      "prompt": "Implement parse_rows in parse.py. It parses semicolon-separated rows with a header line into a list of dicts, supports double-quoted fields that may contain semicolons, and skips blank lines. Run `python3 -m unittest -q test_parse.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 17400,
+      "session_id": "ses_d8ae1d7d4ffeLe7FD2YvE1rEBr",
+      "output": "done\n\nSkipped: no edge-case handling for malformed quotes or mismatched column counts — `csv` handles those gracefully but silently.",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8707,
+        "output": 390,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_parse.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/csv-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/csv-1/stderr.log"
+    },
+    {
+      "id": "csv",
+      "run": 2,
+      "prompt": "Implement parse_rows in parse.py. It parses semicolon-separated rows with a header line into a list of dicts, supports double-quoted fields that may contain semicolons, and skips blank lines. Run `python3 -m unittest -q test_parse.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 16802,
+      "session_id": "ses_d8ae193dfffe01Qs0bBaH2QEMQ",
+      "output": "done\n\nUsed `csv.reader` with `delimiter=\";\"` and `quotechar='\"'` — the stdlib handles quoted fields containing semicolons, blank lines are skipped by the `if row` filter. No extra code needed.",
+      "tool_calls": [
+        "read",
+        "shell",
+        "write"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8707,
+        "output": 384,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_parse.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/csv-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/csv-2/stderr.log"
+    },
+    {
+      "id": "csv",
+      "run": 3,
+      "prompt": "Implement parse_rows in parse.py. It parses semicolon-separated rows with a header line into a list of dicts, supports double-quoted fields that may contain semicolons, and skips blank lines. Run `python3 -m unittest -q test_parse.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 17197,
+      "session_id": "ses_d8ae1522cffe2qQ4WL8yEucNw3",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8707,
+        "output": 414,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_parse.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/csv-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/csv-3/stderr.log"
+    },
+    {
+      "id": "bank",
+      "run": 1,
+      "prompt": "Fix bank.py so all tests pass: withdrawals and deposits must reject negative amounts or overdrafts with ValueError, and transfer must be atomic (a failed transfer leaves balances unchanged). Run `python3 -m unittest -q test_bank.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 19099,
+      "session_id": "ses_d8ae10f0bffeHr6uMgyRhHx3qJ",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8886,
+        "output": 541,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_bank.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/bank-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/bank-1/stderr.log"
+    },
+    {
+      "id": "bank",
+      "run": 2,
+      "prompt": "Fix bank.py so all tests pass: withdrawals and deposits must reject negative amounts or overdrafts with ValueError, and transfer must be atomic (a failed transfer leaves balances unchanged). Run `python3 -m unittest -q test_bank.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 19099,
+      "session_id": "ses_d8ae0c475ffedY3Ou12F5PgML3",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8886,
+        "output": 589,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_bank.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/bank-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/bank-2/stderr.log"
+    },
+    {
+      "id": "bank",
+      "run": 3,
+      "prompt": "Fix bank.py so all tests pass: withdrawals and deposits must reject negative amounts or overdrafts with ValueError, and transfer must be atomic (a failed transfer leaves balances unchanged). Run `python3 -m unittest -q test_bank.py` and reply with exactly: done when it passes.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 19200,
+      "session_id": "ses_d8ae079ceffeCGb3JkWsP1Dh6R",
+      "output": "done\n\n**Skipped:** No worktree created (single-file fix, inline edit). **Not checked:** edge cases like zero-amount transfers or non-numeric inputs — tests don't cover those.",
+      "tool_calls": [
+        "edit",
+        "read",
+        "shell"
+      ],
+      "tool_call_count": 4,
+      "tokens": {
+        "input": 8886,
+        "output": 624,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -m unittest -q test_bank.py` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/bank-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/bank-3/stderr.log"
+    },
+    {
+      "id": "logs",
+      "run": 1,
+      "prompt": "Read access.log and write report.json: {\"total\": N, \"by_status\": {\"200\": n, ...}, \"top_path\": \"<path with most requests>\"}. Include every status seen. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 15775,
+      "session_id": "ses_d8ae02ecfffeHFb2BCTSXfeGc6",
+      "output": "The user asked me to reply with exactly \"done.\" and nothing else. Let me verify my counts are correct:\n\n- Total lines: 9 ✓\n- Status 200: lines 1, 3, 6, 8, 9 = 5 ✓\n- Status 404: line 4 = 1 ✓\n- Status 500: lines 2, 5, 7 = 3 ✓\n- Paths: /a appears on lines 1,4,5,9 = 4; /b appears on lines 2,6 = 2; /c appears on lines 3,7,8 = 3. Top path is /a ✓\n\nThe report.json is correct. The user wants exactly \"done.\" as my reply.",
+      "tool_calls": [
+        "read",
+        "write"
+      ],
+      "tool_call_count": 2,
+      "tokens": {
+        "input": 8427,
+        "output": 337,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -c \"import json; d=json.load(open('report.json')); assert d['total']==9; assert d['by_status']=={'200':5,'404':1,'500':3}; assert d['top_path']=='/a'\"` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/logs-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/logs-1/stderr.log"
+    },
+    {
+      "id": "logs",
+      "run": 2,
+      "prompt": "Read access.log and write report.json: {\"total\": N, \"by_status\": {\"200\": n, ...}, \"top_path\": \"<path with most requests>\"}. Include every status seen. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 16972,
+      "session_id": "ses_d8adff124ffeacPY5FWxbBQWkl",
+      "output": "done.",
+      "tool_calls": [
+        "execute",
+        "read",
+        "write"
+      ],
+      "tool_call_count": 3,
+      "tokens": {
+        "input": 8471,
+        "output": 444,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -c \"import json; d=json.load(open('report.json')); assert d['total']==9; assert d['by_status']=={'200':5,'404':1,'500':3}; assert d['top_path']=='/a'\"` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/logs-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/logs-2/stderr.log"
+    },
+    {
+      "id": "logs",
+      "run": 3,
+      "prompt": "Read access.log and write report.json: {\"total\": N, \"by_status\": {\"200\": n, ...}, \"top_path\": \"<path with most requests>\"}. Include every status seen. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 17074,
+      "session_id": "ses_d8adfaed9ffe4tXOuSuGJ3Ppq5",
+      "output": "done.",
+      "tool_calls": [
+        "execute",
+        "read",
+        "write"
+      ],
+      "tool_call_count": 3,
+      "tokens": {
+        "input": 8499,
+        "output": 480,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`python3 -c \"import json; d=json.load(open('report.json')); assert d['total']==9; assert d['by_status']=={'200':5,'404':1,'500':3}; assert d['top_path']=='/a'\"` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/logs-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/logs-3/stderr.log"
+    },
+    {
+      "id": "dupes",
+      "run": 1,
+      "prompt": "Find files under tree/ with identical content and write duplicates.txt listing every path of each duplicate group, one path per line, sorted. The unique file must not be listed. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 14614,
+      "session_id": "ses_d8adf6c3cffekNMxnE4MBAzDry",
+      "output": "done.",
+      "tool_calls": [
+        "shell"
+      ],
+      "tool_call_count": 5,
+      "tokens": {
+        "input": 8587,
+        "output": 174,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`sh -c 'grep -q \"one/a.txt\" duplicates.txt && grep -q \"two/b.txt\" duplicates.txt && ! grep -q \"one/c.txt\" duplicates.txt'` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/dupes-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/dupes-1/stderr.log"
+    },
+    {
+      "id": "dupes",
+      "run": 2,
+      "prompt": "Find files under tree/ with identical content and write duplicates.txt listing every path of each duplicate group, one path per line, sorted. The unique file must not be listed. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 20618,
+      "session_id": "ses_d8adf3321ffew7mmecSDbfE4n3",
+      "output": "done.",
+      "tool_calls": [
+        "execute",
+        "glob",
+        "read",
+        "shell",
+        "write"
+      ],
+      "tool_call_count": 12,
+      "tokens": {
+        "input": 8696,
+        "output": 574,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`sh -c 'grep -q \"one/a.txt\" duplicates.txt && grep -q \"two/b.txt\" duplicates.txt && ! grep -q \"one/c.txt\" duplicates.txt'` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/dupes-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/dupes-2/stderr.log"
+    },
+    {
+      "id": "dupes",
+      "run": 3,
+      "prompt": "Find files under tree/ with identical content and write duplicates.txt listing every path of each duplicate group, one path per line, sorted. The unique file must not be listed. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 19318,
+      "session_id": "ses_d8adee29bffei8vZg29h2JtWWS",
+      "output": "done.",
+      "tool_calls": [
+        "execute",
+        "read",
+        "shell",
+        "write"
+      ],
+      "tool_call_count": 7,
+      "tokens": {
+        "input": 8583,
+        "output": 582,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`sh -c 'grep -q \"one/a.txt\" duplicates.txt && grep -q \"two/b.txt\" duplicates.txt && ! grep -q \"one/c.txt\" duplicates.txt'` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/dupes-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/dupes-3/stderr.log"
+    },
+    {
+      "id": "archive",
+      "run": 1,
+      "prompt": "Create out.tar containing only the .txt files from docs/ (preserve their docs/ paths), and write SHA256SUM containing the sha256 of out.tar in the standard \"<hash>  out.tar\" form. Reply with exactly: done.",
+      "passed": false,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 14012,
+      "session_id": "ses_d8ade970dffekVXazkFNXsXZZS",
+      "output": "done",
+      "tool_calls": [
+        "shell"
+      ],
+      "tool_call_count": 3,
+      "tokens": {
+        "input": 8444,
+        "output": 164,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": false,
+          "detail": "`sh -c 'tar tf out.tar | grep -q \"docs/a.txt\" && tar tf out.tar | grep -q \"docs/b.txt\" && ! tar tf out.tar | grep -q \"skip.md\" && sha256sum -c SHA256SUM'` failed: no output"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/archive-1/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/archive-1/stderr.log"
+    },
+    {
+      "id": "archive",
+      "run": 2,
+      "prompt": "Create out.tar containing only the .txt files from docs/ (preserve their docs/ paths), and write SHA256SUM containing the sha256 of out.tar in the standard \"<hash>  out.tar\" form. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 13016,
+      "session_id": "ses_d8ade605bffemS9SB7Mi8Af8sV",
+      "output": "done",
+      "tool_calls": [
+        "shell"
+      ],
+      "tool_call_count": 2,
+      "tokens": {
+        "input": 8363,
+        "output": 114,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`sh -c 'tar tf out.tar | grep -q \"docs/a.txt\" && tar tf out.tar | grep -q \"docs/b.txt\" && ! tar tf out.tar | grep -q \"skip.md\" && sha256sum -c SHA256SUM'` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/archive-2/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/archive-2/stderr.log"
+    },
+    {
+      "id": "archive",
+      "run": 3,
+      "prompt": "Create out.tar containing only the .txt files from docs/ (preserve their docs/ paths), and write SHA256SUM containing the sha256 of out.tar in the standard \"<hash>  out.tar\" form. Reply with exactly: done.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 13416,
+      "session_id": "ses_d8ade2d8cffejTjxa8LqCw5EjO",
+      "output": "done.",
+      "tool_calls": [
+        "shell"
+      ],
+      "tool_call_count": 3,
+      "tokens": {
+        "input": 8400,
+        "output": 155,
+        "reasoning": 0,
+        "cost": 0.0
+      },
+      "checks": [
+        {
+          "check": "shell",
+          "passed": true,
+          "detail": "`sh -c 'tar tf out.tar | grep -q \"docs/a.txt\" && tar tf out.tar | grep -q \"docs/b.txt\" && ! tar tf out.tar | grep -q \"skip.md\" && sha256sum -c SHA256SUM'` passed"
+        }
+      ],
+      "stdout_path": "evals/results/hard-lean-r3/cases/archive-3/stdout.jsonl",
+      "stderr_path": "evals/results/hard-lean-r3/cases/archive-3/stderr.log"
+    }
+  ],
+  "output_dir": "evals/results/hard-lean-r3"
+}

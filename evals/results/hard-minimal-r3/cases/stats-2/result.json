@@ -1,0 +1,32 @@
+{
+  "id": "stats",
+  "run": 2,
+  "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 12699,
+  "session_id": "ses_d8ad90521ffeslw0UR88WJFxCg",
+  "output": "The user asked me to reply with exactly \"done\" when the tests pass. The tests passed successfully - all 4 tests ran and completed without errors. I should respond with just \"done\" as requested.done",
+  "tool_calls": [
+    "edit",
+    "read",
+    "shell"
+  ],
+  "tool_call_count": 5,
+  "tokens": {
+    "input": 3623,
+    "output": 613,
+    "reasoning": 0,
+    "cost": 0.0
+  },
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`python3 -m unittest -q test_stats.py` passed"
+    }
+  ],
+  "stdout_path": "evals/results/hard-minimal-r3/cases/stats-2/stdout.jsonl",
+  "stderr_path": "evals/results/hard-minimal-r3/cases/stats-2/stderr.log"
+}

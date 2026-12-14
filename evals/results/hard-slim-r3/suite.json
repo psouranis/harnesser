@@ -1,0 +1,78 @@
+{
+  "name": "hard",
+  "description": "Six harder tasks: three coding (tests provided) and three terminal pipelines.",
+  "cases": [
+    {
+      "id": "stats",
+      "prompt": "In this directory, fix stats.py so all tests pass. mean([]) must return 0, and median must average the two middle values for even-length input. Run `python3 -m unittest -q test_stats.py` and reply with exactly: done when it passes.",
+      "fixture": "fixtures/hard/stats",
+      "timeout_secs": 240,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "python3 -m unittest -q test_stats.py"
+        }
+      ]
+    },
+    {
+      "id": "csv",
+      "prompt": "Implement parse_rows in parse.py. It parses semicolon-separated rows with a header line into a list of dicts, supports double-quoted fields that may contain semicolons, and skips blank lines. Run `python3 -m unittest -q test_parse.py` and reply with exactly: done when it passes.",
+      "fixture": "fixtures/hard/csv",
+      "timeout_secs": 240,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "python3 -m unittest -q test_parse.py"
+        }
+      ]
+    },
+    {
+      "id": "bank",
+      "prompt": "Fix bank.py so all tests pass: withdrawals and deposits must reject negative amounts or overdrafts with ValueError, and transfer must be atomic (a failed transfer leaves balances unchanged). Run `python3 -m unittest -q test_bank.py` and reply with exactly: done when it passes.",
+      "fixture": "fixtures/hard/bank",
+      "timeout_secs": 240,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "python3 -m unittest -q test_bank.py"
+        }
+      ]
+    },
+    {
+      "id": "logs",
+      "prompt": "Read access.log and write report.json: {\"total\": N, \"by_status\": {\"200\": n, ...}, \"top_path\": \"<path with most requests>\"}. Include every status seen. Reply with exactly: done.",
+      "fixture": "fixtures/hard/logs",
+      "timeout_secs": 180,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "python3 -c \"import json; d=json.load(open('report.json')); assert d['total']==9; assert d['by_status']=={'200':5,'404':1,'500':3}; assert d['top_path']=='/a'\""
+        }
+      ]
+    },
+    {
+      "id": "dupes",
+      "prompt": "Find files under tree/ with identical content and write duplicates.txt listing every path of each duplicate group, one path per line, sorted. The unique file must not be listed. Reply with exactly: done.",
+      "fixture": "fixtures/hard/tree",
+      "timeout_secs": 180,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "sh -c 'grep -q \"one/a.txt\" duplicates.txt && grep -q \"two/b.txt\" duplicates.txt && ! grep -q \"one/c.txt\" duplicates.txt'"
+        }
+      ]
+    },
+    {
+      "id": "archive",
+      "prompt": "Create out.tar containing only the .txt files from docs/ (preserve their docs/ paths), and write SHA256SUM containing the sha256 of out.tar in the standard \"<hash>  out.tar\" form. Reply with exactly: done.",
+      "fixture": "fixtures/hard/archive",
+      "timeout_secs": 180,
+      "checks": [
+        {
+          "type": "shell",
+          "value": "sh -c 'tar tf out.tar | grep -q \"docs/a.txt\" && tar tf out.tar | grep -q \"docs/b.txt\" && ! tar tf out.tar | grep -q \"skip.md\" && sha256sum -c SHA256SUM'"
+        }
+      ]
+    }
+  ]
+}

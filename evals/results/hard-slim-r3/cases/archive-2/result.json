@@ -1,0 +1,31 @@
+{
+  "id": "archive",
+  "run": 2,
+  "prompt": "Create out.tar containing only the .txt files from docs/ (preserve their docs/ paths), and write SHA256SUM containing the sha256 of out.tar in the standard \"<hash>  out.tar\" form. Reply with exactly: done.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 14117,
+  "session_id": "ses_d8ad9cc6cffeW4krVOqi3CvJMN",
+  "output": "done.",
+  "tool_calls": [
+    "execute",
+    "shell"
+  ],
+  "tool_call_count": 4,
+  "tokens": {
+    "input": 8238,
+    "output": 185,
+    "reasoning": 0,
+    "cost": 0.0
+  },
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`sh -c 'tar tf out.tar | grep -q \"docs/a.txt\" && tar tf out.tar | grep -q \"docs/b.txt\" && ! tar tf out.tar | grep -q \"skip.md\" && sha256sum -c SHA256SUM'` passed"
+    }
+  ],
+  "stdout_path": "evals/results/hard-slim-r3/cases/archive-2/stdout.jsonl",
+  "stderr_path": "evals/results/hard-slim-r3/cases/archive-2/stderr.log"
+}

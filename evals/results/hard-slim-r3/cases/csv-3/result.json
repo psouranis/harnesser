@@ -1,0 +1,33 @@
+{
+  "id": "csv",
+  "run": 3,
+  "prompt": "Implement parse_rows in parse.py. It parses semicolon-separated rows with a header line into a list of dicts, supports double-quoted fields that may contain semicolons, and skips blank lines. Run `python3 -m unittest -q test_parse.py` and reply with exactly: done when it passes.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 18701,
+  "session_id": "ses_d8adc8dd3ffekd6vH1g86f3gpJ",
+  "output": "done",
+  "tool_calls": [
+    "edit",
+    "glob",
+    "read",
+    "shell"
+  ],
+  "tool_call_count": 6,
+  "tokens": {
+    "input": 8651,
+    "output": 504,
+    "reasoning": 0,
+    "cost": 0.0
+  },
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`python3 -m unittest -q test_parse.py` passed"
+    }
+  ],
+  "stdout_path": "evals/results/hard-slim-r3/cases/csv-3/stdout.jsonl",
+  "stderr_path": "evals/results/hard-slim-r3/cases/csv-3/stderr.log"
+}

@@ -218,6 +218,10 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "eval" if rest.first().map(String::as_str) == Some("compare") => {
+            eval::compare(&rest[1..])?;
+            Ok(0)
+        }
         "eval" => {
             let report = eval::run(&core, &rest)?;
             if json {
@@ -381,7 +385,8 @@ usage:
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
   harn context [profile]             measure the assembled context tokens
-  harn eval run <suite> [--profile id] [--model model] [--repeat n] [--auto]
+  harn eval run <suite> [--profile id] [--model model] [--repeat n] [--auto] [--sandbox]
+  harn eval compare <run-dir>...   compare report.json files
   harn remove <plugin|mcp> <id> --yes
   harn doctor [id]                  check profiles and state
   harn protocol                     print the protocol version

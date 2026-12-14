@@ -1,7 +1,7 @@
 # Themes
 
-The standalone panel has built-in color themes. The OpenCode in-session panel
-uses OpenCode's own theme; this page is only for `harnesser`.
+The TUI has built-in color themes. OpenCode itself keeps its own theme; this
+page is only for `harnesser`.
 
 ## Select
 
@@ -37,6 +37,6 @@ saved to:
 | `everforest` | Everforest Dark | [Everforest](https://github.com/sainnhe/everforest), MIT |
 | `kanagawa` | Kanagawa | [Kanagawa](https://github.com/rebelot/kanagawa.nvim), MIT |
 
-Only open-source themes are included. Palettes are adapted to the panel's
+Only open-source themes are included. Palettes are adapted to the TUI's
 semantic tokens; they are not byte-for-byte copies of upstream terminal
 schemes.

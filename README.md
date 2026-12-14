@@ -11,12 +11,16 @@ binary: `harn`.
 ```sh
 git clone git@github.com:psouranis/harnesser.git
 cd harnesser
-make check && make install
+make install
 ```
 
-Requires Linux, Rust 1.80+, and Bun (only for the optional in-OpenCode panel).
-`make install` puts `harn` in `~/.local/bin` and links `profiles/` plus the
-OpenCode panel into your config.
+Requires Linux and Rust 1.80+. `make install` builds the release binary, puts
+`harn` in `~/.local/bin`, and links this repo's `profiles/` into
+`~/.config/harnesser/profiles`. To build the binary only:
+
+```sh
+cargo install --path crates/app
+```
 
 ## Use
 
@@ -25,17 +29,20 @@ harn                  # the TUI
 harn launch default   # launch OpenCode with a profile
 ```
 
-One screen. Sections (`all · agents · commands · …`) and profiles are chip
-rows; everything else is a key away:
+One screen: profiles in the left sidebar (each with its measured context
+size), capability sections across the top, the item list beside a detail pane.
+Everything is a key away:
 
-- `1`–`9` switch the profile you are looking at · `p`/`P` cycle · clickable
-- `←→`/`Tab` switch sections · clickable
-- `Space` toggle an item · `/` search · `v` view source · `e` edit in `$EDITOR`
+- `Tab` / `Shift-Tab` or `1`–`9` switch profile · the sidebar is clickable
+- `←→` switch section (`all · agents · commands · skills · plugins · mcp · tools`)
+- `Space` toggle an item · `/` search · `i` pin a plugin · `u` unpin it
+- `v` view injected prompt or source · `e` edit plugin code or item source
 - `n` copy · `r` rename · `X` delete (with backup) · `E` edit profile JSON
-- `l` launch · `s` save · `H` harness config · `w` warnings · `d` doctor
+- `l` launch · `s` save · `V` verify the full assembly with one live turn
+- `H` harness config and prompt assembly · `w` warnings · `d` doctor
 - `:` command palette · `?` all keys · `q` quit
 
-Mouse works everywhere: chips, rows, footer keys, wheel scrolling.
+Mouse works on the sidebar, section chips, item rows, and action keys.
 
 Profiles are plain JSON in `profiles/<id>.json` — everything installed is
 enabled unless listed under `disabled`:
@@ -52,6 +59,18 @@ A profile never touches the shared `~/.config/opencode`: it compiles into
 `~/.cache/harnesser/opencode/<id>/` and launches `opencode --standalone`
 against it. Toggles apply live at the next model step; profile switches are
 relaunch + resume.
+
+### Verify and measure
+
+```sh
+harn context minimal   # measure the assembled context, in tokens
+harn verify minimal    # one real turn: check the profile's prompt is what it claims
+```
+
+`harn verify` writes a temporary probe plugin, runs one real turn through the
+profile's generated config, and checks that disabled items are absent, enabled
+plugin injections are present, and the instructions catalog matches. It prints
+PASS/FAIL per check and exits 1 on failure. The same flow is in the TUI: press `H`, then `V`.
 
 ## How the prompt is assembled (exact order)
 
@@ -90,7 +109,7 @@ profile, model, or (with a second adapter) harness — and the runner keeps the
 evidence.
 
 ```sh
-harn eval run evals/hard.json --profile default --model local/qwen4 --auto
+harn eval run evals/hard.json --profile default --model local/qwen4 --auto --sandbox
 ```
 
 - Each case runs in its own work directory through the selected profile.
@@ -111,15 +130,18 @@ That turns opinion questions into data:
 - does skill X help, hurt, or change tool usage?
 - (planned) same suite, different harness — one matrix, one verdict table.
 
-`--auto` is for disposable fixtures only; there is no sandbox in v1. Suite
-format and limits: [evals/README.md](evals/README.md).
+`--auto` needs `--sandbox`: each case runs inside `bwrap` with `/` read-only,
+its own writable work directory and private `HOME` (`--unsafe` opt-outs the
+guard). `harn eval compare <run-dir>...` prints a side-by-side table. Suite
+format: [evals/README.md](evals/README.md).
 
 ### Hard eval — six software-engineering tasks
 
 Suite: [`evals/hard.json`](evals/hard.json), fixtures in
-`evals/fixtures/hard/`. One run per profile, model `local/qwen4`, `--auto`, no
-retries. Coding tasks are graded by their own `unittest` suites through the
-`shell` check; terminal tasks by verifying the artifacts.
+`evals/fixtures/hard/`. Three runs per profile (`--repeat 3`, 18 graded cases
+each), model `local/qwen4`, `--auto --sandbox`, no retries. Coding tasks are
+graded by their own `unittest` suites through the `shell` check; terminal
+tasks by verifying the artifacts.
 
 | task | kind | what it checks |
 |---|---|---|
@@ -130,38 +152,48 @@ retries. Coding tasks are graded by their own `unittest` suites through the
 | `dupes` | terminal | `duplicates.txt`: every path of identical files, unique file excluded |
 | `archive` | terminal | tar only `.txt` with paths preserved + valid `SHA256SUM` |
 
-| | default | lean | slim | minimal |
+| mean over 3 runs (range) | default | lean | slim | minimal |
 |---|---|---|---|---|
-| pass rate | **6/6** | **6/6** | **6/6** | **6/6** |
-| tool calls | 33 | 31 | 36 | 32 |
-| wall time | 145.6 s | 112.1 s | 73.1 s | 51.1 s |
-| input tokens | 96,462 | 80,874 | 61,274 | 26,168 |
+| pass rate | **18/18** | **17/18** | **18/18** | **18/18** |
+| tool calls / run | 27.0 (22–30) | 25.3 (22–29) | 26.0 (24–28) | 27.7 (24–30) |
+| wall time / run | 117.8 s (107.6–132.4) | 101.8 s (98.8–103.3) | 100.4 s (98.5–104.0) | 54.5 s (49.7–61.4) |
+| input tokens / run | 67,560 (63,420–75,763) | 51,758 (51,721–51,800) | 54,622 (50,639–62,079) | 21,283 (21,079–21,544) |
 
 ```text
-input tokens (six tasks)                     wall time (six tasks)
-default  ████████████████████████ 96462     default  ██████████████████████ 145.6 s
-lean     ████████████████████▏    80874     lean     █████████████████▏     112.1 s
-slim     ███████████████▎         61274     slim     ███████████▏           73.1 s
-minimal  ██████▌                  26168     minimal  ███████▊               51.1 s
+mean input tokens / run                     mean wall time / run
+default  ████████████████████████████████ 67560   default  ████████████████████████████████ 117.8 s
+lean     ██████████████████████████████▋ 51758   lean     ███████████████████████████▋     101.8 s
+slim     ████████████████████████████████ 54622  slim     ███████████████████████████▎     100.4 s
+minimal  ████████████▌                    21283  minimal  ███████████████▏                 54.5 s
 
-tool calls
-default  ██████████████████████ 33
-lean     ████████████████████▌ 31
-slim     ████████████████████████ 36
-minimal  █████████████████████▎ 32
+mean tool calls / run
+default  ████████████████████████████████ 27.0
+lean     ██████████████████████████████▋ 25.3
+slim     ███████████████████████████████ 26.0
+minimal  ████████████████████████████████ 27.7
 ```
 
-All four profiles pass every task. Same capability, very different bill:
-`minimal` finishes in **51 s with 26k input tokens** versus `default`’s
-**146 s and 96k**, while `lean` (nothing disabled) already saves 16k tokens
-from the catalog rewrite and `slim` cuts the office/browser skill catalog.
-Tool-call counts stay similar (31–36), so the saving is context, not effort.
+One run in 72 missed: `lean` archive #1 packed `skip.md` into the tarball and
+the check rejected it. Run-to-run spread matters: default tokens varied from
+63k to 76k, and `lean`/`slim` overlap on tokens, which matches their nearly
+identical prompt sizes (`harn context`: 12,983 vs 12,817 tokens). What holds
+across all three runs is the big gap: `minimal` takes **about half the time
+and a third of the input tokens** of `default` (54.5 s / 21.3k vs 117.8 s /
+67.6k), and `lean` still saves ~16k tokens against `default` while disabling
+nothing. Tool-call counts stay in the same 25–28 range, so the saving is
+context, not effort.
 
-Raw reports and per-case traces:
-[default](evals/results/hard-default/report.json),
-[lean](evals/results/hard-lean/report.json),
-[slim](evals/results/hard-slim/report.json),
-[minimal](evals/results/hard-minimal/report.json).
+Still caveats: six tasks, one small local model, no capability test that only
+one profile can pass, and cost is zero because the model is local (the runner
+records `cost` for paid providers). Treat this as a smoke test and a cost
+signal, not a benchmark. Repeat runs and a discriminating suite remain on the
+roadmap.
+
+Raw reports and per-case traces (three runs each):
+[default](evals/results/hard-default-r3/report.json),
+[lean](evals/results/hard-lean-r3/report.json),
+[slim](evals/results/hard-slim-r3/report.json),
+[minimal](evals/results/hard-minimal-r3/report.json).
 
 ### Context diet — from where we started to `minimal`
 
@@ -172,16 +204,16 @@ plugin packages), 10 plugins, claude-mem, 15 tools, and two AGENTS.md files.
 | step | profile | tokens | what changed |
 |---|---|---|---|
 | start | — | 15,561 | original AGENTS.md, everything on |
-| AGENTS rewritten | `default` | 14,896 | caveman block moved to the plugin/skill, workflow compressed |
-| descriptions cut | `lean` | 14,499 | every item still enabled; the 13 own skills copied with one-line catalog descriptions |
-| plugin skills off | `slim` | 12,802 | 11 plugin-provided skills disabled (office docs, browser/computer-use, morning, …) |
-| everything trimmed | `minimal` | 7,464 | 15 skills, 4 plugins, claude-mem, and 11 tools disabled |
+| AGENTS rewritten | `default` | 14,911 | caveman block moved to the plugin/skill, workflow compressed |
+| descriptions cut | `lean` | 12,983 | every item still enabled; all 26 skills copied with one-line catalog descriptions |
+| plugin skills off | `slim` | 12,817 | 11 plugin-provided skills disabled (office docs, browser/computer-use, morning, …) |
+| everything trimmed | `minimal` | 7,479 | 15 skills, 4 plugins, claude-mem, and 11 tools disabled |
 
 **`lean`** (`profiles/lean.json`) is the “no capability lost” option: nothing is
-disabled, MCP and tools stay on, but each own skill is copied into the profile
-with its catalog description cut to one sentence (resources and bodies are
-untouched via `short_skills`). It saves ~400 tokens without changing what the
-model can do.
+disabled, MCP and tools stay on, but every skill (own and plugin-provided) is
+copied into the profile with its catalog description cut to one sentence
+(resources and bodies untouched, via `short_skills`). It saves ~1.9k tokens
+against `default` without disabling anything.
 
 **`minimal`** is the manual trim, step by step:
 
@@ -198,3 +230,13 @@ model can do.
 Trade-offs: `slim` is the sane daily default (keeps plugins and MCP, drops the
 office/browser skill catalog); `minimal` is for cost- or latency-sensitive
 tasks where the model can work with five tools and no memory server.
+
+### Plugin pinning
+
+`i` on a plugin copies its installed version into the profile's own store
+(`~/.cache/harnesser/plugin-store/<profile>/<name>/<version>`) and points the
+generated config at that copy; the profile stops following upstream updates.
+`u` unpins it and returns to the installed version. Pins are machine-local
+(they contain absolute paths): they live in
+`~/.local/state/harnesser/profile-extras/`, not in the portable profile JSON.
+`harn doctor` warns when a pinned copy is missing or upstream moved on.

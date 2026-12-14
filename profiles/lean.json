@@ -1,5 +1,5 @@
 {
-  "description": "Lean: everything enabled, one-line descriptions for plugin skills.",
+  "description": "Lean: everything enabled, one-line descriptions for every skill.",
   "harness": "opencode",
   "disabled": {
     "agents": [],
@@ -10,6 +10,7 @@
     "tools": []
   },
   "short_skills": [
+    "built-in-browser",
     "cavecrew",
     "caveman",
     "caveman-commit",
@@ -17,11 +18,23 @@
     "caveman-help",
     "caveman-review",
     "caveman-stats",
+    "chrome-browser",
+    "computer-use",
+    "deep-research",
+    "docs",
+    "docx",
+    "google-workspace",
+    "import-memory",
     "megacave",
+    "morning",
+    "pdf",
+    "pptx",
     "repo-onboard",
     "security-review",
     "session-notes",
+    "skill-creator",
     "ui-ux-pro-max",
-    "ultracave"
+    "ultracave",
+    "xlsx"
   ]
 }

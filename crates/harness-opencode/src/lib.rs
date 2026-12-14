@@ -5,7 +5,6 @@ mod frontmatter;
 pub mod implsrc;
 mod jsonc;
 mod launch;
-pub mod overrides;
 pub mod packages;
 mod plan;
 mod policy;

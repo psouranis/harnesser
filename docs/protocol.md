@@ -32,7 +32,6 @@ Exit code 0 on success, 1 on error.
 | `harn list --json` | `{ "profiles": [...] }` |
 | `harn inventory --json` | `Inventory` |
 | `harn show <id> --json` | `{ "profile": ..., "running": ... }` |
-| `harn panel <id> --json` | `{ "profile": ..., "inventory": ..., "running": ... }` |
 | `harn plan <id> --json` | `Plan` |
 | `harn apply <id> --json` | `ApplyReport` |
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |

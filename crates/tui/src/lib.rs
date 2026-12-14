@@ -54,6 +54,17 @@ enum Mode {
     Harness,
 }
 
+#[derive(Clone)]
+enum BodyRow {
+    Head {
+        kind: ItemKind,
+        count: usize,
+        label: Option<String>,
+    },
+    Item(usize),
+    Gap,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PaletteAction {
     Toggle,
@@ -666,7 +677,7 @@ impl<'a> App<'a> {
             tab_hits: Vec::new(),
             dirty: false,
             quit_armed: false,
-            status: "ready · ? for keys".to_string(),
+            status: String::new(),
             doctor: Vec::new(),
             pending_remove: None,
             pending_clone: None,
@@ -786,7 +797,7 @@ impl<'a> App<'a> {
             .collect()
     }
 
-    fn body_rows_vec(&self) -> Vec<(bool, usize, ItemKind, usize, Option<String>)> {
+    fn body_rows_vec(&self) -> Vec<BodyRow> {
         let items = self.items();
         let mut rows = Vec::new();
         for kind in ItemKind::ALL.iter().copied() {
@@ -814,16 +825,30 @@ impl<'a> App<'a> {
                     if group.is_empty() {
                         continue;
                     }
-                    rows.push((true, 0, kind, group.len(), Some(label.to_string())));
+                    if !rows.is_empty() {
+                        rows.push(BodyRow::Gap);
+                    }
+                    rows.push(BodyRow::Head {
+                        kind,
+                        count: group.len(),
+                        label: Some(label.to_string()),
+                    });
                     for index in group {
-                        rows.push((false, index, kind, 0, None));
+                        rows.push(BodyRow::Item(index));
                     }
                 }
                 continue;
             }
-            rows.push((true, 0, kind, group.len(), None));
+            if !rows.is_empty() {
+                rows.push(BodyRow::Gap);
+            }
+            rows.push(BodyRow::Head {
+                kind,
+                count: group.len(),
+                label: None,
+            });
             for index in group {
-                rows.push((false, index, kind, 0, None));
+                rows.push(BodyRow::Item(index));
             }
         }
         rows
@@ -886,7 +911,7 @@ impl<'a> App<'a> {
         self.selected = 0;
         self.list_offset = 0;
         self.filter.clear();
-        self.status = format!("profile {}", self.profile_id);
+        self.status.clear();
         Ok(())
     }
 
@@ -1438,7 +1463,10 @@ impl<'a> App<'a> {
                 let rows = self.body_rows_vec();
                 let entries: Vec<usize> = rows
                     .iter()
-                    .filter_map(|(is_head, index, _, _, _)| (!is_head).then_some(*index))
+                    .filter_map(|row| match row {
+                        BodyRow::Item(index) => Some(*index),
+                        _ => None,
+                    })
                     .collect();
                 let position = entries.iter().position(|index| *index == self.selected);
                 let next = match (code, position) {
@@ -1482,85 +1510,15 @@ impl<'a> App<'a> {
         let v = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(6),
-                Constraint::Length(3),
+                Constraint::Length(1), // header
+                Constraint::Length(1), // filter row, blank when idle
+                Constraint::Min(6),    // body
+                Constraint::Length(1), // breathing room above the footer
+                Constraint::Length(2), // key hints and status
             ])
             .split(area);
 
-        // r0 — title, active profile, description and status share one row.
-        let running_viewed = self.core.running_for(&self.profile_id).ok().flatten();
-        let mut status = Vec::new();
-        if running_viewed.is_some() {
-            status.push(Span::styled(
-                "● running",
-                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-            ));
-        } else {
-            status.push(Span::styled("○ stopped", Style::default().fg(t.muted)));
-        }
-        status.push(Span::styled("  ·  ", Style::default().fg(t.border)));
-        if self.dirty {
-            status.push(Span::styled("● unsaved", Style::default().fg(t.warn)));
-        } else {
-            status.push(Span::styled("saved", Style::default().fg(t.muted)));
-        }
-        if warnings > 0 {
-            status.push(Span::styled("  ·  ", Style::default().fg(t.border)));
-            status.push(Span::styled(
-                format!("⚠ {warnings}"),
-                Style::default().fg(t.warn),
-            ));
-        }
-        let status_width: usize = status.iter().map(|span| span.content.chars().count()).sum();
-        frame.render_widget(
-            Paragraph::new(Line::from(status)).alignment(ratatui::layout::Alignment::Right),
-            v[0],
-        );
-        let mut title = vec![
-            Span::styled(
-                " harn",
-                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" {}", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(t.muted),
-            ),
-            Span::styled("  │  ", Style::default().fg(t.border)),
-            Span::styled(
-                self.profile_id.clone(),
-                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-            ),
-        ];
-        let used: usize = title.iter().map(|span| span.content.chars().count()).sum();
-        if !self.profile.description.is_empty() {
-            let prefix = "  ·  ";
-            let desc_chars = self.profile.description.chars().count();
-            let room = (v[0].width as usize)
-                .saturating_sub(used + status_width + 2 + prefix.chars().count());
-            if room >= 4 {
-                let desc: String = if desc_chars > room {
-                    self.profile
-                        .description
-                        .chars()
-                        .take(room - 1)
-                        .chain(['…'])
-                        .collect()
-                } else {
-                    self.profile.description.clone()
-                };
-                title.push(Span::styled(prefix, Style::default().fg(t.border)));
-                title.push(Span::styled(desc, Style::default().fg(t.muted)));
-            }
-        }
-        frame.render_widget(Paragraph::new(Line::from(title)), v[0]);
-
-        // r1 — sections: all, agents, commands, … (left/right arrows).
-        self.layout.tabs = v[1];
-        self.tab_hits.clear();
+        // r0 — one quiet header row: brand and sections.
         let sections: Vec<(String, usize, bool)> = std::iter::once((
             "all".to_string(),
             self.inventory.items.len(),
@@ -1574,18 +1532,58 @@ impl<'a> App<'a> {
             )
         }))
         .collect();
-        let mut section_row: Vec<Span<'static>> = Vec::new();
-        let mut tab_x = v[1].x;
+        let version = env!("CARGO_PKG_VERSION");
+        let brand_full = format!(" harn {version}  │ ");
+        let brand_min = " harn  │ ".to_string();
+        let sections_with_counts: usize = sections
+            .iter()
+            .map(|(label, count, _)| label.chars().count() + count.to_string().chars().count() + 3)
+            .sum::<usize>()
+            + sections.len().saturating_sub(1);
+        let sections_compact: usize = sections
+            .iter()
+            .map(|(label, _, _)| label.chars().count() + 2)
+            .sum::<usize>()
+            + sections.len().saturating_sub(1);
+        let lead = v[0].width as usize;
+        let (brand, with_counts) = if brand_full.chars().count() + sections_with_counts <= lead {
+            (brand_full, true)
+        } else if brand_full.chars().count() + sections_compact <= lead {
+            (brand_full, false)
+        } else if brand_min.chars().count() + sections_with_counts <= lead {
+            (brand_min, true)
+        } else {
+            (brand_min, false)
+        };
+        let with_version = brand.contains(version);
+        let mut header = vec![Span::styled(
+            " harn",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        )];
+        if with_version {
+            header.push(Span::styled(
+                format!(" {version}"),
+                Style::default().fg(t.muted),
+            ));
+        }
+        header.push(Span::styled("  │ ", Style::default().fg(t.border)));
+        self.layout.tabs = v[0];
+        self.tab_hits.clear();
+        let mut tab_x = v[0].x + brand.chars().count() as u16;
         for (index, (label, count, active)) in sections.into_iter().enumerate() {
             if index > 0 {
-                section_row.push(Span::styled("│", Style::default().fg(t.border)));
+                header.push(Span::styled("│", Style::default().fg(t.border)));
                 tab_x += 1;
             }
-            let text = format!(" {label} {count} ");
+            let text = if with_counts {
+                format!(" {label} {count} ")
+            } else {
+                format!(" {label} ")
+            };
             let width = text.chars().count() as u16;
             self.tab_hits.push((tab_x, tab_x + width, index));
             if active {
-                section_row.push(Span::styled(
+                header.push(Span::styled(
                     text,
                     Style::default()
                         .fg(t.bg)
@@ -1594,61 +1592,46 @@ impl<'a> App<'a> {
                 ));
             } else {
                 let dim = count == 0;
-                section_row.push(Span::styled(
+                header.push(Span::styled(
                     format!(" {label} "),
                     Style::default().fg(if dim { t.border } else { t.muted }),
                 ));
-                section_row.push(Span::styled(
-                    format!("{count} "),
-                    Style::default().fg(if dim { t.border } else { t.muted }),
-                ));
+                if with_counts {
+                    header.push(Span::styled(
+                        format!("{count} "),
+                        Style::default().fg(if dim { t.border } else { t.muted }),
+                    ));
+                }
             }
             tab_x += width;
         }
-        frame.render_widget(Paragraph::new(Line::from(section_row)), v[1]);
+        frame.render_widget(Paragraph::new(Line::from(header)), v[0]);
 
-        // r2 — query row: always visible, match tally right.
-        let items_now = self.items();
-        let mut query = vec![Span::styled(" ▸ ", Style::default().fg(t.accent))];
+        // r1 — the search row appears only while a query is open.
         if self.mode == Mode::Filter || !self.filter.is_empty() {
-            query.push(Span::styled(
-                self.filter.clone(),
-                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-            ));
-            query.push(Span::styled("█", Style::default().fg(t.accent)));
-        } else {
-            query.push(Span::styled("█", Style::default().fg(t.border)));
-            query.push(Span::styled(
-                " query…  / to search",
-                Style::default().fg(t.muted),
-            ));
-        }
-        frame.render_widget(Paragraph::new(Line::from(query)), v[2]);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("match ", Style::default().fg(t.muted)),
-                Span::styled(
-                    format!("{}/{}", items_now.len(), self.inventory.items.len()),
-                    Style::default().fg(t.text),
-                ),
-            ]))
-            .alignment(ratatui::layout::Alignment::Right),
-            v[2],
-        );
-
-        // r3 — the rule lights while the query is active.
-        {
-            let lit = if self.filter.is_empty() {
-                t.border
-            } else {
-                t.accent
-            };
+            let items_now = self.items();
             frame.render_widget(
-                Paragraph::new(Span::styled(
-                    "─".repeat(v[3].width as usize),
-                    Style::default().fg(lit),
-                )),
-                v[3],
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" ▸ ", Style::default().fg(t.accent)),
+                    Span::styled(
+                        self.filter.clone(),
+                        Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("█", Style::default().fg(t.accent)),
+                    Span::styled("   esc clears", Style::default().fg(t.border)),
+                ])),
+                v[1],
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("match ", Style::default().fg(t.muted)),
+                    Span::styled(
+                        format!("{}/{}", items_now.len(), self.inventory.items.len()),
+                        Style::default().fg(t.text),
+                    ),
+                ]))
+                .alignment(ratatui::layout::Alignment::Right),
+                v[1],
             );
         }
 
@@ -1665,7 +1648,7 @@ impl<'a> App<'a> {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(sidebar_width), Constraint::Min(40)])
-            .split(v[4]);
+            .split(v[2]);
         self.sidebar_rect = columns[0];
         self.sidebar_rows.clear();
         let mut sidebar = vec![Line::from(Span::styled(
@@ -1770,11 +1753,15 @@ impl<'a> App<'a> {
         let items = self.items();
         let mut rows = self.body_rows_vec();
         if rows.is_empty() {
-            rows.push((true, 0, ItemKind::Agent, 0, None));
+            rows.push(BodyRow::Head {
+                kind: ItemKind::Agent,
+                count: 0,
+                label: None,
+            });
         }
         let sel_row = rows
             .iter()
-            .position(|(is_head, index, _, _, _)| !is_head && *index == self.selected)
+            .position(|row| matches!(row, BodyRow::Item(index) if *index == self.selected))
             .unwrap_or(0);
         let mut list_items: Vec<ratatui::widgets::ListItem> = Vec::new();
         let name_w = items
@@ -1783,82 +1770,88 @@ impl<'a> App<'a> {
             .max()
             .unwrap_or(10)
             .min(24);
-        for (is_head, index, kind, count, label) in rows.iter() {
-            if *is_head {
-                let title = format!(
-                    "// {} ",
-                    label.clone().unwrap_or_else(|| kind.label().to_lowercase())
-                );
-                let rest = (left.width as usize)
-                    .saturating_sub(title.chars().count() + count.to_string().len() + 3);
-                list_items.push(ratatui::widgets::ListItem::new(Line::from(vec![
-                    Span::styled(
-                        title,
-                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled("─".repeat(rest), Style::default().fg(t.border)),
-                    Span::styled(format!(" {count}"), Style::default().fg(t.muted)),
-                ])));
-            } else {
-                let item = items[*index];
-                let on = *index == self.selected;
-                let disabled = self.profile.disabled.is_disabled(item.kind, &item.id);
-                let mark = if on {
-                    Span::styled("▍", Style::default().fg(t.accent))
-                } else {
-                    Span::raw(" ")
-                };
-                let name: String = if item.name.chars().count() > name_w {
-                    item.name.chars().take(name_w - 1).chain(['…']).collect()
-                } else {
-                    format!(
-                        "{}{}",
-                        item.name,
-                        " ".repeat(name_w - item.name.chars().count())
-                    )
-                };
-                list_items.push(
-                    ratatui::widgets::ListItem::new(Line::from(vec![
-                        mark,
+        for row in rows.iter() {
+            match row {
+                BodyRow::Gap => {
+                    list_items.push(ratatui::widgets::ListItem::new(Line::from("")));
+                }
+                BodyRow::Head { kind, count, label } => {
+                    let title = format!(
+                        "// {} ",
+                        label.clone().unwrap_or_else(|| kind.label().to_lowercase())
+                    );
+                    let rest = (left.width as usize)
+                        .saturating_sub(title.chars().count() + count.to_string().len() + 3);
+                    list_items.push(ratatui::widgets::ListItem::new(Line::from(vec![
                         Span::styled(
-                            if disabled { "○ " } else { "● " },
-                            Style::default()
-                                .fg(if disabled { t.danger } else { t.accent })
-                                .add_modifier(Modifier::BOLD),
+                            title,
+                            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(
-                            name,
-                            Style::default()
-                                .fg(if on {
-                                    t.text
-                                } else if disabled {
-                                    t.danger
-                                } else {
-                                    t.muted
-                                })
-                                .add_modifier(if on {
-                                    Modifier::BOLD
-                                } else {
-                                    Modifier::empty()
-                                }),
-                        ),
-                        Span::styled(
-                            format!("  {}", source_label(item.source)),
-                            Style::default().fg(t.border),
-                        ),
-                        Span::styled(
-                            if disabled { "  [off]" } else { "  [on]" },
-                            Style::default()
-                                .fg(if disabled { t.danger } else { t.accent })
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]))
-                    .style(if on {
-                        Style::default().bg(t.panel)
+                        Span::styled("─".repeat(rest), Style::default().fg(t.border)),
+                        Span::styled(format!(" {count}"), Style::default().fg(t.muted)),
+                    ])));
+                }
+                BodyRow::Item(index) => {
+                    let item = items[*index];
+                    let on = *index == self.selected;
+                    let disabled = self.profile.disabled.is_disabled(item.kind, &item.id);
+                    let mark = if on {
+                        Span::styled("▍", Style::default().fg(t.accent))
                     } else {
-                        Style::default()
-                    }),
-                );
+                        Span::raw(" ")
+                    };
+                    let name: String = if item.name.chars().count() > name_w {
+                        item.name.chars().take(name_w - 1).chain(['…']).collect()
+                    } else {
+                        format!(
+                            "{}{}",
+                            item.name,
+                            " ".repeat(name_w - item.name.chars().count())
+                        )
+                    };
+                    list_items.push(
+                        ratatui::widgets::ListItem::new(Line::from(vec![
+                            mark,
+                            Span::styled(
+                                if disabled { "○ " } else { "● " },
+                                Style::default()
+                                    .fg(if disabled { t.danger } else { t.accent })
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                name,
+                                Style::default()
+                                    .fg(if on {
+                                        t.text
+                                    } else if disabled {
+                                        t.danger
+                                    } else {
+                                        t.muted
+                                    })
+                                    .add_modifier(if on {
+                                        Modifier::BOLD
+                                    } else {
+                                        Modifier::empty()
+                                    }),
+                            ),
+                            Span::styled(
+                                format!("  {}", source_label(item.source)),
+                                Style::default().fg(t.border),
+                            ),
+                            Span::styled(
+                                if disabled { "  [off]" } else { "  [on]" },
+                                Style::default()
+                                    .fg(if disabled { t.danger } else { t.accent })
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ]))
+                        .style(if on {
+                            Style::default().bg(t.panel)
+                        } else {
+                            Style::default()
+                        }),
+                    );
+                }
             }
         }
         let mut state = ratatui::widgets::ListState::default();
@@ -1994,69 +1987,115 @@ impl<'a> App<'a> {
             );
         }
 
-        // footer: keycap hints over the status line.
+        // footer: one hint row, then status left and run state right.
         self.layout.actions = Rect {
-            x: v[5].x + 1,
-            y: v[5].y,
-            width: v[5].width.saturating_sub(2),
-            height: 2,
+            x: v[4].x + 1,
+            y: v[4].y,
+            width: v[4].width.saturating_sub(2),
+            height: 1,
         };
         let key_line = match self.mode {
-            Mode::Filter => vec![Line::from(Span::styled(
+            Mode::Filter => Line::from(Span::styled(
                 "type to filter   enter selects   esc clears",
                 Style::default().fg(t.muted),
-            ))],
-            Mode::Palette => vec![Line::from(Span::styled(
+            )),
+            Mode::Palette => Line::from(Span::styled(
                 "type to filter   ↑↓ choose   enter run   esc close",
                 Style::default().fg(t.muted),
-            ))],
-            Mode::Themes => vec![Line::from(Span::styled(
+            )),
+            Mode::Themes => Line::from(Span::styled(
                 "↑↓ theme   enter apply   esc cancel",
                 Style::default().fg(t.muted),
-            ))],
-            Mode::Source => vec![Line::from(Span::styled(
+            )),
+            Mode::Source => Line::from(Span::styled(
                 "↑↓ scroll   pgup/pgdn   [ ] file   e edit   v/esc close",
                 Style::default().fg(t.muted),
-            ))],
+            )),
             _ => {
-                let mut row0 = Vec::new();
+                let mut row = Vec::new();
                 self.action_hits.clear();
                 let mut action_x = self.layout.actions.x;
                 for (key, label, action) in [
                     ("space", "toggle", Some(ActionButton::Toggle)),
+                    ("/", "search", None),
                     ("e", "edit", Some(ActionButton::Edit)),
                     ("v", "view", Some(ActionButton::View)),
                     ("x", "remove", Some(ActionButton::Remove)),
-                    ("1-9", "profile", None),
-                    ("p", "cycle", None),
+                    ("s", "save", None),
+                    ("l", "launch", None),
+                    ("?", "keys", None),
+                    ("q", "quit", None),
                 ] {
                     let enabled = action.map(|a| self.action_enabled(a)).unwrap_or(true);
-                    let text = format!("[{key}] {label}   ");
+                    let text = format!("[{key}] {label} ");
                     if let Some(a) = action {
                         let width = text.chars().count() as u16;
                         self.action_hits.push((action_x, action_x + width, a));
                         action_x += width;
                     }
-                    row0.push(Span::styled("[", Style::default().fg(t.border)));
-                    row0.push(Span::styled(
+                    row.push(Span::styled("[", Style::default().fg(t.border)));
+                    row.push(Span::styled(
                         key.to_string(),
                         Style::default().fg(if enabled { t.accent } else { t.border }),
                     ));
-                    row0.push(Span::styled("] ", Style::default().fg(t.border)));
-                    row0.push(Span::styled(
-                        format!("{label}   "),
+                    row.push(Span::styled("] ", Style::default().fg(t.border)));
+                    row.push(Span::styled(
+                        format!("{label} "),
                         Style::default().fg(if enabled { t.muted } else { t.border }),
                     ));
                 }
-                let row1 = Line::from(Span::styled(
-                    "[←→] section   [H] harness   [s] save   [l] launch   [d] doctor   [:] commands   [?] keys   [q] quit",
-                    Style::default().fg(t.muted),
-                ));
-                vec![Line::from(row0), row1]
+                Line::from(row)
             }
         };
         frame.render_widget(Paragraph::new(key_line), self.layout.actions);
-        let status_style = if self.status.contains("error")
+
+        // Run state sits at the right of the status line.
+        let running_viewed = self.core.running_for(&self.profile_id).ok().flatten();
+        let mut run_state = Vec::new();
+        if running_viewed.is_some() {
+            run_state.push(Span::styled(
+                "● running",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            run_state.push(Span::styled("○ stopped", Style::default().fg(t.muted)));
+        }
+        run_state.push(Span::styled("  ·  ", Style::default().fg(t.border)));
+        if self.dirty {
+            run_state.push(Span::styled("● unsaved", Style::default().fg(t.warn)));
+        } else {
+            run_state.push(Span::styled("saved", Style::default().fg(t.muted)));
+        }
+        if warnings > 0 {
+            run_state.push(Span::styled("  ·  ", Style::default().fg(t.border)));
+            run_state.push(Span::styled(
+                format!("⚠ {warnings}"),
+                Style::default().fg(t.warn),
+            ));
+        }
+        let run_width: usize = run_state
+            .iter()
+            .map(|span| span.content.chars().count())
+            .sum();
+        let footer_rect = Rect {
+            x: v[4].x + 1,
+            y: v[4].y + 1,
+            width: v[4].width.saturating_sub(2),
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(run_state)).alignment(ratatui::layout::Alignment::Right),
+            footer_rect,
+        );
+        let idle = self.status.is_empty();
+        let message = if idle {
+            self.profile.description.clone()
+        } else {
+            self.status.clone()
+        };
+        let status_style = if idle {
+            Style::default().fg(t.muted)
+        } else if self.status.contains("error")
             || self.status.contains("cannot")
             || self.status.contains("no local")
         {
@@ -2064,14 +2103,15 @@ impl<'a> App<'a> {
         } else {
             Style::default().fg(t.text)
         };
+        let room = (footer_rect.width as usize).saturating_sub(run_width + 2);
+        let shown: String = if message.chars().count() > room && room > 1 {
+            message.chars().take(room - 1).chain(['…']).collect()
+        } else {
+            message
+        };
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(self.status.clone(), status_style))),
-            Rect {
-                x: v[5].x + 1,
-                y: v[5].y + 2,
-                width: v[5].width.saturating_sub(2),
-                height: 1,
-            },
+            Paragraph::new(Line::from(Span::styled(shown, status_style))),
+            footer_rect,
         );
         match self.mode {
             Mode::Help => self.render_modal(
@@ -2359,10 +2399,8 @@ impl<'a> App<'a> {
                 let rows = self.body_rows_vec();
                 if y >= self.list_top && y < self.list_top + rows.len() as u16 {
                     let row = (y - self.list_top) as usize;
-                    if let Some((is_head, index, _, _, _)) = rows.get(row) {
-                        if !is_head {
-                            self.selected = *index;
-                        }
+                    if let Some(BodyRow::Item(index)) = rows.get(row) {
+                        self.selected = *index;
                     }
                     return Ok(Action::None);
                 }
@@ -4248,6 +4286,24 @@ mod tests {
         assert_eq!(app.category, 1);
         app.handle(KeyCode::Left).unwrap();
         assert_eq!(app.category, 0);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn all_sections_have_a_blank_line_between_them() {
+        let (core, temp) = core();
+        let app = browser(&core);
+        let rows = app.body_rows_vec();
+        assert!(rows.iter().any(|row| matches!(row, BodyRow::Gap)));
+        for pair in rows.windows(2) {
+            assert!(
+                !matches!(
+                    (&pair[0], &pair[1]),
+                    (BodyRow::Item(_), BodyRow::Head { .. })
+                ),
+                "sections should be separated by a blank row"
+            );
+        }
         let _ = std::fs::remove_dir_all(&temp);
     }
 

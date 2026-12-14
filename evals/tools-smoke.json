@@ -1,0 +1,15 @@
+{
+  "name": "tools-smoke",
+  "description": "Checks that the profile exposes and uses the shell tool.",
+  "cases": [
+    {
+      "id": "shell-echo",
+      "prompt": "Use the shell tool to run exactly: echo harness-eval. Then reply with exactly the output.",
+      "fixture": "fixtures/hello",
+      "checks": [
+        { "type": "tool_used", "value": "shell" },
+        { "type": "contains", "value": "harness-eval" }
+      ]
+    }
+  ]
+}

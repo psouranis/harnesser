@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/harness-opencode",
+    "crates/tui",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.80"
+description = "Profile manager for OpenCode harnesses, tools, MCP servers, and plugins"
+repository = "https://github.com/psouranis/harnesser"
+license = "MIT"
+
+[workspace.dependencies]
+harnesser-core = { path = "crates/core" }
+harnesser-opencode = { path = "crates/harness-opencode" }
+harnesser-tui = { path = "crates/tui" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+ratatui = "=0.29.0"
+crossterm = "=0.28.1"

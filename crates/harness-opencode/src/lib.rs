@@ -1,0 +1,49 @@
+pub mod adapters;
+mod apply;
+mod config;
+mod frontmatter;
+pub mod implsrc;
+mod jsonc;
+mod launch;
+pub mod overrides;
+pub mod packages;
+mod plan;
+mod policy;
+pub mod prompt;
+mod remove;
+mod scan;
+
+use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
+use harnesser_core::ports::{
+    ApplyMode, ApplyReport, Harness, LaunchRequest, LaunchSpec, Plan, ScanContext,
+};
+use harnesser_core::Result;
+use std::path::Path;
+
+pub struct OpenCodeHarness;
+
+impl Harness for OpenCodeHarness {
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn scan(&self, ctx: &ScanContext) -> Result<Inventory> {
+        scan::scan(ctx)
+    }
+
+    fn plan(&self, profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Plan> {
+        plan::build(profile, inventory, dest)
+    }
+
+    fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport> {
+        apply::apply(plan, mode)
+    }
+
+    fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec> {
+        launch::build(plan, request)
+    }
+
+    fn remove(&self, config_dir: &Path, item: &Item, backup_dir: &Path) -> Result<RemovalReport> {
+        remove::remove(config_dir, item, backup_dir)
+    }
+}

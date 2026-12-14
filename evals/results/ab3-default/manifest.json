@@ -1,0 +1,14 @@
+{
+  "protocol": 1,
+  "suite": "ab-long",
+  "suite_path": "/home/panagiotis/Lab/shared/harnesser/evals/ab2.json",
+  "profile": "default",
+  "model": "local/qwen4",
+  "opencode_version": "opencode v2.5.1",
+  "started_at_unix": 1797242110,
+  "repeat": 3,
+  "auto": true,
+  "timeout_secs": 300,
+  "profile_dir": "/home/panagiotis/.cache/harnesser/opencode/default",
+  "overrides_path": "/home/panagiotis/.cache/harnesser/opencode/default/overrides.json"
+}

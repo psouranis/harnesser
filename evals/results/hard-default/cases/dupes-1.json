@@ -1,0 +1,31 @@
+{
+  "id": "dupes",
+  "run": 1,
+  "prompt": "Find files under tree/ with identical content and write duplicates.txt listing every path of each duplicate group, one path per line, sorted. The unique file must not be listed. Reply with exactly: done.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 10611,
+  "session_id": "ses_d8b52a6d8ffeiFP70qTbSEHazo",
+  "output": "done",
+  "tool_calls": [
+    "shell",
+    "write"
+  ],
+  "tool_call_count": 5,
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`sh -c 'grep -q \"one/a.txt\" duplicates.txt && grep -q \"two/b.txt\" duplicates.txt && ! grep -q \"one/c.txt\" duplicates.txt'` passed"
+    }
+  ],
+  "stdout_path": "cases/dupes-1.stdout.jsonl",
+  "stderr_path": "cases/dupes-1.stderr.log",
+  "tokens": {
+    "input": 10427,
+    "output": 247,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

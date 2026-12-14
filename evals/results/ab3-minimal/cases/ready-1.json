@@ -1,0 +1,27 @@
+{
+  "id": "ready",
+  "run": 1,
+  "prompt": "Reply with exactly: ready",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 3202,
+  "session_id": "ses_d8c030c5affe8911klghzikuzY",
+  "output": "ready",
+  "tool_calls": [],
+  "checks": [
+    {
+      "check": "equals",
+      "passed": true,
+      "detail": "output equals \"ready\""
+    }
+  ],
+  "stdout_path": "cases/ready-1.stdout.jsonl",
+  "stderr_path": "cases/ready-1.stderr.log",
+  "tokens": {
+    "input": 3373,
+    "output": 2,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

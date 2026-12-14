@@ -1,0 +1,9 @@
+GET /a 200
+GET /b 500
+POST /c 200
+GET /a 404
+GET /a 500
+GET /b 200
+POST /c 500
+POST /c 200
+GET /a 200

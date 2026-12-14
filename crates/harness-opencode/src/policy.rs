@@ -1,0 +1,200 @@
+use harnesser_core::domain::{Inventory, ItemKind, Profile, Warning};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) {
+    let mut warnings = Vec::new();
+    let disabled = &profile.disabled;
+    let mut agents = Map::new();
+    let mut policies: BTreeMap<(String, String), Value> = BTreeMap::new();
+
+    for id in &disabled.agents {
+        agents.insert(id.clone(), json!({ "disabled": true }));
+        if inventory.find(ItemKind::Agent, id).is_none() {
+            warnings.push(unknown(ItemKind::Agent, id));
+        }
+    }
+
+    for id in &disabled.commands {
+        if inventory.find(ItemKind::Command, id).is_none() {
+            warnings.push(unknown(ItemKind::Command, id));
+        }
+    }
+
+    for id in &disabled.skills {
+        if inventory.find(ItemKind::Skill, id).is_none() {
+            warnings.push(unknown(ItemKind::Skill, id));
+        }
+        add_policy(&mut policies, "skill.use", id);
+    }
+
+    for id in &disabled.plugins {
+        let item = inventory.find(ItemKind::Plugin, id);
+        if item.is_none() {
+            warnings.push(unknown(ItemKind::Plugin, id));
+        }
+        let mut resources = plugin_resources(id);
+        if let Some(raw) = item.and_then(|item| item.detail.as_deref()) {
+            if let Some(raw) = raw.strip_prefix("package plugin: ") {
+                resources.extend(plugin_resources_from_spec(raw));
+            }
+        }
+        resources.sort();
+        resources.dedup();
+        for resource in resources {
+            add_policy(&mut policies, "plugin.use", &resource);
+        }
+    }
+
+    for id in &disabled.mcps {
+        if inventory.find(ItemKind::Mcp, id).is_none() {
+            warnings.push(unknown(ItemKind::Mcp, id));
+        }
+        add_policy(&mut policies, "mcp.use", id);
+    }
+
+    for id in &disabled.tools {
+        let Some(item) = inventory.find(ItemKind::Tool, id) else {
+            warnings.push(unknown(ItemKind::Tool, id));
+            continue;
+        };
+        let resource = item.policy.clone().unwrap_or_else(|| format!("{id}:*"));
+        add_policy(&mut policies, "tool.use", &resource);
+    }
+
+    let mut root = Map::new();
+    root.insert(
+        "$schema".to_string(),
+        json!("https://opencode.ai/config.json"),
+    );
+    if !agents.is_empty() {
+        root.insert("agents".to_string(), Value::Object(agents));
+    }
+    if !policies.is_empty() {
+        root.insert(
+            "policies".to_string(),
+            Value::Array(policies.into_values().collect()),
+        );
+    }
+    (Value::Object(root), warnings)
+}
+
+fn add_policy(policies: &mut BTreeMap<(String, String), Value>, action: &str, resource: &str) {
+    policies.insert(
+        (action.to_string(), resource.to_string()),
+        json!({ "action": action, "resource": resource, "effect": "deny" }),
+    );
+}
+
+fn plugin_resources_from_spec(spec: &str) -> Vec<String> {
+    let mut out = vec![spec.to_string()];
+    if let Some((_, source)) = spec.split_once('@') {
+        if source.starts_with("git+")
+            || source.starts_with("https://")
+            || source.starts_with("http://")
+            || source.starts_with("github:")
+        {
+            out.extend(plugin_resources(source));
+        }
+    }
+    out
+}
+
+fn plugin_resources(id: &str) -> Vec<String> {
+    let mut out = vec![id.to_string()];
+    if let Some((base, _branch)) = id.split_once('#') {
+        out.push(base.to_string());
+    }
+    if let Some(path) = id.strip_prefix("github:") {
+        let path = path.split('#').next().unwrap_or(path);
+        out.push(format!("git+https://github.com/{path}.git"));
+    }
+    if let Some(path) = id.strip_prefix("git+https://github.com/") {
+        if let Some(path) = path.strip_suffix(".git") {
+            out.push(format!("github:{path}"));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn unknown(kind: ItemKind, id: &str) -> Warning {
+    Warning::new(
+        "unknown_disabled_id",
+        format!(
+            "{} {:?} is disabled but not in the current inventory",
+            kind.singular(),
+            id
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harnesser_core::domain::{Disabled, Item, Source};
+
+    fn inventory() -> Inventory {
+        Inventory {
+            harness: "opencode".to_string(),
+            source_dir: "/tmp".into(),
+            items: vec![
+                Item {
+                    id: "coder".into(),
+                    kind: ItemKind::Agent,
+                    name: "coder".into(),
+                    description: String::new(),
+                    source: Source::Global,
+                    path: None,
+                    policy: None,
+                    detail: None,
+                },
+                Item {
+                    id: "shell".into(),
+                    kind: ItemKind::Tool,
+                    name: "Shell".into(),
+                    description: String::new(),
+                    source: Source::Builtin,
+                    path: None,
+                    policy: Some("shell:*".into()),
+                    detail: None,
+                },
+            ],
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn builds_deny_only_overrides() {
+        let mut disabled = Disabled::default();
+        disabled.set(ItemKind::Agent, "coder", true);
+        disabled.set(ItemKind::Tool, "shell", true);
+        let profile = Profile {
+            description: String::new(),
+            harness: "opencode".into(),
+            disabled,
+            ..Default::default()
+        };
+        let (value, warnings) = build(&profile, &inventory());
+        assert!(warnings.is_empty());
+        assert_eq!(value["agents"]["coder"]["disabled"], true);
+        assert_eq!(value["policies"][0]["effect"], "deny");
+        assert_eq!(value["policies"][0]["resource"], "shell:*");
+    }
+
+    #[test]
+    fn warns_for_unknown_tool() {
+        let mut disabled = Disabled::default();
+        disabled.set(ItemKind::Tool, "nope", true);
+        let profile = Profile {
+            description: String::new(),
+            harness: "opencode".into(),
+            disabled,
+            ..Default::default()
+        };
+        let (_, warnings) = build(&profile, &inventory());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "unknown_disabled_id");
+    }
+}

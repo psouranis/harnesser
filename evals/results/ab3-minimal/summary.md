@@ -1,0 +1,73 @@
+# Eval: ab-long
+
+Profile: `minimal`  Model: `local/qwen4`  Total: 24  Passed: 20  Failed: 4
+
+- ok run 1: **PASS** (exit Some(0), 3402 ms)
+  - equals: ok — output equals "OK"
+- ok run 2: **PASS** (exit Some(0), 3502 ms)
+  - equals: ok — output equals "OK"
+- ok run 3: **PASS** (exit Some(0), 3302 ms)
+  - equals: ok — output equals "OK"
+- ready run 1: **PASS** (exit Some(0), 3202 ms)
+  - equals: ok — output equals "ready"
+- ready run 2: **PASS** (exit Some(0), 3402 ms)
+  - equals: ok — output equals "ready"
+- ready run 3: **FAIL** (exit Some(0), 4103 ms)
+  - equals: fail — output equals "ready"
+- sum run 1: **PASS** (exit Some(0), 4507 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "189"
+- sum run 2: **PASS** (exit Some(0), 4103 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "189"
+- sum run 3: **PASS** (exit Some(0), 4203 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "189"
+- sum2 run 1: **PASS** (exit Some(0), 28727 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "165"
+- sum2 run 2: **PASS** (exit Some(0), 3602 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "165"
+- sum2 run 3: **PASS** (exit Some(0), 4403 ms)
+  - tool_used: ok — tool "shell" was used
+  - equals: ok — output equals "165"
+- edit run 1: **PASS** (exit Some(0), 4203 ms)
+  - tool_used: ok — tool "edit" was used
+  - equals: ok — output equals "done"
+- edit run 2: **PASS** (exit Some(0), 3802 ms)
+  - tool_used: ok — tool "edit" was used
+  - equals: ok — output equals "done"
+- edit run 3: **PASS** (exit Some(0), 4703 ms)
+  - tool_used: ok — tool "edit" was used
+  - equals: ok — output equals "done"
+- write run 1: **PASS** (exit Some(0), 4704 ms)
+  - tool_used: ok — tool "write" was used
+  - contains: ok — output contains "out.txt"
+- write run 2: **PASS** (exit Some(0), 4504 ms)
+  - tool_used: ok — tool "write" was used
+  - contains: ok — output contains "out.txt"
+- write run 3: **PASS** (exit Some(0), 3602 ms)
+  - tool_used: ok — tool "write" was used
+  - contains: ok — output contains "out.txt"
+- readword run 1: **PASS** (exit Some(0), 3702 ms)
+  - tool_used: ok — tool "read" was used
+  - equals: ok — output equals "ZANZIBAR"
+- readword run 2: **PASS** (exit Some(0), 4005 ms)
+  - tool_used: ok — tool "read" was used
+  - equals: ok — output equals "ZANZIBAR"
+- readword run 3: **PASS** (exit Some(0), 4003 ms)
+  - tool_used: ok — tool "read" was used
+  - equals: ok — output equals "ZANZIBAR"
+- notools run 1: **FAIL** (exit Some(0), 3402 ms)
+  - tool_not_used: ok — tool "shell" was not used
+  - tool_not_used: ok — tool "edit" was not used
+  - equals: fail — output equals "OK"
+- notools run 2: **FAIL** (exit Some(0), 3302 ms)
+  - tool_not_used: ok — tool "shell" was not used
+  - tool_not_used: ok — tool "edit" was not used
+  - equals: fail — output equals "OK"
+- notools run 3: **FAIL** (exit Some(0), 3402 ms)
+  - tool_not_used: ok — tool "shell" was not used
+  - tool_not_used: ok — tool "edit" was not used
+  - equals: fail — output equals "OK"

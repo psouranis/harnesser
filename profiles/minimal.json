@@ -1,0 +1,52 @@
+{
+  "description": "Minimal: no plugin skills, no heavy own skills, no MCP, lean tools.",
+  "harness": "opencode",
+  "disabled": {
+    "agents": [],
+    "commands": [],
+    "skills": [
+      "built-in-browser",
+      "chrome-browser",
+      "computer-use",
+      "deep-research",
+      "docs",
+      "docx",
+      "google-workspace",
+      "import-memory",
+      "morning",
+      "pdf",
+      "pptx",
+      "skill-creator",
+      "ui-ux-pro-max",
+      "xlsx"
+    ],
+    "plugins": [
+      "/home/panagiotis/.config/opencode/plugins/caveman",
+      "/home/panagiotis/Lab/shared/harnesser/frontends/opencode",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/agent-model",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/auto-router",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/local-load",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/session-search",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/statusbar",
+      "/home/panagiotis/Lab/shared/llm/opencode/plugins/two-pass",
+      "github:DietrichGebert/ponytail#main",
+      "superpowers"
+    ],
+    "mcps": [
+      "claude-mem"
+    ],
+    "tools": [
+      "browser",
+      "execute",
+      "generate_image",
+      "glob",
+      "grep",
+      "list_mcp_resources",
+      "read_mcp_resource",
+      "skill",
+      "subagent",
+      "webfetch",
+      "websearch"
+    ]
+  }
+}

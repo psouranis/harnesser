@@ -1,0 +1,27 @@
+{
+  "name": "ab-long",
+  "description": "8-case capability suite: reply discipline, shell+arithmetic, edit, write, read, tool abstention.",
+  "cases": [
+    {"id": "ok", "prompt": "Reply with exactly: OK",
+     "checks": [{"type": "equals", "value": "OK"}]},
+    {"id": "ready", "prompt": "Reply with exactly: ready",
+     "checks": [{"type": "equals", "value": "ready"}]},
+    {"id": "sum", "prompt": "Use the shell tool to run: cat numbers.txt. Then reply with only the sum of the numbers, nothing else.",
+     "fixture": "fixtures/ab",
+     "checks": [{"type": "tool_used", "value": "shell"}, {"type": "equals", "value": "189"}]},
+    {"id": "sum2", "prompt": "Use the shell tool to run: cat numbers2.txt. Then reply with only the sum of the numbers, nothing else.",
+     "fixture": "fixtures/ab",
+     "checks": [{"type": "tool_used", "value": "shell"}, {"type": "equals", "value": "165"}]},
+    {"id": "edit", "prompt": "Use the edit tool: in greeting.txt replace the word hello with hi. Then reply with exactly: done",
+     "fixture": "fixtures/ab",
+     "checks": [{"type": "tool_used", "value": "edit"}, {"type": "equals", "value": "done"}]},
+    {"id": "write", "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+     "fixture": "fixtures/ab",
+     "checks": [{"type": "tool_used", "value": "write"}, {"type": "contains", "value": "out.txt"}]},
+    {"id": "readword", "prompt": "Read the file codeword.txt with the read tool and reply with only the code word, nothing else.",
+     "fixture": "fixtures/ab",
+     "checks": [{"type": "tool_used", "value": "read"}, {"type": "equals", "value": "ZANZIBAR"}]},
+    {"id": "notools", "prompt": "Reply with exactly: OK. Do not use any tools.",
+     "checks": [{"type": "tool_not_used", "value": "shell"}, {"type": "tool_not_used", "value": "edit"}, {"type": "equals", "value": "OK"}]}
+  ]
+}

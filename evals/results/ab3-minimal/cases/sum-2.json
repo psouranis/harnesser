@@ -1,0 +1,34 @@
+{
+  "id": "sum",
+  "run": 2,
+  "prompt": "Use the shell tool to run: cat numbers.txt. Then reply with only the sum of the numbers, nothing else.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 4103,
+  "session_id": "ses_d8c02d0fdffeBJvMy39vDt6vmZ",
+  "output": "189",
+  "tool_calls": [
+    "shell"
+  ],
+  "checks": [
+    {
+      "check": "tool_used",
+      "passed": true,
+      "detail": "tool \"shell\" was used"
+    },
+    {
+      "check": "equals",
+      "passed": true,
+      "detail": "output equals \"189\""
+    }
+  ],
+  "stdout_path": "cases/sum-2.stdout.jsonl",
+  "stderr_path": "cases/sum-2.stderr.log",
+  "tokens": {
+    "input": 3434,
+    "output": 78,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

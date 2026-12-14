@@ -1,0 +1,24 @@
+{
+  "description": "Slim: overlapping/unused plugin skills off; own skills, plugins, MCP stay on.",
+  "harness": "opencode",
+  "disabled": {
+    "agents": [],
+    "commands": [],
+    "skills": [
+      "built-in-browser",
+      "computer-use",
+      "docs",
+      "docx",
+      "google-workspace",
+      "import-memory",
+      "morning",
+      "pdf",
+      "pptx",
+      "skill-creator",
+      "xlsx"
+    ],
+    "plugins": [],
+    "mcps": [],
+    "tools": []
+  }
+}

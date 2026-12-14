@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="900" font-family="ui-monospace,Menlo,monospace" font-size="13">
+  <rect width="1180" height="900" fill="#282a36"/>
+  <text x="20" y="32" fill="#f8f8f2" font-weight="bold" font-size="16">OpenCode prompt assembly — exact steps (source: packages/core/src/session/context.ts + model-request.ts)</text>
+
+  <!-- ============ PHASE 1: sources ============ -->
+  <text x="20" y="64" fill="#6272a4">PHASE 1 — sources on disk (read at session start / reload)</text>
+
+  <rect x="20" y="76" width="330" height="120" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="96" fill="#f8f8f2" font-weight="bold">config: ~/.config/opencode/  (or profile dir)</text>
+  <text x="32" y="116" fill="#f8f8f2">opencode.json(c): instructions[], mcp{}</text>
+  <text x="32" y="134" fill="#f8f8f2">AGENTS.md (config-dir root)</text>
+  <text x="32" y="152" fill="#f8f8f2">agents/ commands/ skills/ plugins/</text>
+  <text x="32" y="170" fill="#6272a4">harnesser: profile compiles this tree</text>
+
+  <rect x="20" y="210" width="330" height="70" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="230" fill="#f8f8f2" font-weight="bold">InstructionDiscovery (walk-up + refs)</text>
+  <text x="32" y="248" fill="#f8f8f2">parent dirs' AGENTS.md → project AGENTS.md</text>
+  <text x="32" y="266" fill="#f8f8f2">~/.claude/AGENTS.md · instructions[] targets</text>
+
+  <rect x="380" y="76" width="330" height="120" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="392" y="96" fill="#f8f8f2" font-weight="bold">runtime services (loaded concurrently)</text>
+  <text x="392" y="116" fill="#f8f8f2">SkillInstructions: catalog of enabled skills</text>
+  <text x="392" y="134" fill="#f8f8f2">McpInstructions: connected servers' guides</text>
+  <text x="392" y="152" fill="#f8f8f2">McpTool: MCP tool definitions</text>
+  <text x="392" y="170" fill="#f8f8f2">CodeMode: catalog · agents · instructions</text>
+  <text x="392" y="188" fill="#f8f8f2">Tool snapshot: builtins + policies (deny)</text>
+
+  <rect x="740" y="76" width="420" height="70" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="752" y="96" fill="#f8f8f2" font-weight="bold">harnesser profile (overrides.json policies)</text>
+  <text x="752" y="116" fill="#f8f8f2">skill.use deny → removes a skill from the catalog</text>
+  <text x="752" y="134" fill="#f8f8f2">tool.use deny → removes a tool from the snapshot</text>
+  <text x="752" y="152" fill="#f8f8f2">mcp.use deny → drops the server + its guidance</text>
+
+  <path d="M185 196 L185 206" stroke="#8be9fd" marker-end="url(#arrow)"/>
+  <path d="M545 196 L545 206" stroke="#8be9fd" marker-end="url(#arrow)"/>
+
+  <!-- ============ PHASE 2: select ============ -->
+  <text x="20" y="304" fill="#6272a4">PHASE 2 — select (context.ts): agent picked (default/build/…) → instruction sources combined → tool snapshot fixed</text>
+
+  <!-- ============ PHASE 3: combine order ============ -->
+  <rect x="20" y="318" width="700" height="240" rx="6" fill="#31334a" stroke="#bd93f9"/>
+  <text x="32" y="340" fill="#f8f8f2" font-weight="bold">Instructions.combine — ORDER IS EXACT (context.ts:257), most-shared first for the prompt cache:</text>
+  <g fill="#f8f8f2">
+    <text x="32" y="364"> 1  CodeModeInstructions   (catalog of tools reachable via execute)</text>
+    <text x="32" y="384"> 2  CodeModeAgents         (delegate-through-codemode note, if enabled)</text>
+    <text x="32" y="404"> 3  MCP instructions       (per connected server: claude-mem guide)</text>
+    <text x="32" y="424"> 4  Reference instructions</text>
+    <text x="32" y="444"> 5  Skill catalog          (every enabled skill's description)</text>
+    <text x="32" y="464"> 6  Machine instructions</text>
+    <text x="32" y="484"> 7  Discovery: parent/project AGENTS.md · instructions[] files</text>
+    <text x="32" y="504"> 8  Builtins: ~/.claude/AGENTS.md, config-dir AGENTS.md</text>
+    <text x="32" y="524"> 9  CWD instructions (project AGENTS.md nearest cwd)</text>
+    <text x="32" y="544">10  Env-secret + session instruction entries</text>
+    <text x="32" y="564">11  AgentInstructions      (LAST — changes on agent switch)</text>
+  </g>
+
+  <!-- ============ PHASE 4: system slices ============ -->
+  <rect x="20" y="572" width="700" height="150" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="594" fill="#f8f8f2" font-weight="bold">model-request.ts → baseTranscript: system = 2 parts + messages</text>
+  <g fill="#f8f8f2">
+    <text x="32" y="618">system[0]  agent.system ?? SystemPrompt.make(tool names)</text>
+    <text x="32" y="636">           ← template system.txt; shell/write/edit usage lines</text>
+    <text x="32" y="654">           injected per active tool (that's why tools edit the base)</text>
+    <text x="32" y="674">system[1]  all combined instruction slices joined (→ observed as</text>
+    <text x="32" y="692">           system[2]·core/* on the wire: codemode, date, env,</text>
+    <text x="32" y="710">           instructions, mcp-guidance, skill-guidance)</text>
+  </g>
+
+  <!-- ============ PHASE 5: request hooks ============ -->
+  <rect x="740" y="160" width="420" height="240" rx="6" fill="#3b2f2f" stroke="#ffb86c" stroke-width="2"/>
+  <text x="752" y="182" fill="#ffb86c" font-weight="bold">WHERE THE FAT HIDES</text>
+  <g fill="#f8f8f2">
+    <text x="752" y="204">plugin hooks run on every request build:</text>
+    <text x="752" y="224">  hooks.trigger("session","prompt",…)</text>
+    <text x="752" y="244">  + per-request context hooks — plugins may</text>
+    <text x="752" y="264">  add/rewrite parts with NO provenance tag</text>
+    <text x="752" y="292" fill="#ffb86c">measured invisible fat:</text>
+    <text x="752" y="312" fill="#f8f8f2">~4100 tok of plugin instructions (idle)</text>
+    <text x="752" y="332" fill="#f8f8f2">~5000 tok skill catalog (26 skills)</text>
+    <text x="752" y="352" fill="#f8f8f2">~300 tok per tool definition</text>
+    <text x="752" y="372" fill="#f8f8f2">~1900 tok AGENTS.md files</text>
+  </g>
+  <path d="M740 280 C 720 330, 730 430, 726 470" stroke="#ffb86c" stroke-width="3" fill="none" marker-end="url(#arrow-fat)"/>
+
+  <!-- ============ PHASE 6: request ============ -->
+  <rect x="20" y="736" width="1140" height="110" rx="6" fill="#1e1f29" stroke="#50fa7b"/>
+  <text x="32" y="758" fill="#f8f8f2" font-weight="bold">PHASE 4 — the request to the model</text>
+  <g fill="#f8f8f2">
+    <text x="32" y="782">system: [base prompt, combined instructions]   ·   tools: definitions of every non-denied tool (~300 tok each — NOT in the system text, counted in measuredPrompt)</text>
+    <text x="32" y="802">messages: history  ·  measuredPrompt = provider-measured input tokens (system + tools + messages)</text>
+    <text x="32" y="822" fill="#6272a4">hooks may rewrite any of it per request — that is where caveman/ponytail-style mode text enters (invoked skills and plugin-injected blocks, no slice of their own)</text>
+  </g>
+
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#8be9fd"/>
+    </marker>
+    <marker id="arrow-fat" markerWidth="12" markerHeight="10" refX="11" refY="5" orient="auto">
+      <path d="M0,0 L12,5 L0,10 z" fill="#ffb86c"/>
+    </marker>
+  </defs>
+</svg>

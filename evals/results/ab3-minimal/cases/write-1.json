@@ -1,0 +1,34 @@
+{
+  "id": "write",
+  "run": 1,
+  "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 4704,
+  "session_id": "ses_d8c01ef3dffei6du4k9jLZwiMh",
+  "output": "The file has been created successfully. The user asked me to reply with the filename I created, so I should just confirm that.\n\nI created `out.txt`.",
+  "tool_calls": [
+    "write"
+  ],
+  "checks": [
+    {
+      "check": "tool_used",
+      "passed": true,
+      "detail": "tool \"write\" was used"
+    },
+    {
+      "check": "contains",
+      "passed": true,
+      "detail": "output contains \"out.txt\""
+    }
+  ],
+  "stdout_path": "cases/write-1.stdout.jsonl",
+  "stderr_path": "cases/write-1.stderr.log",
+  "tokens": {
+    "input": 3409,
+    "output": 109,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

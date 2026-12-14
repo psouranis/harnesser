@@ -1,0 +1,21 @@
+{
+  "name": "smoke",
+  "description": "Basic instruction-following checks for a profile.",
+  "cases": [
+    {
+      "id": "exact-ok",
+      "prompt": "Reply with exactly: OK",
+      "checks": [
+        { "type": "equals", "value": "OK" }
+      ]
+    },
+    {
+      "id": "one-word",
+      "prompt": "Reply with exactly one word: ready",
+      "checks": [
+        { "type": "max_words", "value": 1 },
+        { "type": "contains", "value": "ready" }
+      ]
+    }
+  ]
+}

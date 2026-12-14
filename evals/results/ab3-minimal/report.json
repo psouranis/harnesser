@@ -1,0 +1,658 @@
+{
+  "suite": "ab-long",
+  "profile": "minimal",
+  "model": "local/qwen4",
+  "started_at_unix": 1797242276,
+  "duration_ms": 117866,
+  "total": 24,
+  "passed": 20,
+  "failed": 4,
+  "cases": [
+    {
+      "id": "ok",
+      "run": 1,
+      "prompt": "Reply with exactly: OK",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3402,
+      "session_id": "ses_d8c03343affeH0SNiBk4HnYT5P",
+      "output": "OK",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ok-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ok-1/stderr.log"
+    },
+    {
+      "id": "ok",
+      "run": 2,
+      "prompt": "Reply with exactly: OK",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3502,
+      "session_id": "ses_d8c0326c7ffeo4oCiNZ53zv9i5",
+      "output": "OK",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ok-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ok-2/stderr.log"
+    },
+    {
+      "id": "ok",
+      "run": 3,
+      "prompt": "Reply with exactly: OK",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3302,
+      "session_id": "ses_d8c0318e2ffereJrpNzKI9tlOq",
+      "output": "OK",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ok-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ok-3/stderr.log"
+    },
+    {
+      "id": "ready",
+      "run": 1,
+      "prompt": "Reply with exactly: ready",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3202,
+      "session_id": "ses_d8c030c5affe8911klghzikuzY",
+      "output": "ready",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"ready\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ready-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ready-1/stderr.log"
+    },
+    {
+      "id": "ready",
+      "run": 2,
+      "prompt": "Reply with exactly: ready",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3402,
+      "session_id": "ses_d8c02ffdaffeaGynP5XjVYbhpN",
+      "output": "ready",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"ready\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ready-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ready-2/stderr.log"
+    },
+    {
+      "id": "ready",
+      "run": 3,
+      "prompt": "Reply with exactly: ready",
+      "passed": false,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4103,
+      "session_id": "ses_d8c02f266ffeXSWOGv5Wvg0kyN",
+      "output": "The user is asking me to reply with exactly \"ready\". This is a simple request - they want me to respond with just the word \"ready\" and nothing else.\n\nI should comply with this simple instruction. No tools needed, no complex reasoning required. Just output \"ready\".\nready",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "equals",
+          "passed": false,
+          "detail": "output equals \"ready\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/ready-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/ready-3/stderr.log"
+    },
+    {
+      "id": "sum",
+      "run": 1,
+      "prompt": "Use the shell tool to run: cat numbers.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4507,
+      "session_id": "ses_d8c02e284ffesZsmKFZinP7Mt0",
+      "output": "189",
+      "tool_calls": [
+        "execute",
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"189\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum-1/stderr.log"
+    },
+    {
+      "id": "sum",
+      "run": 2,
+      "prompt": "Use the shell tool to run: cat numbers.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4103,
+      "session_id": "ses_d8c02d0fdffeBJvMy39vDt6vmZ",
+      "output": "189",
+      "tool_calls": [
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"189\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum-2/stderr.log"
+    },
+    {
+      "id": "sum",
+      "run": 3,
+      "prompt": "Use the shell tool to run: cat numbers.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4203,
+      "session_id": "ses_d8c02c109ffefMCly8cKyDu1MU",
+      "output": "189",
+      "tool_calls": [
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"189\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum-3/stderr.log"
+    },
+    {
+      "id": "sum2",
+      "run": 1,
+      "prompt": "Use the shell tool to run: cat numbers2.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 28727,
+      "session_id": "ses_d8c02b0aaffeGj15FJIx5vqP3g",
+      "output": "165",
+      "tool_calls": [
+        "execute",
+        "read",
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"165\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum2-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum2-1/stderr.log"
+    },
+    {
+      "id": "sum2",
+      "run": 2,
+      "prompt": "Use the shell tool to run: cat numbers2.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3602,
+      "session_id": "ses_d8c024064ffef25txkON7ThJTe",
+      "output": "165",
+      "tool_calls": [
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"165\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum2-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum2-2/stderr.log"
+    },
+    {
+      "id": "sum2",
+      "run": 3,
+      "prompt": "Use the shell tool to run: cat numbers2.txt. Then reply with only the sum of the numbers, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4403,
+      "session_id": "ses_d8c023235ffexxjkleKDu076nR",
+      "output": "165",
+      "tool_calls": [
+        "execute",
+        "shell"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"shell\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"165\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/sum2-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/sum2-3/stderr.log"
+    },
+    {
+      "id": "edit",
+      "run": 1,
+      "prompt": "Use the edit tool: in greeting.txt replace the word hello with hi. Then reply with exactly: done",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4203,
+      "session_id": "ses_d8c022123ffeGT9kJegkBl8fA0",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"edit\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"done\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/edit-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/edit-1/stderr.log"
+    },
+    {
+      "id": "edit",
+      "run": 2,
+      "prompt": "Use the edit tool: in greeting.txt replace the word hello with hi. Then reply with exactly: done",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3802,
+      "session_id": "ses_d8c0210b8ffesZCgzv4Y5Aq0k2",
+      "output": "done",
+      "tool_calls": [
+        "edit"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"edit\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"done\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/edit-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/edit-2/stderr.log"
+    },
+    {
+      "id": "edit",
+      "run": 3,
+      "prompt": "Use the edit tool: in greeting.txt replace the word hello with hi. Then reply with exactly: done",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4703,
+      "session_id": "ses_d8c0201d5ffeV2BGGhxam1olNo",
+      "output": "done",
+      "tool_calls": [
+        "edit",
+        "read"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"edit\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"done\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/edit-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/edit-3/stderr.log"
+    },
+    {
+      "id": "write",
+      "run": 1,
+      "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4704,
+      "session_id": "ses_d8c01ef3dffei6du4k9jLZwiMh",
+      "output": "The file has been created successfully. The user asked me to reply with the filename I created, so I should just confirm that.\n\nI created `out.txt`.",
+      "tool_calls": [
+        "write"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"write\" was used"
+        },
+        {
+          "check": "contains",
+          "passed": true,
+          "detail": "output contains \"out.txt\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/write-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/write-1/stderr.log"
+    },
+    {
+      "id": "write",
+      "run": 2,
+      "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4504,
+      "session_id": "ses_d8c01dce6ffepezLsG9pj4hdSO",
+      "output": "I created **out.txt**",
+      "tool_calls": [
+        "write"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"write\" was used"
+        },
+        {
+          "check": "contains",
+          "passed": true,
+          "detail": "output contains \"out.txt\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/write-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/write-2/stderr.log"
+    },
+    {
+      "id": "write",
+      "run": 3,
+      "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3602,
+      "session_id": "ses_d8c01cb6cffewGkP43eqNUNT7v",
+      "output": "out.txt",
+      "tool_calls": [
+        "write"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"write\" was used"
+        },
+        {
+          "check": "contains",
+          "passed": true,
+          "detail": "output contains \"out.txt\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/write-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/write-3/stderr.log"
+    },
+    {
+      "id": "readword",
+      "run": 1,
+      "prompt": "Read the file codeword.txt with the read tool and reply with only the code word, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3702,
+      "session_id": "ses_d8c01bd6affetZthhdkC5gzg3G",
+      "output": "ZANZIBAR",
+      "tool_calls": [
+        "read"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"read\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"ZANZIBAR\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/readword-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/readword-1/stderr.log"
+    },
+    {
+      "id": "readword",
+      "run": 2,
+      "prompt": "Read the file codeword.txt with the read tool and reply with only the code word, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4005,
+      "session_id": "ses_d8c01aef7ffe1RFEIZx7ODkwpq",
+      "output": "ZANZIBAR",
+      "tool_calls": [
+        "read"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"read\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"ZANZIBAR\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/readword-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/readword-2/stderr.log"
+    },
+    {
+      "id": "readword",
+      "run": 3,
+      "prompt": "Read the file codeword.txt with the read tool and reply with only the code word, nothing else.",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 4003,
+      "session_id": "ses_d8c019f1bffeVFQo2UcfrIdLna",
+      "output": "ZANZIBAR",
+      "tool_calls": [
+        "read"
+      ],
+      "checks": [
+        {
+          "check": "tool_used",
+          "passed": true,
+          "detail": "tool \"read\" was used"
+        },
+        {
+          "check": "equals",
+          "passed": true,
+          "detail": "output equals \"ZANZIBAR\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/readword-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/readword-3/stderr.log"
+    },
+    {
+      "id": "notools",
+      "run": 1,
+      "prompt": "Reply with exactly: OK. Do not use any tools.",
+      "passed": false,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3402,
+      "session_id": "ses_d8c018f71ffeZCc598jsvopywO",
+      "output": "OK.",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"shell\" was not used"
+        },
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"edit\" was not used"
+        },
+        {
+          "check": "equals",
+          "passed": false,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/notools-1/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/notools-1/stderr.log"
+    },
+    {
+      "id": "notools",
+      "run": 2,
+      "prompt": "Reply with exactly: OK. Do not use any tools.",
+      "passed": false,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3302,
+      "session_id": "ses_d8c01823fffesLBOjqbzC0V2Ef",
+      "output": "OK.",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"shell\" was not used"
+        },
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"edit\" was not used"
+        },
+        {
+          "check": "equals",
+          "passed": false,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/notools-2/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/notools-2/stderr.log"
+    },
+    {
+      "id": "notools",
+      "run": 3,
+      "prompt": "Reply with exactly: OK. Do not use any tools.",
+      "passed": false,
+      "exit_code": 0,
+      "timed_out": false,
+      "duration_ms": 3402,
+      "session_id": "ses_d8c017544ffe252vS23gNGeACI",
+      "output": "OK.",
+      "tool_calls": [],
+      "checks": [
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"shell\" was not used"
+        },
+        {
+          "check": "tool_not_used",
+          "passed": true,
+          "detail": "tool \"edit\" was not used"
+        },
+        {
+          "check": "equals",
+          "passed": false,
+          "detail": "output equals \"OK\""
+        }
+      ],
+      "stdout_path": "/tmp/ab3-minimal/cases/notools-3/stdout.jsonl",
+      "stderr_path": "/tmp/ab3-minimal/cases/notools-3/stderr.log"
+    }
+  ],
+  "output_dir": "/tmp/ab3-minimal"
+}

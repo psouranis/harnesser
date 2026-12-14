@@ -1,0 +1,34 @@
+{
+  "id": "write",
+  "run": 2,
+  "prompt": "Use the write tool to create out.txt with exactly this content: bye. Then reply with the file name you created.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 7605,
+  "session_id": "ses_d8c04063fffeRHauoVIFLSKDWz",
+  "output": "The user asked me to create a file with exactly the content \"bye\" and then reply with the file name. I've done that. The file was created successfully.\n\nLet me verify the content is exactly \"bye\" - looking at what I wrote, it's just \"bye\" with no extra characters. Good.\n\nNow I need to reply with the file name. Simple task, direct answer.\n\n`out.txt`",
+  "tool_calls": [
+    "write"
+  ],
+  "checks": [
+    {
+      "check": "tool_used",
+      "passed": true,
+      "detail": "tool \"write\" was used"
+    },
+    {
+      "check": "contains",
+      "passed": true,
+      "detail": "output contains \"out.txt\""
+    }
+  ],
+  "stdout_path": "cases/write-2.stdout.jsonl",
+  "stderr_path": "cases/write-2.stderr.log",
+  "tokens": {
+    "input": 11112,
+    "output": 164,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

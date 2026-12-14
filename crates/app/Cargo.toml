@@ -1,0 +1,19 @@
+[package]
+name = "harnesser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "harn"
+path = "src/main.rs"
+
+[dependencies]
+harnesser-core.workspace = true
+harnesser-opencode.workspace = true
+harnesser-tui.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,12 @@
+{
+  "description": "Everything installed is enabled.",
+  "harness": "opencode",
+  "disabled": {
+    "agents": [],
+    "commands": [],
+    "skills": [],
+    "plugins": [],
+    "mcps": [],
+    "tools": []
+  }
+}

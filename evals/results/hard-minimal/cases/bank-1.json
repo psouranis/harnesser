@@ -1,0 +1,32 @@
+{
+  "id": "bank",
+  "run": 1,
+  "prompt": "Fix bank.py so all tests pass: withdrawals and deposits must reject negative amounts or overdrafts with ValueError, and transfer must be atomic (a failed transfer leaves balances unchanged). Run `python3 -m unittest -q test_bank.py` and reply with exactly: done when it passes.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 9596,
+  "session_id": "ses_d8b521a3cffe4ZSniDi0SPQC78",
+  "output": "done",
+  "tool_calls": [
+    "edit",
+    "read",
+    "shell"
+  ],
+  "tool_call_count": 4,
+  "checks": [
+    {
+      "check": "shell",
+      "passed": true,
+      "detail": "`python3 -m unittest -q test_bank.py` passed"
+    }
+  ],
+  "stdout_path": "cases/bank-1.stdout.jsonl",
+  "stderr_path": "cases/bank-1.stderr.log",
+  "tokens": {
+    "input": 5073,
+    "output": 475,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

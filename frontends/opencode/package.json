@@ -1,0 +1,23 @@
+{
+  "name": "harnesser-opencode",
+  "version": "0.0.1",
+  "private": true,
+  "description": "OpenCode in-session profile panel for harnesser",
+  "repository": "https://github.com/psouranis/harnesser",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/tui.tsx",
+  "exports": {
+    "./tui": "./src/tui.tsx"
+  },
+  "scripts": {
+    "test": "bun test",
+    "build": "bun build src/tui.tsx --outdir dist --external @opencode/plugin/tui --external @opentui/core --external @opentui/solid --external solid-js"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "*",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}

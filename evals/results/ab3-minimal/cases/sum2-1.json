@@ -1,0 +1,36 @@
+{
+  "id": "sum2",
+  "run": 1,
+  "prompt": "Use the shell tool to run: cat numbers2.txt. Then reply with only the sum of the numbers, nothing else.",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 28727,
+  "session_id": "ses_d8c02b0aaffeGj15FJIx5vqP3g",
+  "output": "165",
+  "tool_calls": [
+    "execute",
+    "read",
+    "shell"
+  ],
+  "checks": [
+    {
+      "check": "tool_used",
+      "passed": true,
+      "detail": "tool \"shell\" was used"
+    },
+    {
+      "check": "equals",
+      "passed": true,
+      "detail": "output equals \"165\""
+    }
+  ],
+  "stdout_path": "cases/sum2-1.stdout.jsonl",
+  "stderr_path": "cases/sum2-1.stderr.log",
+  "tokens": {
+    "input": 17316,
+    "output": 1266,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

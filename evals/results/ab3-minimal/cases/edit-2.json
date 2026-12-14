@@ -1,0 +1,34 @@
+{
+  "id": "edit",
+  "run": 2,
+  "prompt": "Use the edit tool: in greeting.txt replace the word hello with hi. Then reply with exactly: done",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 3802,
+  "session_id": "ses_d8c0210b8ffesZCgzv4Y5Aq0k2",
+  "output": "done",
+  "tool_calls": [
+    "edit"
+  ],
+  "checks": [
+    {
+      "check": "tool_used",
+      "passed": true,
+      "detail": "tool \"edit\" was used"
+    },
+    {
+      "check": "equals",
+      "passed": true,
+      "detail": "output equals \"done\""
+    }
+  ],
+  "stdout_path": "cases/edit-2.stdout.jsonl",
+  "stderr_path": "cases/edit-2.stderr.log",
+  "tokens": {
+    "input": 3407,
+    "output": 78,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

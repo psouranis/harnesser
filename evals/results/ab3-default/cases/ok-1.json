@@ -1,0 +1,27 @@
+{
+  "id": "ok",
+  "run": 1,
+  "prompt": "Reply with exactly: OK",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 6604,
+  "session_id": "ses_d8c05ba7affeo24bano7qQ69ar",
+  "output": "OK",
+  "tool_calls": [],
+  "checks": [
+    {
+      "check": "equals",
+      "passed": true,
+      "detail": "output equals \"OK\""
+    }
+  ],
+  "stdout_path": "cases/ok-1.stdout.jsonl",
+  "stderr_path": "cases/ok-1.stderr.log",
+  "tokens": {
+    "input": 11076,
+    "output": 2,
+    "reasoning": 0,
+    "cost": 0.0
+  }
+}

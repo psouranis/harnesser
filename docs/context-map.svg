@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="820" font-family="ui-monospace,Menlo,monospace" font-size="13">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#8be9fd"/>
+    </marker>
+    <marker id="arrow-fat" markerWidth="12" markerHeight="10" refX="11" refY="5" orient="auto">
+      <path d="M0,0 L12,5 L0,10 z" fill="#ffb86c"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="820" fill="#282a36"/>
+  <text x="20" y="32" fill="#f8f8f2" font-weight="bold" font-size="16">How OpenCode loads config · instructions · capabilities → assembled prompt</text>
+
+  <!-- sources -->
+  <text x="20" y="70" fill="#6272a4">SOURCES</text>
+
+  <rect x="20" y="84" width="300" height="52" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="106" fill="#f8f8f2">~/.config/opencode/opencode.json(c)</text>
+  <text x="32" y="124" fill="#6272a4">providers · instructions[] · mcp · plugins</text>
+
+  <rect x="20" y="150" width="300" height="36" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="173" fill="#f8f8f2">~/.config/opencode/AGENTS.md  (1050 tok)</text>
+
+  <rect x="20" y="200" width="300" height="36" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="223" fill="#f8f8f2">instructions[] → other AGENTS.md files (841 tok)</text>
+
+  <rect x="20" y="250" width="300" height="36" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="273" fill="#f8f8f2">project AGENTS.md (walk-up from cwd)</text>
+
+  <rect x="20" y="300" width="300" height="52" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="32" y="322" fill="#f8f8f2">~/.config/opencode/agents/ commands/ skills/</text>
+  <text x="32" y="340" fill="#6272a4">plugins/ · mcp servers · builtin tools</text>
+
+  <rect x="360" y="84" width="260" height="52" rx="6" fill="#1e1f29" stroke="#6272a4"/>
+  <text x="372" y="106" fill="#f8f8f2">profile: ~/.config/harnesser/profiles/&lt;id&gt;.json</text>
+  <text x="372" y="124" fill="#6272a4">disabled: { skills, tools, plugins, mcps }</text>
+
+  <rect x="660" y="84" width="300" height="52" rx="6" fill="#1e1f29" stroke="#44475a"/>
+  <text x="672" y="106" fill="#f8f8f2">generated: ~/.cache/harnesser/opencode/&lt;id&gt;/</text>
+  <text x="672" y="124" fill="#6272a4">opencode.json + AGENTS.md + overrides.json</text>
+
+  <path d="M320 110 L355 110" stroke="#8be9fd" marker-end="url(#arrow)"/>
+  <path d="M620 110 L655 110" stroke="#8be9fd" marker-end="url(#arrow)"/>
+  <path d="M170 186 L170 196" stroke="#8be9fd" marker-end="url(#arrow)"/>
+
+  <!-- opencode core -->
+  <rect x="660" y="160" width="300" height="176" rx="6" fill="#31334a" stroke="#bd93f9"/>
+  <text x="672" y="182" fill="#f8f8f2" font-weight="bold">OpenCode core (session start / reload)</text>
+  <text x="672" y="202" fill="#8be9fd">reads generated config dir</text>
+  <text x="672" y="222" fill="#8be9fd">→ base harness prompt (compiled)</text>
+  <text x="672" y="242" fill="#8be9fd">→ agents · commands · skills catalogs</text>
+  <text x="672" y="262" fill="#8be9fd">→ plugins inject hidden instructions</text>
+  <text x="672" y="282" fill="#8be9fd">→ MCP server guidance</text>
+  <text x="672" y="302" fill="#8be9fd">→ tool definitions from active tools</text>
+  <text x="672" y="322" fill="#6272a4">no version tags upstream: code in binary only</text>
+
+  <path d="M810 136 L810 156" stroke="#8be9fd" marker-end="url(#arrow)"/>
+  <path d="M320 326 L655 250" stroke="#8be9fd" marker-end="url(#arrow)"/>
+
+  <!-- assembled prompt -->
+  <rect x="660" y="360" width="300" height="360" rx="6" fill="#1e1f29" stroke="#50fa7b"/>
+  <text x="672" y="384" fill="#f8f8f2" font-weight="bold">assembled prompt (minimal profile · 8032 tok)</text>
+  <g fill="#f8f8f2">
+    <text x="672" y="410">267   Base harness prompt     core/system</text>
+    <text x="672" y="430">25    Model identity           core/system</text>
+    <text x="672" y="450">828   codemode                 core/codemode</text>
+    <text x="672" y="470">77    date + environment       core/*</text>
+    <text x="672" y="490">1050  AGENTS.md                core/instructions</text>
+    <text x="672" y="510">841   instructions[] AGENTS.md core/instructions</text>
+    <text x="672" y="530">851   skill-guidance           core/skill-guidance</text>
+    <text x="672" y="550">857   mcp-guidance             core/mcp-guidance*</text>
+    <text x="672" y="570">6+1   user + assistant         messages</text>
+    <text x="672" y="594" fill="#6272a4">+ tool definitions (~300 tok/tool,</text>
+    <text x="672" y="612" fill="#6272a4">   in measured prompt, not in slices)</text>
+    <text x="672" y="636" fill="#6272a4">+ plugin injections (~4100 tok at</text>
+    <text x="672" y="654" fill="#6272a4">   full load — hidden, no slice, no</text>
+    <text x="672" y="672" fill="#6272a4">   per-plugin attribution)</text>
+  </g>
+
+  <path d="M810 336 L810 356" stroke="#8be9fd" marker-end="url(#arrow)"/>
+
+  <!-- THE FAT arrow -->
+  <path d="M655 660 C 520 690, 420 690, 340 660" stroke="#ffb86c" stroke-width="3.5" fill="none" marker-end="url(#arrow-fat)"/>
+  <rect x="60" y="560" width="280" height="150" rx="8" fill="#3b2f2f" stroke="#ffb86c" stroke-width="2"/>
+  <text x="74" y="586" fill="#ffb86c" font-weight="bold" font-size="15">WHERE MOST FAT LIVES</text>
+  <text x="74" y="612" fill="#f8f8f2">plugins (idle)        ~4100 tok</text>
+  <text x="74" y="634" fill="#f8f8f2">skill catalog (26)    ~5000 tok</text>
+  <text x="74" y="656" fill="#f8f8f2">tool definitions      ~300 tok/tool</text>
+  <text x="74" y="678" fill="#f8f8f2">AGENTS.md files       ~1900 tok</text>
+  <text x="74" y="702" fill="#6272a4">measure: harn context &lt;profile&gt;</text>
+
+  <text x="20" y="760" fill="#6272a4">solid blue = load path   ·   orange = the fat   ·   * mcp-guidance shown only when an MCP server is enabled</text>
+  <text x="20" y="782" fill="#6272a4">core/* slices are compiled into the OpenCode binary — upstream anomalyco/opencode, code in the binary only</text>
+</svg>

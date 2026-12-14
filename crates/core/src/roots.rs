@@ -1,0 +1,74 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Roots {
+    pub home: PathBuf,
+    pub config_dir: PathBuf,
+    pub profiles_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub opencode_config_dir: PathBuf,
+}
+
+impl Roots {
+    pub fn from_env() -> Self {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let config_home = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        let cache_home = env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"));
+        let state_home = env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/state"));
+
+        let config_dir =
+            env_path("HARNESSER_CONFIG_DIR").unwrap_or_else(|| config_home.join("harnesser"));
+        Self {
+            profiles_dir: env_path("HARNESSER_PROFILES_DIR")
+                .unwrap_or_else(|| config_dir.join("profiles")),
+            cache_dir: env_path("HARNESSER_CACHE_DIR")
+                .unwrap_or_else(|| cache_home.join("harnesser")),
+            state_dir: env_path("HARNESSER_STATE_DIR")
+                .unwrap_or_else(|| state_home.join("harnesser")),
+            opencode_config_dir: env_path("HARNESSER_OPENCODE_CONFIG_DIR")
+                .unwrap_or_else(|| config_home.join("opencode")),
+            config_dir,
+            home,
+        }
+    }
+
+    pub fn for_home(home: impl AsRef<Path>) -> Self {
+        let home = home.as_ref().to_path_buf();
+        Self {
+            config_dir: home.join(".config/harnesser"),
+            profiles_dir: home.join(".config/harnesser/profiles"),
+            cache_dir: home.join(".cache/harnesser"),
+            state_dir: home.join(".local/state/harnesser"),
+            opencode_config_dir: home.join(".config/opencode"),
+            home,
+        }
+    }
+
+    pub fn generated_dir(&self, harness: &str, profile: &str) -> PathBuf {
+        self.cache_dir.join(harness).join(profile)
+    }
+
+    pub fn running_dir(&self) -> PathBuf {
+        self.state_dir.join("running")
+    }
+
+    pub fn lock_dir(&self) -> PathBuf {
+        self.state_dir.join("locks")
+    }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}

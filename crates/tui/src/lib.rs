@@ -1637,7 +1637,7 @@ impl<'a> App<'a> {
             .max()
             .unwrap_or(12)
             .clamp(12, 20);
-        let sidebar_width = (name_cap as u16 + 10).clamp(22, 30);
+        let sidebar_width = (name_cap as u16 + 14).clamp(26, 34);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(sidebar_width), Constraint::Min(40)])
@@ -1669,7 +1669,7 @@ impl<'a> App<'a> {
                 summary.id.clone()
             };
             let text = format!(
-                "{} {:<name_cap$} {:>6}",
+                "{}  {:<name_cap$} {:>6}",
                 if active { "▍" } else { " " },
                 name,
                 tokens
@@ -1694,7 +1694,8 @@ impl<'a> App<'a> {
             Paragraph::new(sidebar).block(
                 Block::default()
                     .borders(Borders::RIGHT)
-                    .border_style(Style::default().fg(t.border)),
+                    .border_style(Style::default().fg(t.border))
+                    .padding(Padding::new(1, 2, 0, 0)),
             ),
             columns[0],
         );
@@ -1792,17 +1793,6 @@ impl<'a> App<'a> {
                         " ".repeat(name_w - item.name.chars().count())
                     )
                 };
-                let room = (left.width as usize).saturating_sub(name_w + 12);
-                let desc = if item.description.chars().count() > room {
-                    let cut: String = item
-                        .description
-                        .chars()
-                        .take(room.saturating_sub(1))
-                        .collect();
-                    format!("{}…", cut.trim_end())
-                } else {
-                    item.description.clone()
-                };
                 list_items.push(
                     ratatui::widgets::ListItem::new(Line::from(vec![
                         mark,
@@ -1837,10 +1827,6 @@ impl<'a> App<'a> {
                             Style::default()
                                 .fg(if disabled { t.danger } else { t.accent })
                                 .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            format!("  {desc}"),
-                            Style::default().fg(if on { t.muted } else { t.border }),
                         ),
                     ]))
                     .style(if on {

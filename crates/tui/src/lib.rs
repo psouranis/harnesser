@@ -1486,49 +1486,81 @@ impl<'a> App<'a> {
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(1),
-                Constraint::Length(1),
                 Constraint::Min(6),
                 Constraint::Length(3),
             ])
             .split(area);
 
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!(" harn {} // profiles", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(t.muted),
-            ))),
-            v[0],
-        );
+        // r0 — title, active profile, description and status share one row.
         let running_viewed = self.core.running_for(&self.profile_id).ok().flatten();
+        let mut status = Vec::new();
+        if running_viewed.is_some() {
+            status.push(Span::styled(
+                "● running",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            status.push(Span::styled("○ stopped", Style::default().fg(t.muted)));
+        }
+        status.push(Span::styled("  ·  ", Style::default().fg(t.border)));
+        if self.dirty {
+            status.push(Span::styled("● unsaved", Style::default().fg(t.warn)));
+        } else {
+            status.push(Span::styled("saved", Style::default().fg(t.muted)));
+        }
+        if warnings > 0 {
+            status.push(Span::styled("  ·  ", Style::default().fg(t.border)));
+            status.push(Span::styled(
+                format!("⚠ {warnings}"),
+                Style::default().fg(t.warn),
+            ));
+        }
+        let status_width: usize = status.iter().map(|span| span.content.chars().count()).sum();
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                match running_viewed {
-                    Some(state) => Span::styled(
-                        format!("● running · pid {}   ", state.pid),
-                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-                    ),
-                    None => Span::styled("○ stopped   ", Style::default().fg(t.muted)),
-                },
-                if self.dirty {
-                    Span::styled("● unsaved   ", Style::default().fg(t.warn))
-                } else {
-                    Span::styled("saved   ", Style::default().fg(t.muted))
-                },
-                if warnings > 0 {
-                    Span::styled(format!("⚠ {warnings} "), Style::default().fg(t.warn))
-                } else {
-                    Span::raw("")
-                },
-            ]))
-            .alignment(ratatui::layout::Alignment::Right),
+            Paragraph::new(Line::from(status)).alignment(ratatui::layout::Alignment::Right),
             v[0],
         );
+        let mut title = vec![
+            Span::styled(
+                " harn",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {}", env!("CARGO_PKG_VERSION")),
+                Style::default().fg(t.muted),
+            ),
+            Span::styled("  │  ", Style::default().fg(t.border)),
+            Span::styled(
+                self.profile_id.clone(),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let used: usize = title.iter().map(|span| span.content.chars().count()).sum();
+        if !self.profile.description.is_empty() {
+            let prefix = "  ·  ";
+            let desc_chars = self.profile.description.chars().count();
+            let room = (v[0].width as usize)
+                .saturating_sub(used + status_width + 2 + prefix.chars().count());
+            if room >= 4 {
+                let desc: String = if desc_chars > room {
+                    self.profile
+                        .description
+                        .chars()
+                        .take(room - 1)
+                        .chain(['…'])
+                        .collect()
+                } else {
+                    self.profile.description.clone()
+                };
+                title.push(Span::styled(prefix, Style::default().fg(t.border)));
+                title.push(Span::styled(desc, Style::default().fg(t.muted)));
+            }
+        }
+        frame.render_widget(Paragraph::new(Line::from(title)), v[0]);
 
         // r1 — sections: all, agents, commands, … (left/right arrows).
         self.layout.tabs = v[1];
         self.tab_hits.clear();
-        let mut section_row = vec![Span::styled("sections ", Style::default().fg(t.muted))];
-        let mut tab_x = v[1].x + 9;
         let sections: Vec<(String, usize, bool)> = std::iter::once((
             "all".to_string(),
             self.inventory.items.len(),
@@ -1542,8 +1574,14 @@ impl<'a> App<'a> {
             )
         }))
         .collect();
+        let mut section_row: Vec<Span<'static>> = Vec::new();
+        let mut tab_x = v[1].x;
         for (index, (label, count, active)) in sections.into_iter().enumerate() {
-            let text = format!(" {} {count} ", label);
+            if index > 0 {
+                section_row.push(Span::styled("│", Style::default().fg(t.border)));
+                tab_x += 1;
+            }
+            let text = format!(" {label} {count} ");
             let width = text.chars().count() as u16;
             self.tab_hits.push((tab_x, tab_x + width, index));
             if active {
@@ -1557,35 +1595,21 @@ impl<'a> App<'a> {
             } else {
                 let dim = count == 0;
                 section_row.push(Span::styled(
-                    format!(" {} ", label),
-                    Style::default().fg(if dim { t.border } else { t.text }),
+                    format!(" {label} "),
+                    Style::default().fg(if dim { t.border } else { t.muted }),
                 ));
                 section_row.push(Span::styled(
                     format!("{count} "),
                     Style::default().fg(if dim { t.border } else { t.muted }),
                 ));
             }
-            tab_x += width + 2;
-            section_row.push(Span::raw("  "));
+            tab_x += width;
         }
         frame.render_widget(Paragraph::new(Line::from(section_row)), v[1]);
 
-        // r2 — profile line: which profile is open, plus its description.
-        let mut info = vec![Span::styled(
-            format!("profile {} ", self.profile_id),
-            Style::default().fg(t.accent),
-        )];
-        if !self.profile.description.is_empty() {
-            info.push(Span::styled(
-                format!("· {}", self.profile.description),
-                Style::default().fg(t.muted),
-            ));
-        }
-        frame.render_widget(Paragraph::new(Line::from(info)), v[2]);
-
-        // r3 — query row: always visible, match tally right.
+        // r2 — query row: always visible, match tally right.
         let items_now = self.items();
-        let mut query = vec![Span::styled("▸ ", Style::default().fg(t.accent))];
+        let mut query = vec![Span::styled(" ▸ ", Style::default().fg(t.accent))];
         if self.mode == Mode::Filter || !self.filter.is_empty() {
             query.push(Span::styled(
                 self.filter.clone(),
@@ -1599,7 +1623,7 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             ));
         }
-        frame.render_widget(Paragraph::new(Line::from(query)), v[3]);
+        frame.render_widget(Paragraph::new(Line::from(query)), v[2]);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled("match ", Style::default().fg(t.muted)),
@@ -1609,10 +1633,10 @@ impl<'a> App<'a> {
                 ),
             ]))
             .alignment(ratatui::layout::Alignment::Right),
-            v[3],
+            v[2],
         );
 
-        // r4 — the rule lights while the query is active.
+        // r3 — the rule lights while the query is active.
         {
             let lit = if self.filter.is_empty() {
                 t.border
@@ -1621,10 +1645,10 @@ impl<'a> App<'a> {
             };
             frame.render_widget(
                 Paragraph::new(Span::styled(
-                    "─".repeat(v[4].width as usize),
+                    "─".repeat(v[3].width as usize),
                     Style::default().fg(lit),
                 )),
-                v[4],
+                v[3],
             );
         }
 
@@ -1641,7 +1665,7 @@ impl<'a> App<'a> {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(sidebar_width), Constraint::Min(40)])
-            .split(v[5]);
+            .split(v[4]);
         self.sidebar_rect = columns[0];
         self.sidebar_rows.clear();
         let mut sidebar = vec![Line::from(Span::styled(
@@ -1972,9 +1996,9 @@ impl<'a> App<'a> {
 
         // footer: keycap hints over the status line.
         self.layout.actions = Rect {
-            x: v[6].x + 1,
-            y: v[6].y,
-            width: v[6].width.saturating_sub(2),
+            x: v[5].x + 1,
+            y: v[5].y,
+            width: v[5].width.saturating_sub(2),
             height: 2,
         };
         let key_line = match self.mode {
@@ -2043,9 +2067,9 @@ impl<'a> App<'a> {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(self.status.clone(), status_style))),
             Rect {
-                x: v[6].x + 1,
-                y: v[6].y + 2,
-                width: v[6].width.saturating_sub(2),
+                x: v[5].x + 1,
+                y: v[5].y + 2,
+                width: v[5].width.saturating_sub(2),
                 height: 1,
             },
         );
@@ -4279,7 +4303,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(content.contains("review only"));
-        assert!(content.contains("profile default"));
+        assert!(content.contains("harn 0.0.1"));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

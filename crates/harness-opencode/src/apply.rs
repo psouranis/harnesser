@@ -173,9 +173,14 @@ fn write_overrides(plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
 
 fn prune(dir: &Path, plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
     let mut desired = BTreeSet::new();
-    for link in &plan.links {
-        if link.path.starts_with(dir) {
-            let mut current = link.path.clone();
+    for path in plan
+        .links
+        .iter()
+        .map(|link| &link.path)
+        .chain(plan.files.iter().map(|file| &file.path))
+    {
+        if path.starts_with(dir) {
+            let mut current = path.clone();
             desired.insert(current.clone());
             while let Some(parent) = current.parent() {
                 if !parent.starts_with(dir) {

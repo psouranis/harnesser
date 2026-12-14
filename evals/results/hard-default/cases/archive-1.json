@@ -5,13 +5,19 @@
   "passed": true,
   "exit_code": 0,
   "timed_out": false,
-  "duration_ms": 8613,
-  "session_id": "ses_d8b527d6bffeJKnZL5IP4SXfsb",
-  "output": "done.",
+  "duration_ms": 13616,
+  "session_id": "ses_d8b2728c7ffelJp9cLDDfQMk7S",
+  "output": "The tar contains docs/a.txt and docs/b.txt with docs/ paths preserved. SHA256SUM has the hash in standard format. Task complete.\n\nUser asked to reply exactly: done.\n\ndone",
   "tool_calls": [
     "shell"
   ],
   "tool_call_count": 3,
+  "tokens": {
+    "input": 11766,
+    "output": 303,
+    "reasoning": 0,
+    "cost": 0.0
+  },
   "checks": [
     {
       "check": "shell",
@@ -20,11 +26,5 @@
     }
   ],
   "stdout_path": "cases/archive-1.stdout.jsonl",
-  "stderr_path": "cases/archive-1.stderr.log",
-  "tokens": {
-    "input": 10191,
-    "output": 130,
-    "reasoning": 0,
-    "cost": 0.0
-  }
+  "stderr_path": "cases/archive-1.stderr.log"
 }

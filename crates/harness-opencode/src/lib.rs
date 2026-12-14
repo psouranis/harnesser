@@ -12,6 +12,7 @@ mod policy;
 pub mod prompt;
 mod remove;
 mod scan;
+pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
 use harnesser_core::ports::{

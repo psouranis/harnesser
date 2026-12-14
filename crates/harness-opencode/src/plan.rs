@@ -28,6 +28,7 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
         }
     }
 
+    let mut files = Vec::new();
     for item in &inventory.items {
         if profile.disabled.is_disabled(item.kind, &item.id) {
             continue;
@@ -44,6 +45,16 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
                     item.id
                 ),
             ));
+            continue;
+        }
+        if item.kind == ItemKind::Skill
+            && item.source == Source::Global
+            && profile.short_skills.contains(&item.id)
+        {
+            files.extend(skill_files_with_short_description(
+                target,
+                &dest.join("skills").join(&item.id),
+            )?);
             continue;
         }
         let path = match item.kind {
@@ -114,7 +125,6 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
     let (overrides, mut policy_warnings) = policy::build(profile, inventory);
     warnings.append(&mut policy_warnings);
 
-    let mut files = Vec::new();
     if !profile.plugins.is_empty() {
         links.retain(|link| {
             let name = link
@@ -194,6 +204,108 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
         overrides,
         warnings,
     })
+}
+
+/// Copies a skill directory into the profile, replacing the catalog
+/// description in SKILL.md with one sentence. Resources ship unchanged.
+fn skill_files_with_short_description(source: &Path, dest: &Path) -> Result<Vec<FilePlan>> {
+    let mut files = Vec::new();
+    let mut stack = vec![source.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(source) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let contents = if relative == Path::new("SKILL.md") {
+                let Ok(text) = String::from_utf8(bytes.clone()) else {
+                    continue;
+                };
+                shorten_skill_description(&text).into_bytes()
+            } else {
+                bytes
+            };
+            files.push(FilePlan {
+                path: dest.join(relative),
+                contents,
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn shorten_skill_description(text: &str) -> String {
+    let mut lines = text.lines();
+    let Some(first) = lines.next() else {
+        return text.to_string();
+    };
+    if first.trim() != "---" {
+        return text.to_string();
+    }
+    let mut front = Vec::new();
+    let mut rest = Vec::new();
+    let mut in_front = true;
+    for line in lines {
+        if in_front && line.trim() == "---" {
+            in_front = false;
+            continue;
+        }
+        if in_front {
+            front.push(line);
+        } else {
+            rest.push(line);
+        }
+    }
+    let mut description = String::new();
+    let mut front_lines = Vec::new();
+    let mut skipping = false;
+    for line in front {
+        if let Some(value) = line.strip_prefix("description:") {
+            skipping = true;
+            description.push_str(value.trim().trim_matches('"').trim());
+            continue;
+        }
+        if skipping {
+            if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
+                if !line.trim().is_empty() && !line.contains(':') {
+                    description.push(' ');
+                    description.push_str(line.trim().trim_matches('"'));
+                }
+                continue;
+            }
+            skipping = false;
+        }
+        front_lines.push(line);
+    }
+    let flat = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short = if flat.chars().count() <= 180 {
+        flat.trim_end_matches('.').to_string()
+    } else {
+        let cut: String = flat.chars().take(180).collect();
+        let cut = match cut.rfind(' ') {
+            Some(at) => &cut[..at],
+            None => &cut[..],
+        };
+        cut.trim_end_matches([',', ';', ':']).to_string()
+    };
+    let mut out = String::from("---\n");
+    for line in front_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(&format!("description: \"{short}.\"\n---\n"));
+    out.push_str(&rest.join("\n"));
+    out
 }
 
 fn file_name(path: &Path) -> String {

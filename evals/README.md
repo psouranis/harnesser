@@ -1,70 +1,57 @@
 # harn eval
 
-Run a profile against a local suite and save the raw trajectory plus a report.
+Run a profile against a local suite and keep the raw trajectory plus a report.
 
 ```sh
-harn eval run evals/smoke.json \
-  --profile default \
-  --model local/qwen4 \
-  --out /tmp/harnesser-eval
+harn eval run evals/hard.json --profile default --model local/qwen4 --auto
 ```
 
-Tool tasks need auto-approval inside a disposable working directory:
+`--auto` approves tool calls inside a disposable working directory. Use it only
+with fixtures, never in your home directory. `--repeat N` repeats every case;
+`--out DIR` chooses the output directory.
 
-```sh
-harn eval run evals/tools-smoke.json \
-  --profile default \
-  --model local/qwen4 \
-  --auto
-```
-
-The runner creates a temporary working directory per case under
-`<out>/cases/<id>-<run>/work`, copies the optional `fixture` there, and runs:
+The runner creates a work directory per case under `<out>/cases/<id>-<run>/work`,
+copies the optional `fixture` there, and runs:
 
 ```sh
 OPENCODE_CONFIG_DIR=... OPENCODE_CONFIG=... \
-opencode run --standalone --format json --archived --title ... "<prompt>"
+opencode run --standalone --format json --archived "<prompt>"
 ```
 
-## Suite format
+## Suites
+
+- [`hard.json`](hard.json) — six software-engineering tasks: `stats`, `csv`,
+  `bank` (coding, graded by their `unittest` suites) and `logs`, `dupes`,
+  `archive` (terminal, artifacts verified).
+
+Fixtures live under `fixtures/hard/`. Cases may set `timeout_secs`.
+
+## Case format
 
 ```json
 {
-  "name": "smoke",
-  "cases": [
-    {
-      "id": "exact-ok",
-      "prompt": "Reply with exactly: OK",
-      "fixture": "fixtures/hello",
-      "timeout_secs": 120,
-      "checks": [
-        { "type": "equals", "value": "OK" },
-        { "type": "contains", "value": "OK" },
-        { "type": "not_contains", "value": "sorry" },
-        { "type": "max_words", "value": 1 },
-        { "type": "tool_used", "value": "shell" },
-        { "type": "tool_not_used", "value": "shell" }
-      ]
-    }
+  "id": "stats",
+  "prompt": "…",
+  "fixture": "fixtures/hard/stats",
+  "timeout_secs": 240,
+  "checks": [
+    { "type": "shell", "value": "python3 -m unittest -q test_stats.py" },
+    { "type": "contains", "value": "done" }
   ]
 }
 ```
 
-`fixture` is relative to the suite file. `.jsonl` suites are accepted; each
-line is one case.
+Checks: `contains`, `not_contains`, `equals`, `max_words`, `tool_used`,
+`tool_not_used`, `shell` (runs a command in the case work directory, passes on
+exit 0). `.jsonl` suites are accepted; each line is one case.
 
 ## Output
 
-`<out>/report.json`, `<out>/summary.md`, and per-case `stdout.jsonl`,
-`stderr.log`, `result.json`, and `work/`. The raw JSONL is the trace used for
-tool checks. Nothing is deleted.
+Per case: `result.json` (prompt, final output, tool calls and their count,
+per-check results, tokens, cost, duration, exit code) plus the raw
+`stdout.jsonl` trace, `stderr.log`, and the `work/` directory. Per run:
+`report.json`, `summary.md`, and `manifest.json` (opencode version, profile,
+model, settings, paths).
 
-## Limits
-
-- No sandbox. `--auto` lets the model run tools in the case work directory; use
-  disposable fixtures and never point it at your home directory.
-- Checks are deterministic: contains, not_contains, equals, max_words,
-  tool_used, tool_not_used. Regex, JSON schema, shell tests, and LLM judges are
-  not in v1.
-- IFEval is not bundled. A deterministic runner and local suites come first;
-  an IFEval adapter should be added separately with pinned data and checkers.
+Committed results live in [`results/`](results). `harn context <profile>` is
+separate: it measures the assembled context size without running a suite.

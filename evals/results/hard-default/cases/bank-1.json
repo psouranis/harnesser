@@ -5,16 +5,21 @@
   "passed": true,
   "exit_code": 0,
   "timed_out": false,
-  "duration_ms": 48620,
-  "session_id": "ses_d8b538639ffeLtz7gsKIXUIbqs",
+  "duration_ms": 24307,
+  "session_id": "ses_d8b28cf26ffeYa3P2J6bUh5PEx",
   "output": "done",
   "tool_calls": [
     "edit",
-    "execute",
     "read",
     "shell"
   ],
-  "tool_call_count": 12,
+  "tool_call_count": 4,
+  "tokens": {
+    "input": 12074,
+    "output": 512,
+    "reasoning": 0,
+    "cost": 0.0
+  },
   "checks": [
     {
       "check": "shell",
@@ -23,11 +28,5 @@
     }
   ],
   "stdout_path": "cases/bank-1.stdout.jsonl",
-  "stderr_path": "cases/bank-1.stderr.log",
-  "tokens": {
-    "input": 22457,
-    "output": 1107,
-    "reasoning": 0,
-    "cost": 0.0
-  }
+  "stderr_path": "cases/bank-1.stderr.log"
 }

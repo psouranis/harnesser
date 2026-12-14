@@ -13,6 +13,7 @@
       "docx",
       "google-workspace",
       "import-memory",
+      "megacave",
       "morning",
       "pdf",
       "pptx",
@@ -23,12 +24,6 @@
     "plugins": [
       "/home/panagiotis/.config/opencode/plugins/caveman",
       "/home/panagiotis/Lab/shared/harnesser/frontends/opencode",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/agent-model",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/auto-router",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/local-load",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/session-search",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/statusbar",
-      "/home/panagiotis/Lab/shared/llm/opencode/plugins/two-pass",
       "github:DietrichGebert/ponytail#main",
       "superpowers"
     ],

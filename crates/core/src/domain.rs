@@ -133,6 +133,10 @@ pub struct Profile {
     /// installed versions" (they can auto-update).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginPin>,
+    /// Skills copied into the profile with their catalog description shortened
+    /// to one sentence (resources are copied too).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub short_skills: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -154,6 +158,7 @@ impl Default for Profile {
             harness: default_harness(),
             disabled: Disabled::default(),
             plugins: Vec::new(),
+            short_skills: Vec::new(),
         }
     }
 }

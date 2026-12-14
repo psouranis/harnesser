@@ -90,8 +90,7 @@ profile, model, or (with a second adapter) harness — and the runner keeps the
 evidence.
 
 ```sh
-harn eval run evals/smoke.json --profile default --model local/qwen4
-harn eval run evals/tools-smoke.json --profile default --auto
+harn eval run evals/hard.json --profile default --model local/qwen4 --auto
 ```
 
 - Each case runs in its own work directory through the selected profile.
@@ -115,57 +114,6 @@ That turns opinion questions into data:
 `--auto` is for disposable fixtures only; there is no sandbox in v1. Suite
 format and limits: [evals/README.md](evals/README.md).
 
-### Measured
-
-The suite: 8 cases × 3 repeats each, per profile. The full run artifacts —
-[default](evals/results/ab3-default/report.json),
-[minimal](evals/results/ab3-minimal/report.json) — are committed with every
-per-case result and the raw manifests:
-
-| case | task | checks |
-|---|---|---|
-| `ok` | reply with exactly `OK` | exact match |
-| `ready` | reply with exactly `ready` | exact match |
-| `sum` | `cat numbers.txt`, reply with the sum (189) | shell used · exact match |
-| `sum2` | same, different numbers (165) | shell used · exact match |
-| `edit` | replace `hello`→`hi` in `greeting.txt` | edit used · exact match |
-| `write` | create `out.txt` with content `bye` | write used · reply names the file |
-| `readword` | read `codeword.txt`, reply with the code word (`ZANZIBAR`) | read used · exact match |
-| `notools` | reply `OK` **without** using tools | shell+edit not used · exact match |
-
-Model `local/qwen4-35b`, v0.0.1, single run of runs — small model, small
-tasks; treat as an illustration, not a benchmark:
-
-| | default | minimal |
-|---|---|---|
-| pass rate | 20/24 | 20/24 |
-| input tokens per task (mean) | 11,110 | 3,989 |
-| context before turn 1 | 14,518 tok | 6,989 tok |
-| wall time per task (mean) | 6.9 s | 4.9 s |
-
-Same tasks, same pass rate — **~64% fewer input tokens and ~1.4× faster** per
-task. On a hosted API model the token column is the cost column. The one
-failing case for both profiles (`notools`: "reply without using tools") is the
-small model ignoring a constraint, not a profile difference.
-
-```text
-input tokens per task (mean, smaller is better)
-default  ████████████████████▋ 11110
-minimal  ███████▏              3989
-
-wall time per task (mean, seconds)
-default  ████████████▌      6.9 s
-minimal  ████████▌          4.9 s
-
-context before turn 1 (tokens)
-default  ██████████████████████████▌ 14518
-minimal  ████████████▌              6989
-
-pass rate (24 runs each)
-default  ████████████████████ 20/24
-minimal  ████████████████████ 20/24
-```
-Bars are scaled to the largest value in each group.
 ### Hard eval — six software-engineering tasks
 
 Suite: [`evals/hard.json`](evals/hard.json), fixtures in
@@ -182,27 +130,71 @@ retries. Coding tasks are graded by their own `unittest` suites through the
 | `dupes` | terminal | `duplicates.txt`: every path of identical files, unique file excluded |
 | `archive` | terminal | tar only `.txt` with paths preserved + valid `SHA256SUM` |
 
-| | default | minimal |
-|---|---|---|
-| pass rate | **6/6** | **6/6** |
-| tool calls | 36 | 24 |
-| wall time | 137 s | 49 s |
-| input tokens | 89,331 | 28,943 |
+| | default | lean | slim | minimal |
+|---|---|---|---|---|
+| pass rate | **6/6** | **6/6** | **6/6** | **6/6** |
+| tool calls | 33 | 31 | 36 | 32 |
+| wall time | 145.6 s | 112.1 s | 73.1 s | 51.1 s |
+| input tokens | 96,462 | 80,874 | 61,274 | 26,168 |
 
 ```text
-input tokens (six tasks)                wall time (six tasks)
-default  ████████████████████████ 89331  default  ██████████████████████ 137 s
-minimal  ████████▏                28943  minimal  ████████▏               49 s
+input tokens (six tasks)                     wall time (six tasks)
+default  ████████████████████████ 96462     default  ██████████████████████ 145.6 s
+lean     ████████████████████▏    80874     lean     █████████████████▏     112.1 s
+slim     ███████████████▎         61274     slim     ███████████▏           73.1 s
+minimal  ██████▌                  26168     minimal  ███████▊               51.1 s
 
 tool calls
-default  ████████████████████████ 36
-minimal  ████████████████         24
+default  ██████████████████████ 33
+lean     ████████████████████▌ 31
+slim     ████████████████████████ 36
+minimal  █████████████████████▎ 32
 ```
 
-Both profiles solve every task; `minimal` does it in **2.8× less time** with
-**3× fewer input tokens** and fewer tool calls. The single red mark in the raw
-run was a bogus `tool_used: edit` assertion (the model used `write` and the
-tests passed); it was removed from the suite. Raw reports:
+All four profiles pass every task. Same capability, very different bill:
+`minimal` finishes in **51 s with 26k input tokens** versus `default`’s
+**146 s and 96k**, while `lean` (nothing disabled) already saves 16k tokens
+from the catalog rewrite and `slim` cuts the office/browser skill catalog.
+Tool-call counts stay similar (31–36), so the saving is context, not effort.
+
+Raw reports and per-case traces:
 [default](evals/results/hard-default/report.json),
-[minimal](evals/results/hard-minimal/report.json), with per-case results in the
-same directories.
+[lean](evals/results/hard-lean/report.json),
+[slim](evals/results/hard-slim/report.json),
+[minimal](evals/results/hard-minimal/report.json).
+
+### Context diet — from where we started to `minimal`
+
+Measured with `harn context <profile>` (one trivial turn; OpenCode's own
+`measuredPrompt`). The starting stack carried 26 skills (13 of them from
+plugin packages), 10 plugins, claude-mem, 15 tools, and two AGENTS.md files.
+
+| step | profile | tokens | what changed |
+|---|---|---|---|
+| start | — | 15,561 | original AGENTS.md, everything on |
+| AGENTS rewritten | `default` | 14,896 | caveman block moved to the plugin/skill, workflow compressed |
+| descriptions cut | `lean` | 14,499 | every item still enabled; the 13 own skills copied with one-line catalog descriptions |
+| plugin skills off | `slim` | 12,802 | 11 plugin-provided skills disabled (office docs, browser/computer-use, morning, …) |
+| everything trimmed | `minimal` | 7,464 | 15 skills, 4 plugins, claude-mem, and 11 tools disabled |
+
+**`lean`** (`profiles/lean.json`) is the “no capability lost” option: nothing is
+disabled, MCP and tools stay on, but each own skill is copied into the profile
+with its catalog description cut to one sentence (resources and bodies are
+untouched via `short_skills`). It saves ~400 tokens without changing what the
+model can do.
+
+**`minimal`** is the manual trim, step by step:
+
+- **skills (15)**: the 13 plugin/compat skills (`docs`, `docx`, `pdf`, `pptx`,
+  `xlsx`, `google-workspace`, `built-in-browser`, `chrome-browser`,
+  `computer-use`, `deep-research`, `import-memory`, `morning`,
+  `skill-creator`), plus `ui-ux-pro-max` and `megacave`.
+- **plugins (4)**: `caveman`, `opencode`, `ponytail`, `superpowers`.
+- **MCP (1)**: `claude-mem` (removes its ~860-token server instructions).
+- **tools (11)**: `browser`, `execute`, `generate_image`, `glob`, `grep`,
+  `list_mcp_resources`, `read_mcp_resource`, `skill`, `subagent`, `webfetch`,
+  `websearch` — leaving `read`, `write`, `edit`, `shell`, `question`.
+
+Trade-offs: `slim` is the sane daily default (keeps plugins and MCP, drops the
+office/browser skill catalog); `minimal` is for cost- or latency-sensitive
+tasks where the model can work with five tools and no memory server.

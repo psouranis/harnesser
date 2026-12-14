@@ -863,6 +863,9 @@ impl<'a> App<'a> {
                             }
                         }
                     }
+                    KeyCode::Char('V') => {
+                        self.verify_assembly();
+                    }
                     _ => {}
                 }
                 return Ok(Action::None);
@@ -1725,12 +1728,18 @@ impl<'a> App<'a> {
                     ratatui::widgets::ListItem::new(Line::from(vec![
                         mark,
                         Span::styled(
+                            if disabled { "○ " } else { "● " },
+                            Style::default()
+                                .fg(if disabled { t.danger } else { t.accent })
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
                             name,
                             Style::default()
                                 .fg(if on {
                                     t.text
                                 } else if disabled {
-                                    t.border
+                                    t.danger
                                 } else {
                                     t.muted
                                 })
@@ -1743,6 +1752,12 @@ impl<'a> App<'a> {
                         Span::styled(
                             format!("  {}", source_label(item.source)),
                             Style::default().fg(t.border),
+                        ),
+                        Span::styled(
+                            if disabled { "  [off]" } else { "  [on]" },
+                            Style::default()
+                                .fg(if disabled { t.danger } else { t.accent })
+                                .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
                             format!("  {desc}"),
@@ -1781,15 +1796,19 @@ impl<'a> App<'a> {
                 item.name.clone(),
                 Style::default().fg(t.text).add_modifier(Modifier::BOLD),
             )));
-            detail.push(Line::from(Span::styled(
-                format!(
-                    "{} · {} · {}",
-                    item.kind.singular(),
-                    source_label(item.source),
-                    if disabled { "disabled" } else { "enabled" }
+            detail.push(Line::from(vec![
+                Span::styled(
+                    format!("{} · {}  ", item.kind.singular(), source_label(item.source)),
+                    Style::default().fg(t.muted),
                 ),
-                Style::default().fg(t.muted),
-            )));
+                Span::styled(
+                    if disabled { " disabled " } else { " enabled " },
+                    Style::default()
+                        .fg(t.bg)
+                        .bg(if disabled { t.danger } else { t.accent })
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
             detail.push(Line::from(Span::styled(
                 "────────────────",
                 Style::default().fg(t.border),
@@ -2638,6 +2657,184 @@ impl<'a> App<'a> {
         entries
     }
 
+    /// Removes disabled skills, MCP servers and tools from the assembled
+    /// parts, so the "full assembly" view reflects this profile.
+    fn filter_assembly(&self, data: &mut serde_json::Value) {
+        let Some(parts) = data.get_mut("parts").and_then(|parts| parts.as_array_mut()) else {
+            return;
+        };
+        for part in parts {
+            let title = part
+                .get("title")
+                .and_then(|title| title.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if title.contains("skill-guidance") {
+                let mut lines = Vec::new();
+                for item in self
+                    .inventory
+                    .items
+                    .iter()
+                    .filter(|item| item.kind == ItemKind::Skill)
+                {
+                    if self.profile.disabled.is_disabled(ItemKind::Skill, &item.id) {
+                        continue;
+                    }
+                    lines.push(format!("- {}: {}", item.id, item.description));
+                }
+                let text = format!(
+                    "Skills available to this profile (disabled ones removed):\n{}",
+                    lines.join("\n")
+                );
+                if let Some(slot) = part.get_mut("text") {
+                    *slot = serde_json::Value::String(text.clone());
+                }
+                if let Some(tokens) = part.get_mut("tokens") {
+                    *tokens = serde_json::json!(text.chars().count() / 4);
+                }
+            } else if title.contains("Tool definitions") {
+                if let Some(text) = part.get("text").and_then(|text| text.as_str()) {
+                    if let Ok(defs) = serde_json::from_str::<Vec<serde_json::Value>>(text) {
+                        let kept: Vec<serde_json::Value> = defs
+                            .into_iter()
+                            .filter(|def| {
+                                def.get("name")
+                                    .and_then(|name| name.as_str())
+                                    .map(|name| {
+                                        !self.profile.disabled.is_disabled(ItemKind::Tool, name)
+                                    })
+                                    .unwrap_or(true)
+                            })
+                            .collect();
+                        if let Ok(pretty) = serde_json::to_string_pretty(&kept) {
+                            if let Some(slot) = part.get_mut("text") {
+                                *slot = serde_json::Value::String(pretty.clone());
+                            }
+                            if let Some(tokens) = part.get_mut("tokens") {
+                                *tokens = serde_json::json!(pretty.chars().count() / 4);
+                            }
+                        }
+                    }
+                }
+            } else if title.contains("mcp-guidance") {
+                if let Some(text) = part.get("text").and_then(|text| text.as_str()) {
+                    if let Ok(servers) = serde_json::from_str::<Vec<serde_json::Value>>(text) {
+                        let kept: Vec<serde_json::Value> = servers
+                            .into_iter()
+                            .filter(|server| {
+                                server
+                                    .get("server")
+                                    .and_then(|name| name.as_str())
+                                    .map(|name| {
+                                        !self.profile.disabled.is_disabled(ItemKind::Mcp, name)
+                                    })
+                                    .unwrap_or(true)
+                            })
+                            .collect();
+                        if let Ok(pretty) = serde_json::to_string_pretty(&kept) {
+                            if let Some(slot) = part.get_mut("text") {
+                                *slot = serde_json::Value::String(pretty.clone());
+                            }
+                            if let Some(tokens) = part.get_mut("tokens") {
+                                *tokens = serde_json::json!(pretty.chars().count() / 4);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn injected_blocks(&self) -> String {
+        let mut out = String::new();
+        for item in self
+            .inventory
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Plugin)
+        {
+            if self
+                .profile
+                .disabled
+                .is_disabled(ItemKind::Plugin, &item.id)
+            {
+                continue;
+            }
+            if !self.plugin_injects.get(&item.id).copied().unwrap_or(false) {
+                continue;
+            }
+            let pin = self
+                .profile
+                .plugins
+                .iter()
+                .find(|pin| pin.name == item.name)
+                .cloned();
+            let dir = pin
+                .as_ref()
+                .map(|pin| pin.dir.clone())
+                .or_else(|| item.path.clone())
+                .or_else(|| {
+                    harnesser_opencode::packages::find(&item.name).map(|package| package.dir)
+                });
+            let text = pin
+                .as_ref()
+                .and_then(|pin| {
+                    let mode = harnesser_opencode::packages::current_mode(&pin.name);
+                    match mode {
+                        Some(mode) if mode != "off" => {
+                            harnesser_opencode::packages::preview_mode(&pin.dir, &pin.name, &mode)
+                        }
+                        Some(_) => None,
+                        None => harnesser_opencode::packages::preview(&pin.dir, &pin.name)
+                            .map(|(text, _)| text),
+                    }
+                })
+                .or_else(|| {
+                    dir.as_ref().and_then(|dir| {
+                        harnesser_opencode::adapters::offline(
+                            self.core,
+                            &self.profile_id,
+                            &item.name,
+                            dir,
+                        )
+                        .map(|(text, _)| text)
+                    })
+                })
+                .or_else(|| {
+                    dir.as_ref()
+                        .and_then(|dir| harnesser_opencode::packages::skill_catalog(dir))
+                });
+            if let Some(text) = text {
+                if !text.trim().is_empty() {
+                    out.push_str(&format!(
+                        "\n===== injected by {} =====\n{text}\n",
+                        item.name
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    fn verify_assembly(&mut self) {
+        let text = match harnesser_opencode::verify::report(self.core, &self.profile_id) {
+            Ok(report) => report,
+            Err(err) => format!("verification failed: {err}"),
+        };
+        let mut view = SourceView {
+            title: "verify assembly".to_string(),
+            files: Vec::new(),
+            index: 0,
+            lines: Vec::new(),
+            scroll: 0,
+            note: Some("one live session · temporary probe removed afterwards".to_string()),
+            text: Some(text),
+        };
+        view.load();
+        self.source = Some(view);
+        self.mode = Mode::Source;
+    }
+
     fn open_built_in_prompt(&mut self, full: bool) {
         let session = match prompt::resolve(None) {
             Ok(session) => session,
@@ -2654,10 +2851,20 @@ impl<'a> App<'a> {
             }
         };
         let (title, note, text) = if full {
-            let text = prompt::full(&data);
+            let mut data = data.clone();
+            self.filter_assembly(&mut data);
+            let mut text = prompt::full(&data);
+            let injected = self.injected_blocks();
+            if !injected.is_empty() {
+                text.push_str("\n\n===== plugin injections =====\n");
+                text.push_str(
+                    "(not exposed by OpenCode's context API; taken from each plugin's own code)\n",
+                );
+                text.push_str(&injected);
+            }
             (
                 "Full prompt assembly",
-                format!("assembled by OpenCode · session {session}"),
+                format!("assembled by OpenCode · session {session} · includes plugin injections"),
                 text,
             )
         } else {
@@ -3467,7 +3674,7 @@ lives at anomalyco/opencode · {}",
         );
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "↑↓ move · Enter/e open · v view · Esc close",
+                "↑↓ move · Enter/e open · v view · V verify live · Esc close",
                 Style::default().fg(t.muted),
             ))
             .style(Style::default().bg(t.panel)),
@@ -4161,6 +4368,82 @@ mod tests {
         assert!(actions.contains(&PaletteAction::DeleteClone));
         app.run_palette(PaletteAction::DeleteClone).unwrap();
         assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn full_assembly_includes_plugin_injections() {
+        let (core, temp) = core();
+        let plugin = temp.join("plugin");
+        std::fs::create_dir_all(plugin.join(".opencode/plugins")).unwrap();
+        std::fs::write(
+            plugin.join(".opencode/plugins/sample.mjs"),
+            r#"export default {
+  async server() {
+    return {
+      'experimental.chat.system.transform': async (_input, output) => {
+        output.system[output.system.length - 1] += 'INJECTED SAMPLE TEXT'
+      },
+    }
+  },
+}
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(&core).unwrap();
+        app.inventory.items.push(Item {
+            kind: ItemKind::Plugin,
+            id: plugin.display().to_string(),
+            name: "sample".into(),
+            description: String::new(),
+            source: Source::Global,
+            path: Some(plugin.clone()),
+            policy: None,
+            detail: None,
+        });
+        app.refresh_plugin_injects();
+        let blocks = app.injected_blocks();
+        assert!(blocks.contains("injected by sample"), "{blocks}");
+        assert!(blocks.contains("INJECTED SAMPLE TEXT"), "{blocks}");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn full_assembly_filters_disabled_items() {
+        let (core, temp) = core();
+        let mut app = App::new(&core).unwrap();
+        app.inventory.items.push(Item {
+            kind: ItemKind::Skill,
+            id: "pptx".into(),
+            name: "pptx".into(),
+            description: "slides".into(),
+            source: Source::Global,
+            path: None,
+            policy: None,
+            detail: None,
+        });
+        app.profile.disabled.set(ItemKind::Skill, "pptx", true);
+        let mut data = serde_json::json!({
+            "parts": [
+                {"title": "skill-guidance", "tokens": 1, "text": "<old catalog>"},
+                {"title": "Tool definitions (2)", "tokens": 1,
+                 "text": "[{\"name\":\"shell\"},{\"name\":\"edit\"}]"},
+                {"title": "mcp-guidance", "tokens": 1,
+                 "text": "[{\"server\":\"claude-mem\"},{\"server\":\"other\"}]"}
+            ]
+        });
+        app.profile.disabled.set(ItemKind::Tool, "shell", true);
+        app.profile.disabled.set(ItemKind::Mcp, "claude-mem", true);
+        app.filter_assembly(&mut data);
+        let parts = data["parts"].as_array().unwrap();
+        let skills = parts[0]["text"].as_str().unwrap();
+        assert!(!skills.contains("pptx"), "{skills}");
+        let tools = parts[1]["text"].as_str().unwrap();
+        assert!(!tools.contains("shell"), "{tools}");
+        assert!(tools.contains("edit"), "{tools}");
+        let mcp = parts[2]["text"].as_str().unwrap();
+        assert!(!mcp.contains("claude-mem"), "{mcp}");
+        assert!(mcp.contains("other"), "{mcp}");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

@@ -201,6 +201,12 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "verify" => {
+            let id = positional(&rest, 0, "profile id").unwrap_or_else(|_| self_profile());
+            let report = harnesser_opencode::verify::report(&core, &id)?;
+            print!("{report}");
+            Ok(if report.contains("FAIL") { 1 } else { 0 })
+        }
         "context" => {
             let id = positional(&rest, 0, "profile id").unwrap_or_else(|_| self_profile());
             let measurement = context::measure(&core, &id)?;
@@ -373,6 +379,7 @@ usage:
   harn apply <id> [--live] [--stdin-json]
   harn launch <id> [dir] [-- args]
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
+  harn verify [profile]            run one real turn and check the profile's prompt
   harn context [profile]             measure the assembled context tokens
   harn eval run <suite> [--profile id] [--model model] [--repeat n] [--auto]
   harn remove <plugin|mcp> <id> --yes

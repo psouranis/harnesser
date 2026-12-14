@@ -5,7 +5,7 @@
   "profile": "minimal",
   "model": "local/qwen4",
   "opencode_version": "opencode v2.5.1",
-  "started_at_unix": 1797253866,
+  "started_at_unix": 1797256897,
   "repeat": 1,
   "auto": true,
   "timeout_secs": 300,

@@ -44,9 +44,23 @@ fn full(plan: &Plan) -> Result<ApplyReport> {
 
 fn write_files(plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
     for file in &plan.files {
-        let existing = fs::read(&file.path).ok();
+        let metadata = fs::symlink_metadata(&file.path).ok();
+        let is_regular = metadata
+            .as_ref()
+            .map(|meta| meta.file_type().is_file())
+            .unwrap_or(false);
+        let existing = if is_regular {
+            fs::read(&file.path).ok()
+        } else {
+            None
+        };
         if existing.as_deref() == Some(file.contents.as_slice()) {
             continue;
+        }
+        if let Some(meta) = metadata {
+            if !meta.file_type().is_file() {
+                remove_any(&file.path)?;
+            }
         }
         harnesser_core::util::atomic_write(&file.path, &file.contents, 0o644)?;
         changed.push(Change {
@@ -177,7 +191,8 @@ fn write_overrides(plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
 }
 
 fn prune(dir: &Path, plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
-    let mut desired = BTreeSet::new();
+    let mut desired_files = BTreeSet::new();
+    let mut desired_dirs = BTreeSet::new();
     for path in plan
         .links
         .iter()
@@ -185,21 +200,26 @@ fn prune(dir: &Path, plan: &Plan, changed: &mut Vec<Change>) -> Result<()> {
         .chain(plan.files.iter().map(|file| &file.path))
     {
         if path.starts_with(dir) {
-            let mut current = path.clone();
-            desired.insert(current.clone());
-            while let Some(parent) = current.parent() {
+            desired_files.insert(path.clone());
+            let mut current = path.parent();
+            while let Some(parent) = current {
                 if !parent.starts_with(dir) {
                     break;
                 }
-                desired.insert(parent.to_path_buf());
-                current = parent.to_path_buf();
+                desired_dirs.insert(parent.to_path_buf());
+                current = parent.parent();
             }
         }
     }
-    prune_dir(dir, &desired, changed)
+    prune_dir(dir, &desired_dirs, &desired_files, changed)
 }
 
-fn prune_dir(dir: &Path, desired: &BTreeSet<PathBuf>, changed: &mut Vec<Change>) -> Result<()> {
+fn prune_dir(
+    dir: &Path,
+    desired_dirs: &BTreeSet<PathBuf>,
+    desired_files: &BTreeSet<PathBuf>,
+    changed: &mut Vec<Change>,
+) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -217,11 +237,11 @@ fn prune_dir(dir: &Path, desired: &BTreeSet<PathBuf>, changed: &mut Vec<Change>)
         let is_dir = fs::symlink_metadata(&path)
             .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
             .unwrap_or(false);
-        if is_dir && desired.iter().any(|value| value.starts_with(&path)) {
-            prune_dir(&path, desired, changed)?;
+        if is_dir && desired_dirs.contains(&path) {
+            prune_dir(&path, desired_dirs, desired_files, changed)?;
             continue;
         }
-        if !desired.contains(&path) {
+        if !desired_files.contains(&path) {
             remove_any(&path)?;
             changed.push(Change {
                 action: ChangeAction::Remove,
@@ -279,6 +299,62 @@ mod tests {
             .iter()
             .any(|change| change.action == ChangeAction::Remove));
         assert!(!plan.dest.join("commands/one.md").exists());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn live_apply_replaces_old_symlinks_with_copied_files() {
+        let temp =
+            std::env::temp_dir().join(format!("harnesser-apply-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let source = temp.join("source/plugins/foo");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("index.ts"), "shared").unwrap();
+        let shared_config = temp.join("source/opencode.json");
+        fs::write(&shared_config, "{\"shared\":true}").unwrap();
+        let dest = temp.join("generated");
+        fs::create_dir_all(dest.join("plugins")).unwrap();
+        std::os::unix::fs::symlink(&source, dest.join("plugins/foo")).unwrap();
+        std::os::unix::fs::symlink(&shared_config, dest.join("opencode.json")).unwrap();
+        let plan = Plan {
+            profile_id: "test".into(),
+            harness: "opencode".into(),
+            dest: dest.clone(),
+            links: vec![],
+            files: vec![
+                harnesser_core::ports::FilePlan {
+                    path: dest.join("plugins/foo/index.ts"),
+                    contents: b"copied".to_vec(),
+                },
+                harnesser_core::ports::FilePlan {
+                    path: dest.join("opencode.json"),
+                    contents: b"{}\n".to_vec(),
+                },
+            ],
+            managed_dirs: vec![dest.join("plugins")],
+            overrides: json!({}),
+            warnings: vec![],
+        };
+        apply(&plan, ApplyMode::Live).unwrap();
+        assert!(dest.join("plugins/foo").is_dir());
+        assert!(!dest.join("plugins/foo").is_symlink());
+        assert_eq!(
+            fs::read_to_string(dest.join("plugins/foo/index.ts")).unwrap(),
+            "copied"
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("index.ts")).unwrap(),
+            "shared"
+        );
+        assert!(!dest.join("opencode.json").is_symlink());
+        assert_eq!(
+            fs::read_to_string(dest.join("opencode.json")).unwrap(),
+            "{}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&shared_config).unwrap(),
+            "{\"shared\":true}"
+        );
         let _ = fs::remove_dir_all(&temp);
     }
 }

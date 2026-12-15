@@ -58,7 +58,7 @@ The shorthand form with the six arrays at the top level is also accepted.
 ```json
 {
   "harness": "opencode",
-  "source_dir": "/home/me/.config/opencode",
+  "source_dir": "/home/me/.harnesser/catalog",
   "items": [
     {
       "id": "coder",
@@ -66,7 +66,7 @@ The shorthand form with the six arrays at the top level is also accepted.
       "name": "coder",
       "description": "...",
       "source": "global",
-      "path": "/home/me/.config/opencode/agents/coder.md",
+      "path": "/home/me/.harnesser/catalog/agents/coder.md",
       "policy": null,
       "detail": "mode subagent · model local/qwen4"
     }

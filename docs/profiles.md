@@ -148,8 +148,20 @@ profiles/<id>.json              portable profile
 
 The profile directory is a complete materialized copy of the enabled config
 files, agents, commands, skills, and local plugin directories (no symlinks).
-It is rebuilt from the profile and `~/.config/opencode` on apply/launch, so
-edits inside it are overwritten. Credentials stay in their original files.
+It is rebuilt from the profile and the catalog at `~/.harnesser/catalog/` on
+apply/launch, so edits inside it are overwritten. Credentials stay in their
+original files.
+
+## Catalog and plugins
+
+`~/.harnesser/catalog/` is the OpenCode source for every profile: base config
+files (`opencode.json(c)`, `cli.json`, `tui.json`, `AGENTS.md`), `agents/`,
+`commands/`, `skills/`, and `plugins/`. Seed it from an existing config dir
+with `harn catalog import`. Local plugin directories, git specs
+(`github:owner/repo#ref`, `git+https://...`) and npm specs are vendored into
+`catalog/plugins/<name>` with `harn catalog add plugin <source>`; git/npm
+sources are recorded in `catalog/manifest.json` and refreshed with `harn
+catalog update`.
 
 ## Removing installed assets
 

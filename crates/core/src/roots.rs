@@ -36,7 +36,7 @@ impl Roots {
             state_dir: env_path("HARNESSER_STATE_DIR")
                 .unwrap_or_else(|| state_home.join("harnesser")),
             opencode_config_dir: env_path("HARNESSER_OPENCODE_CONFIG_DIR")
-                .unwrap_or_else(|| config_home.join("opencode")),
+                .unwrap_or_else(|| home.join(".harnesser/catalog")),
             config_dir,
             home,
         }
@@ -49,7 +49,7 @@ impl Roots {
             profiles_dir: home.join(".config/harnesser/profiles"),
             cache_dir: home.join(".cache/harnesser"),
             state_dir: home.join(".local/state/harnesser"),
-            opencode_config_dir: home.join(".config/opencode"),
+            opencode_config_dir: home.join(".harnesser/catalog"),
             home,
         }
     }
@@ -91,5 +91,14 @@ mod tests {
         assert!(roots
             .generated_dir("opencode", "minimal")
             .starts_with(roots.generated_root()));
+    }
+
+    #[test]
+    fn source_catalog_lives_under_dot_harnesser() {
+        let roots = Roots::for_home("/home/me");
+        assert_eq!(
+            roots.opencode_config_dir,
+            PathBuf::from("/home/me/.harnesser/catalog")
+        );
     }
 }

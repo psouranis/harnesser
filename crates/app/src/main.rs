@@ -9,8 +9,9 @@ mod context;
 mod eval;
 mod prompt;
 
+use std::fs;
 use std::io::{IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn self_profile() -> String {
     "default".to_string()
@@ -325,6 +326,85 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "catalog" => {
+            let catalog = core.roots().opencode_config_dir.clone();
+            let sub = positional(&rest, 0, "import|add|update|path").ok();
+            match sub.as_deref() {
+                None | Some("path") => {
+                    if json {
+                        print_json(&serde_json::json!({ "catalog": catalog }), vec![])?;
+                    } else {
+                        println!("{}", catalog.display());
+                    }
+                    Ok(0)
+                }
+                Some("import") => {
+                    let source = positional(&rest, 1, "source dir").unwrap_or_else(|_| {
+                        std::env::var_os("HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_default()
+                            .join(".config/opencode")
+                            .display()
+                            .to_string()
+                    });
+                    let count = catalog_import(Path::new(&source), &catalog)?;
+                    if json {
+                        print_json(
+                            &serde_json::json!({ "catalog": catalog, "files": count }),
+                            vec![],
+                        )?;
+                    } else {
+                        println!(
+                            "imported {count} files from {source} into {}",
+                            catalog.display()
+                        );
+                    }
+                    Ok(0)
+                }
+                Some("add") => {
+                    let kind = positional(&rest, 1, "kind")?;
+                    if kind != "plugin" {
+                        return Err(Error::InvalidInput(
+                            "catalog add supports only `plugin`".to_string(),
+                        ));
+                    }
+                    let source = positional(&rest, 2, "plugin source")?;
+                    let name = catalog_add_plugin(&catalog, &source)?;
+                    if json {
+                        print_json(
+                            &serde_json::json!({ "plugin": name, "catalog": catalog }),
+                            vec![],
+                        )?;
+                    } else {
+                        println!(
+                            "added plugin {name} to {}",
+                            catalog.join("plugins").display()
+                        );
+                    }
+                    Ok(0)
+                }
+                Some("update") => {
+                    let only = positional(&rest, 1, "plugin name").ok();
+                    let updated = catalog_update(&catalog, only.as_deref())?;
+                    if json {
+                        print_json(
+                            &serde_json::json!({ "updated": updated, "catalog": catalog }),
+                            vec![],
+                        )?;
+                    } else if updated.is_empty() {
+                        println!("no catalog plugins with a recorded source");
+                    } else {
+                        for name in updated {
+                            println!("updated {name}");
+                        }
+                    }
+                    Ok(0)
+                }
+                Some(other) => Err(Error::InvalidInput(format!(
+                    "catalog expects import, add, update or path, not {other:?}"
+                ))),
+            }
+        }
         "permissions" => {
             let id = positional(&rest, 0, "profile id")?;
             let sub = positional(&rest, 1, "action or set/reset").ok();
@@ -427,6 +507,307 @@ fn positional(rest: &[String], index: usize, name: &str) -> Result<String> {
         .ok_or_else(|| Error::InvalidInput(format!("missing {name}")))
 }
 
+fn catalog_import(source: &Path, catalog: &Path) -> Result<usize> {
+    if !source.is_dir() {
+        return Err(Error::InvalidInput(format!(
+            "source config dir does not exist: {}",
+            source.display()
+        )));
+    }
+    fs::create_dir_all(catalog)
+        .map_err(|err| Error::io(format!("create {}", catalog.display()), err))?;
+    let mut count = 0;
+    let entries =
+        fs::read_dir(source).map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if skip_catalog_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        copy_catalog_path(&path, &catalog.join(&name), &mut count)?;
+    }
+    Ok(count)
+}
+
+fn skip_catalog_entry(name: &str) -> bool {
+    name == "node_modules"
+        || name == "package.json"
+        || name == "package-lock.json"
+        || name == "service.json"
+        || name == "local-llm.key"
+        || name == ".git"
+        || name == ".gitignore"
+        || name == "claude-mem.js.disabled"
+        || name.starts_with(".caveman")
+        || name.ends_with(".before-llm-install")
+        || name.contains(".before-")
+        || name.contains(".bak")
+}
+
+fn copy_catalog_path(source: &Path, dest: &Path, count: &mut usize) -> Result<()> {
+    if source.is_dir() {
+        fs::create_dir_all(dest)
+            .map_err(|err| Error::io(format!("create {}", dest.display()), err))?;
+        let entries = fs::read_dir(source)
+            .map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if skip_catalog_entry(&name) {
+                continue;
+            }
+            copy_catalog_path(&entry.path(), &dest.join(&name), count)?;
+        }
+    } else if source.is_file() {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| Error::io(format!("create {}", parent.display()), err))?;
+        }
+        fs::copy(source, dest).map_err(|err| {
+            Error::io(
+                format!("copy {} to {}", source.display(), dest.display()),
+                err,
+            )
+        })?;
+        *count += 1;
+    }
+    Ok(())
+}
+
+fn catalog_add_plugin(catalog: &Path, source: &str) -> Result<String> {
+    let plugins = catalog.join("plugins");
+    fs::create_dir_all(&plugins)
+        .map_err(|err| Error::io(format!("create {}", plugins.display()), err))?;
+    let path = Path::new(source);
+    if path.exists() {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| Error::InvalidInput(format!("bad plugin path: {source}")))?
+            .to_string();
+        let dest = plugins.join(&name);
+        if dest.exists() {
+            remove_path(&dest)?;
+        }
+        let mut count = 0;
+        copy_catalog_path(path, &dest, &mut count)?;
+        write_catalog_manifest(catalog, &name, source)?;
+        return Ok(name);
+    }
+    let (name, fetched) = fetch_plugin(source)?;
+    let dest = plugins.join(&name);
+    if dest.exists() {
+        remove_path(&dest)?;
+    }
+    let mut count = 0;
+    copy_catalog_path(&fetched, &dest, &mut count)?;
+    let _ = fs::remove_dir_all(&fetched);
+    write_catalog_manifest(catalog, &name, source)?;
+    Ok(name)
+}
+
+fn fetch_plugin(source: &str) -> Result<(String, PathBuf)> {
+    let stamp = harnesser_core::util::now_unix();
+    let temp = std::env::temp_dir().join(format!("harn-catalog-{}-{stamp}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    if let Some(spec) = git_spec(source) {
+        let dest = temp.join(&spec.name);
+        fs::create_dir_all(&temp)
+            .map_err(|err| Error::io(format!("create {}", temp.display()), err))?;
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("clone").arg("--quiet").arg("--depth").arg("1");
+        if let Some(branch) = &spec.branch {
+            cmd.arg("--branch").arg(branch);
+        }
+        cmd.arg(&spec.url).arg(&dest);
+        let output = cmd
+            .output()
+            .map_err(|err| Error::io("run git clone", err))?;
+        if !output.status.success() {
+            let _ = fs::remove_dir_all(&dest);
+            let mut retry = std::process::Command::new("git");
+            retry.arg("clone").arg("--quiet").arg(&spec.url).arg(&dest);
+            let out = retry
+                .output()
+                .map_err(|err| Error::io("run git clone", err))?;
+            if !out.status.success() {
+                return Err(Error::InvalidInput(format!(
+                    "git clone failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            if let Some(branch) = &spec.branch {
+                let checkout = std::process::Command::new("git")
+                    .args(["-C", &dest.to_string_lossy(), "checkout", branch])
+                    .output()
+                    .map_err(|err| Error::io("run git checkout", err))?;
+                if !checkout.status.success() {
+                    return Err(Error::InvalidInput(format!(
+                        "git checkout failed: {}",
+                        String::from_utf8_lossy(&checkout.stderr).trim()
+                    )));
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(dest.join(".git"));
+        return Ok((spec.name, dest));
+    }
+    let package = source.split('@').next().unwrap_or(source);
+    let name = if let Some(rest) = source.strip_prefix('@') {
+        format!("@{}", rest.split('@').next().unwrap_or(rest))
+    } else {
+        package.to_string()
+    };
+    fs::create_dir_all(&temp)
+        .map_err(|err| Error::io(format!("create {}", temp.display()), err))?;
+    let output = std::process::Command::new("npm")
+        .args(["pack", "--silent", "--pack-destination"])
+        .arg(&temp)
+        .arg(source)
+        .output()
+        .map_err(|err| Error::io("run npm pack", err))?;
+    if !output.status.success() {
+        return Err(Error::InvalidInput(format!(
+            "npm pack failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let tgz = fs::read_dir(&temp)
+        .map_err(|err| Error::io(format!("read {}", temp.display()), err))?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("tgz"))
+        .ok_or_else(|| Error::InvalidInput("npm pack produced no tarball".to_string()))?;
+    let output = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tgz)
+        .arg("-C")
+        .arg(&temp)
+        .output()
+        .map_err(|err| Error::io("run tar", err))?;
+    if !output.status.success() {
+        return Err(Error::InvalidInput(format!(
+            "tar failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let extracted = temp.join("package");
+    if !extracted.is_dir() {
+        return Err(Error::InvalidInput(
+            "npm package had no package/ directory".to_string(),
+        ));
+    }
+    let dir_name = name.rsplit('/').next().unwrap_or("plugin").to_string();
+    let renamed = temp.join(&dir_name);
+    if renamed != extracted {
+        fs::rename(&extracted, &renamed)
+            .map_err(|err| Error::io("rename unpacked package", err))?;
+    }
+    Ok((dir_name, renamed))
+}
+
+struct GitPluginSpec {
+    name: String,
+    url: String,
+    branch: Option<String>,
+}
+
+fn git_spec(source: &str) -> Option<GitPluginSpec> {
+    let (prefix_name, rest) = if let Some((name, rest)) = source.split_once("@git+") {
+        (Some(name.to_string()), format!("git+{rest}"))
+    } else {
+        (None, source.to_string())
+    };
+    let (clean, branch) = match rest.split_once('#') {
+        Some((left, right)) => (left.to_string(), Some(right.to_string())),
+        None => (rest.clone(), None),
+    };
+    if let Some(repo) = clean.strip_prefix("github:") {
+        let name = repo
+            .rsplit('/')
+            .next()
+            .unwrap_or(repo)
+            .trim_end_matches(".git")
+            .to_string();
+        return Some(GitPluginSpec {
+            name: prefix_name.unwrap_or(name),
+            url: format!("https://github.com/{repo}.git"),
+            branch,
+        });
+    }
+    let url = clean.strip_prefix("git+").unwrap_or(&clean).to_string();
+    if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("git@")
+        || url.starts_with("ssh://")
+    {
+        let name = url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("plugin")
+            .trim_end_matches(".git")
+            .to_string();
+        return Some(GitPluginSpec {
+            name: prefix_name.unwrap_or(name),
+            url,
+            branch,
+        });
+    }
+    None
+}
+
+fn write_catalog_manifest(catalog: &Path, name: &str, source: &str) -> Result<()> {
+    let path = catalog.join("manifest.json");
+    let mut manifest: Value = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| serde_json::json!({ "plugins": {} }));
+    if let Some(plugins) = manifest.get_mut("plugins").and_then(Value::as_object_mut) {
+        plugins.insert(name.to_string(), serde_json::json!({ "source": source }));
+    }
+    let mut bytes = serde_json::to_vec_pretty(&manifest)?;
+    bytes.push(b'\n');
+    harnesser_core::util::atomic_write(&path, &bytes, 0o644)?;
+    Ok(())
+}
+
+fn catalog_update(catalog: &Path, only: Option<&str>) -> Result<Vec<String>> {
+    let manifest: Value = fs::read(catalog.join("manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| serde_json::json!({ "plugins": {} }));
+    let plugins = manifest
+        .get("plugins")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut updated = Vec::new();
+    for (name, entry) in plugins {
+        if only.is_some_and(|wanted| wanted != name) {
+            continue;
+        }
+        let Some(source) = entry.get("source").and_then(Value::as_str) else {
+            continue;
+        };
+        let source = if Path::new(source).exists() {
+            Path::new(source).display().to_string()
+        } else {
+            source.to_string()
+        };
+        catalog_add_plugin(catalog, &source)?;
+        updated.push(name);
+    }
+    Ok(updated)
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    harnesser_core::util::remove_any(path)
+}
+
 fn parse_permission_effect(raw: &str) -> Result<PermissionEffect> {
     match raw {
         "allow" => Ok(PermissionEffect::Allow),
@@ -493,6 +874,10 @@ usage:
   harn show <id>                    show a profile
   harn plan <id>                    show the generated links
   harn apply <id> [--live] [--stdin-json]
+  harn catalog [path]               show the OpenCode source catalog
+  harn catalog import [dir]         copy a config dir (default ~/.config/opencode) into the catalog
+  harn catalog add plugin <path|spec>   vendor a local, git or npm plugin into the catalog
+  harn catalog update [name]        re-fetch recorded catalog plugins
   harn permissions <id> [--json]    show profile permission rules
   harn permissions <id> set <action> <allow|ask|deny> [resource]
   harn permissions <id> reset [action [resource]]

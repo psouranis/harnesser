@@ -277,10 +277,11 @@ pub fn current_mode(name: &str) -> Option<String> {
         return None;
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    let flag = std::fs::read_to_string(Path::new(&home).join(".config/opencode/.ponytail-active"))
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let flag =
+        std::fs::read_to_string(Path::new(&home).join(".harnesser/catalog/.ponytail-active"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
     if !flag.is_empty() {
         return Some(flag);
     }
@@ -333,7 +334,7 @@ pub fn preview(pin_dir: &Path, name: &str) -> Option<(String, String)> {
         let builder = pin_dir.join("hooks/ponytail-instructions.js");
         if builder.is_file() {
             let home = std::env::var("HOME").unwrap_or_default();
-            let mode_file = Path::new(&home).join(".config/opencode/.ponytail-active");
+            let mode_file = Path::new(&home).join(".harnesser/catalog/.ponytail-active");
             let mode = std::fs::read_to_string(&mode_file)
                 .unwrap_or_default()
                 .trim()

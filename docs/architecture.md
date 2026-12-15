@@ -51,6 +51,7 @@ profiles/<id>.json                  repo source (portable)
 ~/.config/harnesser/config.json     theme and UI settings
 ~/.local/state/harnesser/profile-extras/<id>.json
                                     machine-local pins and short_skills
+~/.harnesser/catalog/               source config, agents, skills, plugins
 ~/.harnesser/opencode/<id>/         generated config dir
 ~/.cache/harnesser/plugin-store/<id>/<name>/
                                     pinned plugin copies

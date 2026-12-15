@@ -3711,7 +3711,7 @@ impl<'a> App<'a> {
                         "No runtime injection was detected for {} in profile {}.\n\n\
 Local plugins often only add a short status line or read a ruleset that lives\n\
 elsewhere. For example, caveman's style rules are in the global instructions\n\
-file (~/.config/opencode/AGENTS.md), not in the plugin's per-turn text.\n\n\
+file (~/.harnesser/catalog/AGENTS.md), not in the plugin's per-turn text.\n\n\
 Open H -> AGENTS.md to read and edit that ruleset.",
                         item.name, self.profile_id
                     );
@@ -5220,7 +5220,7 @@ mod tests {
 ",
         )
         .unwrap();
-        let config = temp.join(".config/opencode");
+        let config = temp.join(".harnesser/catalog");
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("opencode.jsonc"), "{\"instructions\":[]}").unwrap();
         let mut app = App::new(&core).unwrap();

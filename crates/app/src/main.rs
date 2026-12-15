@@ -445,10 +445,12 @@ fn mutate_permissions(profile: &mut Profile, sub: &str, rest: &[String]) -> Resu
             Ok(())
         }
         "reset" => {
-            if let Ok(action) = positional(rest, 2, "action") {
-                profile.clear_permission_action(&action);
-            } else {
-                profile.reset_permissions();
+            let action = positional(rest, 2, "action");
+            let resource = positional(rest, 3, "resource");
+            match (action, resource) {
+                (Ok(action), Ok(resource)) => profile.set_permission(&action, &resource, None),
+                (Ok(action), Err(_)) => profile.clear_permission_action(&action),
+                (Err(_), _) => profile.reset_permissions(),
             }
             Ok(())
         }
@@ -490,7 +492,7 @@ usage:
   harn apply <id> [--live] [--stdin-json]
   harn permissions <id> [--json]    show profile permission rules
   harn permissions <id> set <action> <allow|ask|deny> [resource]
-  harn permissions <id> reset [action]
+  harn permissions <id> reset [action [resource]]
   harn launch <id> [dir] [-- args]
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
@@ -540,13 +542,30 @@ mod tests {
         assert_eq!(profile.permissions[0].resource, "*");
         assert_eq!(profile.permissions[1].resource, "git status *");
 
+        profile.set_permission("shell", "git *", Some(PermissionEffect::Allow));
+        profile.set_permission("edit", "*", Some(PermissionEffect::Deny));
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "shell".to_string(),
+            "git *".to_string(),
+        ];
+        mutate_permissions(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.permission_rule("shell", "git *").is_none());
+        assert!(profile.permission_wildcard("shell").is_some());
+        assert!(profile.permission_wildcard("edit").is_some());
+
         let rest = vec![
             "default".to_string(),
             "reset".to_string(),
             "shell".to_string(),
         ];
         mutate_permissions(&mut profile, "reset", &rest).unwrap();
-        assert!(profile.permissions.is_empty());
+        assert!(profile
+            .permissions
+            .iter()
+            .all(|rule| rule.action != "shell"));
+        assert_eq!(profile.permissions.len(), 1);
     }
 
     #[test]

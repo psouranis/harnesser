@@ -31,7 +31,7 @@ capability sections run across the top, and items sit beside a details pane.
 - `Tab` / `Shift-Tab` or `1`–`9` switch profile · `←→` switch section
 - `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
 - `v` view injected prompt or source · `e` edit plugin code or item source
-- `a` permissions (allow / ask / deny per action)
+- `a` permissions (add / edit / delete allow / ask / deny rules per action)
 - `l` launch · `s` save · `V` verify the full assembly with one live turn
 - `:` command palette · `?` all keys · `q` quit
 
@@ -52,9 +52,9 @@ Profiles can also add OpenCode permission rules (last match wins):
 { "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }] }
 ```
 
-Use `a` in the TUI or `harn permissions <id> set shell ask` to change them.
-Profile rules are appended after the shared config; hard deny policies still
-apply.
+Use `a` in the TUI or `harn permissions <id> set shell ask` to change them;
+add specific patterns such as `set shell deny "git push *"`. Profile rules are
+appended after the shared config; hard deny policies still apply.
 
 A profile never touches `~/.config/opencode`: it compiles into
 `~/.cache/harnesser/opencode/<id>/` and launches `opencode --standalone`

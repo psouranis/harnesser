@@ -47,17 +47,37 @@ more specific rules after them keep their exceptions. Because the profile
 rules come after the shared config, they can override its permission rules;
 hard deny `policies` still apply and cannot be widened.
 
-In the TUI press `a` to open the permissions overlay: `Space` cycles the
-selected action through inherited → ask → deny → allow → inherited, `x` clears
-the selected action's rules, `r` resets all profile rules, and `s` saves.
+To block only GitHub pushes while keeping other shell commands allowed:
+
+```json
+{
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "git push *", "effect": "deny" }
+  ]
+}
+```
+
+In the TUI press `a` to open the permissions overlay. Each action has a
+wildcard row plus a row for every specific resource rule:
+
+- `Space` cycles the selected wildcard (`inherited → ask → deny → allow →
+  inherited`) or specific rule (`allow → ask → deny → allow`).
+- `a` adds a rule (action, resource pattern such as `git push *`, effect).
+- `e` edits the selected rule; `x` deletes a specific rule or clears an
+  action's rules from its wildcard row.
+- `r` resets all profile rules, `s` saves.
+
 From the CLI:
 
 ```sh
 harn permissions default                      # list profile rules
 harn permissions default set shell ask        # resource defaults to *
 harn permissions default set shell allow "git status *"
-harn permissions default reset shell
-harn permissions default reset
+harn permissions default set shell deny "git push *"
+harn permissions default reset shell "git push *"   # delete one rule
+harn permissions default reset shell                # delete the action's rules
+harn permissions default reset                      # delete all profile rules
 ```
 
 Setting or resetting applies immediately (live when the profile is running).

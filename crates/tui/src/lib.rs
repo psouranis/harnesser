@@ -56,6 +56,7 @@ enum Mode {
     ConfirmClone,
     Harness,
     Permissions,
+    PermissionForm,
 }
 
 #[derive(Clone)]
@@ -161,6 +162,7 @@ struct App<'a> {
     harness_rows: Vec<(u16, Option<usize>)>,
     permission_cursor: usize,
     permission_top: usize,
+    permission_form: Option<PermissionForm>,
     tab_hits: Vec<(u16, u16, usize)>,
     dirty: bool,
     quit_armed: bool,
@@ -195,10 +197,26 @@ struct HarnessEntry {
 }
 
 #[derive(Clone)]
-struct PermissionRow {
+enum PermissionRow {
+    Action {
+        action: String,
+        label: String,
+        description: String,
+    },
+    Rule {
+        action: String,
+        resource: String,
+        effect: PermissionEffect,
+    },
+}
+
+#[derive(Clone)]
+struct PermissionForm {
     action: String,
-    label: String,
-    description: String,
+    resource: String,
+    effect: PermissionEffect,
+    field: usize,
+    original: Option<(String, String)>,
 }
 
 struct SourceView {
@@ -691,6 +709,7 @@ impl<'a> App<'a> {
             harness_rows: Vec::new(),
             permission_cursor: 0,
             permission_top: 0,
+            permission_form: None,
             tab_hits: Vec::new(),
             dirty: false,
             quit_armed: false,
@@ -897,12 +916,14 @@ impl<'a> App<'a> {
     }
 
     fn permission_rows(&self) -> Vec<PermissionRow> {
-        let mut rows: Vec<PermissionRow> = KNOWN_PERMISSION_ACTIONS
+        let mut actions: Vec<(String, String, String)> = KNOWN_PERMISSION_ACTIONS
             .iter()
-            .map(|entry| PermissionRow {
-                action: entry.action.to_string(),
-                label: entry.label.to_string(),
-                description: entry.description.to_string(),
+            .map(|entry| {
+                (
+                    entry.action.to_string(),
+                    entry.label.to_string(),
+                    entry.description.to_string(),
+                )
             })
             .collect();
         let mut extras: Vec<String> = self
@@ -910,38 +931,189 @@ impl<'a> App<'a> {
             .permissions
             .iter()
             .map(|rule| rule.action.clone())
-            .filter(|action| !rows.iter().any(|row| row.action == *action))
+            .filter(|action| !actions.iter().any(|(known, _, _)| known == action))
             .collect();
         extras.sort();
         extras.dedup();
         for action in extras {
-            rows.push(PermissionRow {
-                label: action.clone(),
-                description: "custom action".to_string(),
-                action,
-            });
+            actions.push((action.clone(), action, "custom action".to_string()));
         }
-        rows.sort_by(|left, right| left.action.cmp(&right.action));
+        actions.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut rows = Vec::new();
+        for (action, label, description) in actions {
+            rows.push(PermissionRow::Action {
+                action: action.clone(),
+                label,
+                description,
+            });
+            let mut seen = BTreeSet::new();
+            for rule in &self.profile.permissions {
+                if rule.action != action
+                    || rule.resource == "*"
+                    || !seen.insert(rule.resource.clone())
+                {
+                    continue;
+                }
+                rows.push(PermissionRow::Rule {
+                    action: action.clone(),
+                    resource: rule.resource.clone(),
+                    effect: rule.effect,
+                });
+            }
+        }
         rows
+    }
+
+    fn next_effect(effect: PermissionEffect) -> PermissionEffect {
+        match effect {
+            PermissionEffect::Allow => PermissionEffect::Ask,
+            PermissionEffect::Ask => PermissionEffect::Deny,
+            PermissionEffect::Deny => PermissionEffect::Allow,
+        }
     }
 
     fn cycle_permission(&mut self) {
         let Some(row) = self.permission_rows().get(self.permission_cursor).cloned() else {
             return;
         };
-        let next = match self.profile.permission_wildcard(&row.action) {
-            None => Some(PermissionEffect::Ask),
-            Some(PermissionEffect::Ask) => Some(PermissionEffect::Deny),
-            Some(PermissionEffect::Deny) => Some(PermissionEffect::Allow),
-            Some(PermissionEffect::Allow) => None,
+        match row {
+            PermissionRow::Action { action, .. } => {
+                let next = match self.profile.permission_wildcard(&action) {
+                    None => Some(PermissionEffect::Ask),
+                    Some(PermissionEffect::Ask) => Some(PermissionEffect::Deny),
+                    Some(PermissionEffect::Deny) => Some(PermissionEffect::Allow),
+                    Some(PermissionEffect::Allow) => None,
+                };
+                self.profile.set_permission(&action, "*", next);
+                self.dirty = true;
+                self.status = format!(
+                    "{action} {}",
+                    next.map(PermissionEffect::label).unwrap_or("inherited")
+                );
+            }
+            PermissionRow::Rule {
+                action,
+                resource,
+                effect,
+            } => {
+                let next = Self::next_effect(effect);
+                self.profile.set_permission(&action, &resource, Some(next));
+                self.dirty = true;
+                self.status = format!("{action} {resource} {}", next.label());
+            }
+        }
+    }
+
+    fn delete_permission_row(&mut self) {
+        let Some(row) = self.permission_rows().get(self.permission_cursor).cloned() else {
+            return;
         };
-        self.profile.set_permission(&row.action, "*", next);
+        match row {
+            PermissionRow::Action { action, .. } => {
+                self.profile.clear_permission_action(&action);
+                self.dirty = true;
+                self.status = format!("{action} permissions cleared");
+            }
+            PermissionRow::Rule {
+                action, resource, ..
+            } => {
+                self.profile.set_permission(&action, &resource, None);
+                self.dirty = true;
+                self.status = format!("removed {action} {resource}");
+            }
+        }
+    }
+
+    fn open_permission_form_add(&mut self) {
+        let selected = self.permission_rows().get(self.permission_cursor).cloned();
+        let (action, field) = match selected {
+            Some(PermissionRow::Action { action, .. }) => (action, 1),
+            Some(PermissionRow::Rule { action, .. }) => (action, 0),
+            None => ("shell".to_string(), 0),
+        };
+        self.permission_form = Some(PermissionForm {
+            action,
+            resource: String::new(),
+            effect: PermissionEffect::Deny,
+            field,
+            original: None,
+        });
+        self.mode = Mode::PermissionForm;
+    }
+
+    fn open_permission_form_edit(&mut self) {
+        let Some(row) = self.permission_rows().get(self.permission_cursor).cloned() else {
+            return;
+        };
+        let form = match row {
+            PermissionRow::Action { action, .. } => {
+                let Some(effect) = self.profile.permission_wildcard(&action) else {
+                    self.status = "no profile rule on this row; press a to add".to_string();
+                    return;
+                };
+                PermissionForm {
+                    original: Some((action.clone(), "*".to_string())),
+                    action,
+                    resource: "*".to_string(),
+                    effect,
+                    field: 2,
+                }
+            }
+            PermissionRow::Rule {
+                action,
+                resource,
+                effect,
+            } => PermissionForm {
+                original: Some((action.clone(), resource.clone())),
+                action,
+                resource,
+                effect,
+                field: 2,
+            },
+        };
+        self.permission_form = Some(form);
+        self.mode = Mode::PermissionForm;
+    }
+
+    fn submit_permission_form(&mut self) {
+        let Some(form) = self.permission_form.clone() else {
+            self.mode = Mode::Permissions;
+            return;
+        };
+        let action = form.action.trim().to_string();
+        let resource = form.resource.trim().to_string();
+        if action.is_empty() {
+            self.status = "action cannot be empty".to_string();
+            return;
+        }
+        if resource.is_empty() {
+            self.status = "resource cannot be empty (use * for all)".to_string();
+            return;
+        }
+        if let Some((old_action, old_resource)) = &form.original {
+            if old_action != &action || old_resource != &resource {
+                self.profile.set_permission(old_action, old_resource, None);
+            }
+        }
+        self.profile
+            .set_permission(&action, &resource, Some(form.effect));
         self.dirty = true;
-        self.status = format!(
-            "{} {}",
-            row.action,
-            next.map(PermissionEffect::label).unwrap_or("inherited")
-        );
+        self.status = format!("{action} {resource} {}", form.effect.label());
+        self.permission_form = None;
+        self.mode = Mode::Permissions;
+        let rows = self.permission_rows();
+        self.permission_cursor = rows
+            .iter()
+            .position(|row| match row {
+                PermissionRow::Rule {
+                    action: a,
+                    resource: r,
+                    ..
+                } => a == &action && r == &resource,
+                PermissionRow::Action { action: a, .. } => a == &action && resource == "*",
+            })
+            .unwrap_or(0);
     }
 
     fn save(&mut self) -> Result<()> {
@@ -1051,14 +1223,9 @@ impl<'a> App<'a> {
                         }
                     }
                     KeyCode::Char(' ') | KeyCode::Enter => self.cycle_permission(),
-                    KeyCode::Char('x') => {
-                        if let Some(row) = rows.get(self.permission_cursor) {
-                            let action = row.action.clone();
-                            self.profile.clear_permission_action(&action);
-                            self.dirty = true;
-                            self.status = format!("{action} permissions cleared");
-                        }
-                    }
+                    KeyCode::Char('a') => self.open_permission_form_add(),
+                    KeyCode::Char('e') => self.open_permission_form_edit(),
+                    KeyCode::Char('x') => self.delete_permission_row(),
                     KeyCode::Char('r') => {
                         self.profile.reset_permissions();
                         self.dirty = true;
@@ -1069,6 +1236,54 @@ impl<'a> App<'a> {
                             self.status = err.to_string();
                         }
                     }
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::PermissionForm => {
+                let Some(form) = self.permission_form.as_mut() else {
+                    self.mode = Mode::Permissions;
+                    return Ok(Action::None);
+                };
+                match code {
+                    KeyCode::Esc => {
+                        self.permission_form = None;
+                        self.mode = Mode::Permissions;
+                    }
+                    KeyCode::Enter => self.submit_permission_form(),
+                    KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') => {
+                        form.field = (form.field + 1) % 3;
+                    }
+                    KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') => {
+                        form.field = (form.field + 2) % 3;
+                    }
+                    KeyCode::Backspace => match form.field {
+                        0 => {
+                            form.action.pop();
+                        }
+                        1 => {
+                            form.resource.pop();
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char(' ') if form.field == 2 => {
+                        form.effect = Self::next_effect(form.effect);
+                    }
+                    KeyCode::Left if form.field == 2 => {
+                        form.effect = match form.effect {
+                            PermissionEffect::Allow => PermissionEffect::Deny,
+                            PermissionEffect::Ask => PermissionEffect::Allow,
+                            PermissionEffect::Deny => PermissionEffect::Ask,
+                        };
+                    }
+                    KeyCode::Right if form.field == 2 => {
+                        form.effect = Self::next_effect(form.effect);
+                    }
+                    KeyCode::Char(ch) if !ch.is_control() => match form.field {
+                        0 => form.action.push(ch),
+                        1 => form.resource.push(ch),
+                        _ => {}
+                    },
                     _ => {}
                 }
                 return Ok(Action::None);
@@ -2131,7 +2346,11 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             )),
             Mode::Permissions => Line::from(Span::styled(
-                "↑↓ move   space cycle (inherit → ask → deny → allow)   x clear action   r reset all   s save   esc close",
+                "↑↓ move   space cycle   a add   e edit   x delete/clear   r reset all   s save   esc close",
+                Style::default().fg(t.muted),
+            )),
+            Mode::PermissionForm => Line::from(Span::styled(
+                "Tab/↑↓ field   type to edit   space cycle effect   Enter save   Esc cancel",
                 Style::default().fg(t.muted),
             )),
             _ => {
@@ -2268,7 +2487,7 @@ impl<'a> App<'a> {
                     "d               doctor".to_string(),
                     "w               warnings".to_string(),
                     "H               harness config, prompt assembly, verify".to_string(),
-                    "a               permissions: allow / ask / deny per action".to_string(),
+                    "a               permissions: rules per action (add/edit/delete)".to_string(),
                     "E               edit current profile JSON".to_string(),
                     "t               change theme".to_string(),
                     "/               search across all kinds".to_string(),
@@ -2338,6 +2557,7 @@ impl<'a> App<'a> {
             }
             Mode::Harness => self.render_harness(frame),
             Mode::Permissions => self.render_permissions(frame),
+            Mode::PermissionForm => self.render_permission_form(frame),
             Mode::NewProfile => self.render_new_profile_modal(frame),
             Mode::RenameProfile => self.render_modal(
                 frame,
@@ -3955,16 +4175,35 @@ lives at anomalyco/opencode · {}",
                 Style::default().fg(t.text)
             };
             let marker = if selected { "▸ " } else { "  " };
-            let effect = self
-                .profile
-                .permission_wildcard(&row.action)
-                .map(PermissionEffect::label)
-                .unwrap_or("inherited");
-            let action = truncate_chars(&row.action, 28);
-            lines.push(Line::from(Span::styled(
-                format!("{marker}{action:<28} {effect:<9}"),
-                style,
-            )));
+            match row {
+                PermissionRow::Action { action, .. } => {
+                    let effect = self
+                        .profile
+                        .permission_wildcard(action)
+                        .map(PermissionEffect::label)
+                        .unwrap_or("inherited");
+                    let specifics = self.profile.permission_custom_count(action);
+                    let action = truncate_chars(action, 28);
+                    let extra = if specifics > 0 {
+                        format!("  +{specifics}")
+                    } else {
+                        String::new()
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("{marker}{action:<28} {effect:<9}{extra}"),
+                        style,
+                    )));
+                }
+                PermissionRow::Rule {
+                    resource, effect, ..
+                } => {
+                    let resource = truncate_chars(resource, 24);
+                    lines.push(Line::from(Span::styled(
+                        format!("  {marker}{resource:<24} {:<9}", effect.label()),
+                        style,
+                    )));
+                }
+            }
         }
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().bg(t.panel)),
@@ -3972,17 +4211,42 @@ lives at anomalyco/opencode · {}",
         );
         let mut detail = Vec::new();
         if let Some(row) = rows.get(self.permission_cursor) {
+            let (action, effect_text, description, note, instructions) = match row {
+                PermissionRow::Action {
+                    action,
+                    label,
+                    description,
+                } => {
+                    let effect_text = match self.profile.permission_wildcard(action) {
+                        Some(effect) => format!("{} (profile wildcard rule)", effect.label()),
+                        None => "inherited (shared config decides)".to_string(),
+                    };
+                    (
+                        action.clone(),
+                        effect_text,
+                        format!("{label}: {description}"),
+                        "Wildcard rule for this action. Specific rules below run after it.",
+                        "Space cycles inherited → ask → deny → allow → inherited. a adds a rule, x clears this action.",
+                    )
+                }
+                PermissionRow::Rule {
+                    action,
+                    resource,
+                    effect,
+                } => (
+                    action.clone(),
+                    format!("{} (specific rule)", effect.label()),
+                    format!("Resource pattern: {resource}"),
+                    "Specific rules run after the action's wildcard; last match wins.",
+                    "Space cycles allow → ask → deny → allow. e edits this rule, x deletes it.",
+                ),
+            };
             detail.push(Line::from(Span::styled(
-                row.label.clone(),
+                format!("action: {action}"),
                 Style::default().fg(t.text).add_modifier(Modifier::BOLD),
             )));
             detail.push(Line::from(Span::styled(
-                format!("action: {}", row.action),
-                Style::default().fg(t.muted),
-            )));
-            detail.push(Line::default());
-            detail.push(Line::from(Span::styled(
-                row.description.clone(),
+                description,
                 Style::default().fg(t.text),
             )));
             detail.push(Line::default());
@@ -3990,28 +4254,19 @@ lives at anomalyco/opencode · {}",
                 "PROFILE EFFECT",
                 Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
             )));
-            let effect_text = match self.profile.permission_wildcard(&row.action) {
-                Some(effect) => format!("{} (profile rule)", effect.label()),
-                None => "inherited (shared config decides)".to_string(),
-            };
             detail.push(Line::from(Span::styled(
                 effect_text,
                 Style::default().fg(t.text),
             )));
-            let specifics = self.profile.permission_custom_count(&row.action);
-            if specifics > 0 {
-                detail.push(Line::from(Span::styled(
-                    format!("{specifics} specific resource rule(s) run after the wildcard"),
-                    Style::default().fg(t.muted),
-                )));
-            }
             detail.push(Line::default());
+            detail.push(Line::from(Span::styled(note, Style::default().fg(t.muted))));
             detail.push(Line::from(Span::styled(
                 "Profile rules are appended after the shared OpenCode config; last match wins. Hard deny policies still apply.",
                 Style::default().fg(t.muted),
             )));
+            detail.push(Line::default());
             detail.push(Line::from(Span::styled(
-                "Space cycles inherited → ask → deny → allow → inherited.",
+                instructions,
                 Style::default().fg(t.muted),
             )));
         }
@@ -4023,12 +4278,38 @@ lives at anomalyco/opencode · {}",
         );
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "space cycle · s save · x clear action · r reset all · Esc close",
+                "space cycle · a add rule · e edit · x delete/clear · r reset all · s save · Esc close",
                 Style::default().fg(t.muted),
             ))
             .style(Style::default().bg(t.panel)),
             vertical[1],
         );
+    }
+
+    fn render_permission_form(&self, frame: &mut ratatui::Frame<'_>) {
+        let Some(form) = &self.permission_form else {
+            return;
+        };
+        let cursor = |field: usize| if form.field == field { "█" } else { "" };
+        let mut lines = Vec::new();
+        if let Some((old_action, old_resource)) = &form.original {
+            lines.push(format!("editing: {old_action} {old_resource}"));
+            lines.push(String::new());
+        }
+        lines.push("Action".to_string());
+        lines.push(format!("{}{}", form.action, cursor(0)));
+        lines.push(String::new());
+        lines.push("Resource (pattern; * = all; e.g. git push *)".to_string());
+        lines.push(format!("{}{}", form.resource, cursor(1)));
+        lines.push(String::new());
+        lines.push("Effect".to_string());
+        lines.push(format!("‹ {} ›{}", form.effect.label(), cursor(2)));
+        lines.push(String::new());
+        lines.push(
+            "Tab/↑↓ field · type to edit · Space cycle effect · Enter save · Esc cancel"
+                .to_string(),
+        );
+        self.render_modal(frame, "permission rule", lines);
     }
 
     fn render_modal(&self, frame: &mut ratatui::Frame<'_>, title: &str, lines: Vec<String>) {
@@ -4211,6 +4492,14 @@ mod tests {
 
     fn browser<'a>(core: &'a Core) -> App<'a> {
         App::new(core).unwrap()
+    }
+
+    fn permission_action_index(rows: &[PermissionRow], action: &str) -> usize {
+        rows.iter()
+            .position(|row| {
+                matches!(row, PermissionRow::Action { action: candidate, .. } if candidate == action)
+            })
+            .unwrap()
     }
 
     #[test]
@@ -5038,7 +5327,7 @@ mod tests {
         app.handle(KeyCode::Char('a')).unwrap();
         assert_eq!(app.mode, Mode::Permissions);
         let rows = app.permission_rows();
-        app.permission_cursor = rows.iter().position(|row| row.action == "shell").unwrap();
+        app.permission_cursor = permission_action_index(&rows, "shell");
         app.handle(KeyCode::Char(' ')).unwrap();
         assert_eq!(
             app.profile.permission_wildcard("shell"),
@@ -5143,7 +5432,7 @@ mod tests {
         let mut app = browser(&core);
         app.handle(KeyCode::Char('a')).unwrap();
         let rows = app.permission_rows();
-        app.permission_cursor = rows.iter().position(|row| row.action == "shell").unwrap();
+        app.permission_cursor = permission_action_index(&rows, "shell");
         app.handle(KeyCode::Char('x')).unwrap();
         assert!(app
             .profile
@@ -5153,6 +5442,79 @@ mod tests {
         assert_eq!(app.profile.permissions.len(), 1);
         app.handle(KeyCode::Char('r')).unwrap();
         assert!(app.profile.permissions.is_empty());
+        assert!(app.dirty);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn permissions_overlay_add_edit_delete_specific_rule() {
+        let (core, temp) = core();
+        let mut app = browser(&core);
+        app.handle(KeyCode::Char('a')).unwrap();
+        let rows = app.permission_rows();
+        app.permission_cursor = permission_action_index(&rows, "shell");
+        app.handle(KeyCode::Char('a')).unwrap();
+        assert_eq!(app.mode, Mode::PermissionForm);
+        let form = app.permission_form.as_ref().unwrap();
+        assert_eq!(form.action, "shell");
+        assert_eq!(form.field, 1);
+        for ch in "git push *".chars() {
+            app.handle(KeyCode::Char(ch)).unwrap();
+        }
+        app.handle(KeyCode::Enter).unwrap();
+        assert_eq!(app.mode, Mode::Permissions);
+        assert_eq!(
+            app.profile
+                .permission_rule("shell", "git push *")
+                .unwrap()
+                .effect,
+            PermissionEffect::Deny
+        );
+        assert!(matches!(
+            app.permission_rows().get(app.permission_cursor),
+            Some(PermissionRow::Rule { action, resource, .. })
+                if action == "shell" && resource == "git push *"
+        ));
+
+        // Space cycles the specific rule's effect.
+        app.handle(KeyCode::Char(' ')).unwrap();
+        assert_eq!(
+            app.profile
+                .permission_rule("shell", "git push *")
+                .unwrap()
+                .effect,
+            PermissionEffect::Allow
+        );
+
+        // e edits the selected rule; Space cycles its effect, Enter saves it.
+        app.handle(KeyCode::Char('e')).unwrap();
+        assert_eq!(app.mode, Mode::PermissionForm);
+        assert_eq!(app.permission_form.as_ref().unwrap().field, 2);
+        app.handle(KeyCode::Char(' ')).unwrap();
+        app.handle(KeyCode::Enter).unwrap();
+        assert_eq!(
+            app.profile
+                .permission_rule("shell", "git push *")
+                .unwrap()
+                .effect,
+            PermissionEffect::Ask
+        );
+
+        // Render shows the specific rule before deleting it.
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(content.contains("git push *"));
+
+        // x deletes only the selected specific rule.
+        app.handle(KeyCode::Char('x')).unwrap();
+        assert!(app.profile.permission_rule("shell", "git push *").is_none());
         assert!(app.dirty);
         let _ = std::fs::remove_dir_all(&temp);
     }

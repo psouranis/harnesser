@@ -79,7 +79,7 @@ The shorthand form with the six arrays at the top level is also accepted.
 
 ```json
 {
-  "changed": [{ "action": "create", "path": "/home/me/.cache/harnesser/opencode/default/agents/coder.md" }],
+  "changed": [{ "action": "create", "path": "/home/me/.harnesser/opencode/default/agents/coder.md" }],
   "warnings": [],
   "reload": "live"
 }

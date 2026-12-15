@@ -262,9 +262,9 @@ impl Core {
         }
         let inventory = self.inventory()?;
         let dest = self.roots.generated_dir(self.harness.id(), id);
-        if !dest.starts_with(&self.roots.cache_dir) {
+        if !dest.starts_with(self.roots.generated_root()) {
             return Err(Error::UnsafePath(format!(
-                "generated directory escapes cache: {}",
+                "generated directory escapes ~/.harnesser: {}",
                 dest.display()
             )));
         }

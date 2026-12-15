@@ -35,7 +35,7 @@
   <text x="372" y="124" fill="#6272a4">disabled: { skills, tools, plugins, mcps }</text>
 
   <rect x="660" y="84" width="300" height="52" rx="6" fill="#1e1f29" stroke="#44475a"/>
-  <text x="672" y="106" fill="#f8f8f2">generated: ~/.cache/harnesser/opencode/&lt;id&gt;/</text>
+  <text x="672" y="106" fill="#f8f8f2">generated: ~/.harnesser/opencode/&lt;id&gt;/</text>
   <text x="672" y="124" fill="#6272a4">opencode.json + AGENTS.md + overrides.json</text>
 
   <path d="M320 110 L355 110" stroke="#8be9fd" marker-end="url(#arrow)"/>

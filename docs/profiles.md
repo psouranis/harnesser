@@ -138,7 +138,7 @@ with a one-line catalog description (bodies and resources untouched); the
 
 ```
 profiles/<id>.json              portable profile
-~/.cache/harnesser/opencode/<id>/
+~/.harnesser/opencode/<id>/
   opencode.json                 filtered shared settings
   cli.json, tui.json            terminal settings
   overrides.json                profiles permissions + deny policies + disabled agents

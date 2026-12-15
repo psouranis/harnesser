@@ -54,8 +54,12 @@ impl Roots {
         }
     }
 
+    pub fn generated_root(&self) -> PathBuf {
+        self.home.join(".harnesser")
+    }
+
     pub fn generated_dir(&self, harness: &str, profile: &str) -> PathBuf {
-        self.cache_dir.join(harness).join(profile)
+        self.generated_root().join(harness).join(profile)
     }
 
     pub fn running_dir(&self) -> PathBuf {
@@ -71,4 +75,21 @@ fn env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_configs_live_under_dot_harnesser() {
+        let roots = Roots::for_home("/home/me");
+        assert_eq!(
+            roots.generated_dir("opencode", "minimal"),
+            PathBuf::from("/home/me/.harnesser/opencode/minimal")
+        );
+        assert!(roots
+            .generated_dir("opencode", "minimal")
+            .starts_with(roots.generated_root()));
+    }
 }

@@ -193,6 +193,17 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
                     {
                         continue;
                     }
+                    if let Some(pin) = profile
+                        .plugins
+                        .iter()
+                        .find(|pin| pin.spec == spec || pin.spec == id || pin.spec == canonical)
+                    {
+                        used_pins.insert(pin.spec.clone());
+                        if !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
+                            kept.push(serde_json::Value::String(pin.dir.display().to_string()));
+                        }
+                        continue;
+                    }
                     kept.push(serde_json::Value::String(spec.to_string()));
                     continue;
                 }
@@ -453,6 +464,65 @@ mod tests {
             .links
             .iter()
             .any(|link| link.path.ends_with("plugins/local")));
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn local_pin_replaces_config_entry_once() {
+        let temp =
+            std::env::temp_dir().join(format!("harnesser-plan-local-pin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let source = temp.join("config/plugins/local");
+        let pin_dir = temp.join("store/local");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&pin_dir).unwrap();
+        fs::write(source.join("index.js"), "old").unwrap();
+        fs::write(pin_dir.join("index.js"), "pinned").unwrap();
+        fs::write(
+            temp.join("config/opencode.json"),
+            r#"{"plugin":["./plugins/local"]}"#,
+        )
+        .unwrap();
+        let id = source.display().to_string();
+        let inventory = Inventory {
+            harness: "opencode".into(),
+            source_dir: temp.join("config"),
+            items: vec![Item {
+                id: id.clone(),
+                kind: ItemKind::Plugin,
+                name: "local".into(),
+                description: String::new(),
+                source: Source::Global,
+                path: Some(source),
+                policy: None,
+                detail: None,
+            }],
+            warnings: vec![],
+        };
+        let profile = Profile {
+            plugins: vec![harnesser_core::domain::PluginPin {
+                name: "local".into(),
+                spec: id,
+                version: "local".into(),
+                dir: pin_dir.clone(),
+                hash: String::new(),
+                source: None,
+            }],
+            ..Default::default()
+        };
+        let plan = build(&profile, &inventory, &temp.join("generated")).unwrap();
+        let file = plan
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("opencode.json"))
+            .expect("generated config");
+        let value: serde_json::Value = serde_json::from_slice(&file.contents).unwrap();
+        let plugins = value["plugin"].as_array().unwrap();
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(
+            plugins[0].as_str(),
+            Some(pin_dir.display().to_string().as_str())
+        );
         let _ = fs::remove_dir_all(&temp);
     }
 

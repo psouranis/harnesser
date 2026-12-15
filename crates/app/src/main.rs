@@ -546,6 +546,10 @@ fn skip_catalog_entry(name: &str) -> bool {
         || name.contains(".bak")
 }
 
+fn skip_nested_catalog_entry(name: &str) -> bool {
+    name == "node_modules" || name == ".git" || name == ".DS_Store"
+}
+
 fn copy_catalog_path(source: &Path, dest: &Path, count: &mut usize) -> Result<()> {
     if source.is_dir() {
         fs::create_dir_all(dest)
@@ -556,7 +560,7 @@ fn copy_catalog_path(source: &Path, dest: &Path, count: &mut usize) -> Result<()
             let entry =
                 entry.map_err(|err| Error::io(format!("read {}", source.display()), err))?;
             let name = entry.file_name().to_string_lossy().to_string();
-            if skip_catalog_entry(&name) {
+            if skip_nested_catalog_entry(&name) {
                 continue;
             }
             copy_catalog_path(&entry.path(), &dest.join(&name), count)?;
@@ -954,6 +958,56 @@ mod tests {
             .iter()
             .all(|rule| rule.action != "shell"));
         assert_eq!(profile.permissions.len(), 1);
+    }
+
+    #[test]
+    fn catalog_copy_keeps_nested_manifests_but_skips_root_junk_and_node_modules() {
+        let base = std::env::temp_dir().join(format!(
+            "harn-catalog-test-{}-{}",
+            std::process::id(),
+            harnesser_core::util::now_unix()
+        ));
+        let source = base.join("src");
+        let catalog = base.join("catalog");
+        fs::create_dir_all(source.join("plugins/caveman/node_modules/pkg")).unwrap();
+        fs::create_dir_all(source.join("plugins/caveman/.git")).unwrap();
+        fs::create_dir_all(source.join("skills/demo/node_modules/x")).unwrap();
+        fs::write(source.join("package.json"), "{}").unwrap();
+        fs::write(source.join("service.json"), "{}").unwrap();
+        fs::write(
+            source.join("plugins/caveman/package.json"),
+            "{\"main\":\"plugin.js\"}",
+        )
+        .unwrap();
+        fs::write(
+            source.join("plugins/caveman/plugin.js"),
+            "export default {}\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("plugins/caveman/node_modules/pkg/index.js"),
+            "bad",
+        )
+        .unwrap();
+        fs::write(source.join("plugins/caveman/.git/HEAD"), "ref").unwrap();
+        fs::write(
+            source.join("skills/demo/package.json"),
+            "{\"name\":\"demo\"}",
+        )
+        .unwrap();
+        fs::write(source.join("skills/demo/node_modules/x/index.js"), "bad").unwrap();
+
+        let count = catalog_import(&source, &catalog).unwrap();
+        assert_eq!(count, 3);
+        assert!(!catalog.join("package.json").exists());
+        assert!(!catalog.join("service.json").exists());
+        assert!(catalog.join("plugins/caveman/package.json").exists());
+        assert!(catalog.join("plugins/caveman/plugin.js").exists());
+        assert!(!catalog.join("plugins/caveman/node_modules").exists());
+        assert!(!catalog.join("plugins/caveman/.git").exists());
+        assert!(catalog.join("skills/demo/package.json").exists());
+        assert!(!catalog.join("skills/demo/node_modules").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

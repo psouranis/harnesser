@@ -84,8 +84,8 @@ Setting or resetting applies immediately (live when the profile is running).
 
 ## How a profile is applied
 
-- Agents and commands are removed by omitting their symlinks from the generated
-  configuration directory.
+- Agents and commands are removed by omitting their copied files from the
+  generated configuration directory.
 - Built-in and custom agents also get `agents.<id>.disabled` in
   `overrides.json`, which blocks project-level definitions too.
 - Skills, plugins, MCP servers, and built-in tools get hard `deny` policies.
@@ -98,7 +98,7 @@ Setting or resetting applies immediately (live when the profile is running).
 ## Live changes
 
 Press `Space` in the TUI and save with `s`. If the profile is running, the TUI
-switches to a live apply: it rewrites the managed links and policies and
+switches to a live apply: it rewrites the managed files and policies and
 OpenCode takes them at the next model step. With the profile stopped, save
 rebuilds the generated directory from scratch.
 
@@ -125,7 +125,7 @@ version. Pins live in
 load and strips them on save, so renaming, deleting, or publishing a profile
 does not leak paths. Pinning copies the installed plugin into
 `~/.cache/harnesser/plugin-store/<profile>/<name>/<version>/` and points the
-generated config at the copy; the profile stops following upstream updates
+generated profile at a copy of that directory; the profile stops following upstream updates
 until `u` or another `i`. `harn doctor` warns when a pinned directory is
 missing.
 
@@ -146,8 +146,10 @@ profiles/<id>.json              portable profile
   agents/, commands/, skills/, plugins/
 ```
 
-Symlinks point at the original files (or at the pinned plugin copy).
-Credentials stay in their original files.
+The profile directory is a complete materialized copy of the enabled config
+files, agents, commands, skills, and local plugin directories (no symlinks).
+It is rebuilt from the profile and `~/.config/opencode` on apply/launch, so
+edits inside it are overwritten. Credentials stay in their original files.
 
 ## Removing installed assets
 

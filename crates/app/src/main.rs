@@ -149,6 +149,9 @@ fn run(raw: Vec<String>) -> Result<i32> {
                 for link in &plan.links {
                     println!("  {} -> {}", link.path.display(), link.target.display());
                 }
+                for file in &plan.files {
+                    println!("  {} ({} bytes)", file.path.display(), file.contents.len());
+                }
                 for warning in &plan.warnings {
                     println!("warning {}: {}", warning.code, warning.message);
                 }

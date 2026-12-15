@@ -56,9 +56,9 @@ Use `a` in the TUI or `harn permissions <id> set shell ask` to change them;
 add specific patterns such as `set shell deny "git push *"`. Profile rules are
 appended after the shared config; hard deny policies still apply.
 
-A profile never touches `~/.config/opencode`: it compiles into
-`~/.harnesser/opencode/<id>/` and launches `opencode --standalone`
-against it. Toggles apply live at the next model step; profile switches are
+A profile never touches `~/.config/opencode`: it materializes a complete copy
+of its config and enabled assets into `~/.harnesser/opencode/<id>/` and
+launches `opencode --standalone` against it. Toggles apply live at the next model step; profile switches are
 relaunch + resume.
 
 ### Verify and measure

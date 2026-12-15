@@ -70,7 +70,12 @@ fn live(plan: &Plan) -> Result<ApplyReport> {
         prune(dir, plan, &mut changed)?;
     }
 
-    let desired: BTreeSet<PathBuf> = plan.links.iter().map(|link| link.path.clone()).collect();
+    let desired: BTreeSet<PathBuf> = plan
+        .links
+        .iter()
+        .map(|link| link.path.clone())
+        .chain(plan.files.iter().map(|file| file.path.clone()))
+        .collect();
     if let Ok(entries) = fs::read_dir(&plan.dest) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -81,10 +86,10 @@ fn live(plan: &Plan) -> Result<ApplyReport> {
             {
                 continue;
             }
-            if fs::symlink_metadata(&path)
-                .map(|meta| meta.file_type().is_symlink())
-                .unwrap_or(false)
-            {
+            let removable = fs::symlink_metadata(&path)
+                .map(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+                .unwrap_or(false);
+            if removable {
                 remove_any(&path)?;
                 changed.push(Change {
                     action: ChangeAction::Remove,

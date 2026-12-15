@@ -1,112 +1,139 @@
 use crate::policy;
-use harnesser_core::domain::{Inventory, ItemKind, Profile, Source, Warning};
-use harnesser_core::ports::{FilePlan, LinkPlan, Plan};
-use harnesser_core::Result;
+use harnesser_core::domain::{Inventory, Item, ItemKind, Profile, Source, Warning};
+use harnesser_core::ports::{FilePlan, Plan};
+use harnesser_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Plan> {
-    let mut links = Vec::new();
-    let mut warnings = Vec::new();
-
-    for name in [
-        "opencode.json",
-        "opencode.jsonc",
-        "cli.json",
-        "tui.json",
-        "package.json",
-        // The generated dir replaces the config dir, so the global
-        // instructions file would silently vanish — link it back.
-        "AGENTS.md",
-    ] {
-        let source = inventory.source_dir.join(name);
-        if source.exists() {
-            links.push(LinkPlan {
-                path: dest.join(name),
-                target: source,
-            });
-        }
-    }
-
     let mut files = Vec::new();
+    let mut warnings = Vec::new();
+    let mut copied_plugins: BTreeMap<String, String> = BTreeMap::new();
+    let mut pin_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut copied_pins: BTreeSet<String> = BTreeSet::new();
+    let mut plugin_names: BTreeMap<String, PathBuf> = BTreeMap::new();
+
     for item in &inventory.items {
         if profile.disabled.is_disabled(item.kind, &item.id) {
             continue;
         }
-        let Some(target) = &item.path else {
+        let pin = if item.kind == ItemKind::Plugin {
+            profile.plugins.iter().find(|pin| pin.spec == item.id)
+        } else {
+            None
+        };
+        if let Some(path) = &item.path {
+            if !path.exists() {
+                warnings.push(missing_source(item));
+                continue;
+            }
+        }
+        let target = pin.map(|pin| &pin.dir).or(item.path.as_ref());
+        let Some(target) = target else {
             continue;
         };
         if !target.exists() {
-            warnings.push(Warning::new(
-                "missing_source",
-                format!(
-                    "{} {} points at a missing path",
-                    item.kind.singular(),
-                    item.id
-                ),
-            ));
-            continue;
-        }
-        if item.kind == ItemKind::Skill && profile.short_skills.contains(&item.id) {
-            files.extend(skill_files_with_short_description(
-                target,
-                &dest.join("skills").join(&item.id),
-            )?);
-            continue;
-        }
-        let pinned_target = if item.kind == ItemKind::Plugin {
-            profile
-                .plugins
-                .iter()
-                .find(|pin| pin.spec == item.id)
-                .map(|pin| pin.dir.clone())
-        } else {
-            None
-        };
-        let plugin_link_name = if item.kind == ItemKind::Plugin {
-            item.path.as_ref().map(|path| file_name(path))
-        } else {
-            None
-        };
-        let target = pinned_target.as_ref().unwrap_or(target);
-        let path = match item.kind {
-            ItemKind::Agent if item.source != Source::Builtin => {
-                dest.join("agents").join(format!("{}.md", item.id))
+            if pin.is_none() {
+                warnings.push(missing_source(item));
             }
-            ItemKind::Command => dest.join("commands").join(format!("{}.md", item.id)),
-            ItemKind::Skill if item.source == Source::Global => dest.join("skills").join(&item.id),
-            ItemKind::Plugin if item.source != Source::Package => dest
-                .join("plugins")
-                .join(plugin_link_name.unwrap_or_else(|| file_name(target))),
-            _ => continue,
-        };
-        links.push(LinkPlan {
-            path,
-            target: target.clone(),
-        });
-    }
+            continue;
+        }
 
-    let mut plugin_names = BTreeMap::new();
-    for link in &links {
-        if let Some(name) = link.path.file_name().and_then(|name| name.to_str()) {
-            if link
-                .path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|part| part.to_str())
-                == Some("plugins")
-            {
-                if let Some(previous) = plugin_names.insert(name.to_string(), link.path.clone()) {
+        match item.kind {
+            ItemKind::Agent if item.source != Source::Builtin => {
+                let path = dest.join("agents").join(format!("{}.md", item.id));
+                copy_path(target, &path, &mut files)?;
+            }
+            ItemKind::Command => {
+                let path = dest.join("commands").join(format!("{}.md", item.id));
+                copy_path(target, &path, &mut files)?;
+            }
+            ItemKind::Skill if item.source == Source::Global => {
+                let skill_dest = dest.join("skills").join(&item.id);
+                if profile.short_skills.contains(&item.id) && target.is_dir() {
+                    files.extend(skill_files_with_short_description(target, &skill_dest)?);
+                } else {
+                    copy_path(target, &skill_dest, &mut files)?;
+                }
+            }
+            ItemKind::Plugin if item.source != Source::Package || pin.is_some() => {
+                let plugin_name = if item.source == Source::Package {
+                    pin.map(|pin| pin.name.clone())
+                        .unwrap_or_else(|| item.name.clone())
+                } else {
+                    item.path
+                        .as_ref()
+                        .map(|path| file_name(path))
+                        .unwrap_or_else(|| file_name(target))
+                };
+                let plugin_dest = dest.join("plugins").join(&plugin_name);
+                if let Some(previous) = plugin_names.insert(plugin_name.clone(), target.clone()) {
                     warnings.push(Warning::new(
                         "plugin_name_collision",
                         format!(
                             "local plugins {} and {} share a directory name; one will win",
                             previous.display(),
-                            link.path.display()
+                            plugin_dest.display()
                         ),
                     ));
                 }
+                copy_path(target, &plugin_dest, &mut files)?;
+                record_plugin(&mut copied_plugins, &item.id, &plugin_name);
+                if let Some(path) = &item.path {
+                    record_plugin(
+                        &mut copied_plugins,
+                        &path.display().to_string(),
+                        &plugin_name,
+                    );
+                    if let Ok(canonical) = fs::canonicalize(path) {
+                        record_plugin(
+                            &mut copied_plugins,
+                            &canonical.display().to_string(),
+                            &plugin_name,
+                        );
+                    }
+                }
+                if let Ok(canonical) = fs::canonicalize(target) {
+                    record_plugin(
+                        &mut copied_plugins,
+                        &canonical.display().to_string(),
+                        &plugin_name,
+                    );
+                }
+                if let Some(pin) = pin {
+                    pin_names.insert(pin.spec.clone(), plugin_name.clone());
+                    pin_names.insert(pin.name.clone(), plugin_name);
+                    copied_pins.insert(pin.spec.clone());
+                }
             }
+            _ => {}
+        }
+    }
+
+    // Pins whose plugin was not in the inventory still get their code copied.
+    for pin in &profile.plugins {
+        if copied_pins.contains(&pin.spec)
+            || profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec)
+        {
+            continue;
+        }
+        if !pin.dir.is_dir() {
+            continue;
+        }
+        let plugin_name = pin.name.clone();
+        let plugin_dest = dest.join("plugins").join(&plugin_name);
+        copy_path(&pin.dir, &plugin_dest, &mut files)?;
+        pin_names.insert(pin.spec.clone(), plugin_name.clone());
+        pin_names.insert(pin.name.clone(), plugin_name.clone());
+        copied_pins.insert(pin.spec.clone());
+        record_plugin(&mut copied_plugins, &pin.spec, &plugin_name);
+        if let Ok(canonical) = fs::canonicalize(&pin.dir) {
+            record_plugin(
+                &mut copied_plugins,
+                &canonical.display().to_string(),
+                &plugin_name,
+            );
         }
     }
 
@@ -144,123 +171,166 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
             }
         }
     }
-    let (overrides, mut policy_warnings) = policy::build(profile, inventory);
-    warnings.append(&mut policy_warnings);
 
-    if !profile.plugins.is_empty() || !profile.disabled.plugins.is_empty() {
-        links.retain(|link| {
-            let name = link
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default();
-            name != "opencode.json" && name != "opencode.jsonc"
-        });
-        let mut merged = serde_json::Map::new();
-        for name in ["opencode.json", "opencode.jsonc"] {
-            let path = inventory.source_dir.join(name);
-            if let Ok(value) = crate::jsonc::read_jsonc(&path) {
-                if let Some(object) = value.as_object() {
-                    for (key, value) in object {
-                        merged.insert(key.clone(), value.clone());
-                    }
+    let mut merged = serde_json::Map::new();
+    let mut had_config = false;
+    let mut parsed_config = false;
+    let mut fallback: Option<PathBuf> = None;
+    for name in ["opencode.json", "opencode.jsonc"] {
+        let path = inventory.source_dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        had_config = true;
+        if fallback.is_none() {
+            fallback = Some(path.clone());
+        }
+        if let Ok(value) = crate::jsonc::read_jsonc(&path) {
+            if let Some(object) = value.as_object() {
+                parsed_config = true;
+                for (key, value) in object {
+                    merged.insert(key.clone(), value.clone());
                 }
             }
         }
-        let pinned_specs: BTreeSet<&str> = profile
-            .plugins
-            .iter()
-            .map(|pin| pin.spec.as_str())
-            .collect();
-        let mut used_pins: BTreeSet<String> = BTreeSet::new();
-        for key in ["plugin", "plugins"] {
-            let Some(list) = merged.get(key).and_then(|value| value.as_array()) else {
-                continue;
-            };
-            let mut kept = Vec::new();
-            for value in list {
-                let Some(spec) = value.as_str() else {
+    }
+    if had_config {
+        if parsed_config {
+            let mut used_pins: BTreeSet<String> = BTreeSet::new();
+            for key in ["plugin", "plugins"] {
+                let Some(list) = merged.get(key).and_then(|value| value.as_array()).cloned() else {
                     continue;
                 };
-                if crate::config::is_local_spec(spec) {
-                    let resolved = crate::config::resolve_local(spec, &inventory.source_dir);
-                    let id = resolved.display().to_string();
-                    let canonical = std::fs::canonicalize(&resolved)
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|_| id.clone());
-                    if profile.disabled.is_disabled(ItemKind::Plugin, &id)
-                        || profile.disabled.is_disabled(ItemKind::Plugin, &canonical)
-                    {
+                let mut kept = Vec::new();
+                for value in list {
+                    let Some(spec) = value.as_str() else {
+                        kept.push(value);
                         continue;
-                    }
-                    if let Some(pin) = profile
-                        .plugins
-                        .iter()
-                        .find(|pin| pin.spec == spec || pin.spec == id || pin.spec == canonical)
-                    {
-                        used_pins.insert(pin.spec.clone());
-                        if !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
-                            kept.push(serde_json::Value::String(pin.dir.display().to_string()));
+                    };
+                    if crate::config::is_local_spec(spec) {
+                        let resolved = crate::config::resolve_local(spec, &inventory.source_dir);
+                        let id = resolved.display().to_string();
+                        let canonical = fs::canonicalize(&resolved)
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|_| id.clone());
+                        if profile.disabled.is_disabled(ItemKind::Plugin, &id)
+                            || profile.disabled.is_disabled(ItemKind::Plugin, &canonical)
+                        {
+                            continue;
+                        }
+                        if let Some(pin) = profile
+                            .plugins
+                            .iter()
+                            .find(|pin| pin.spec == spec || pin.spec == id || pin.spec == canonical)
+                        {
+                            used_pins.insert(pin.spec.clone());
+                            if profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
+                                continue;
+                            }
+                            let name = pin_names
+                                .get(&pin.spec)
+                                .cloned()
+                                .or_else(|| copied_plugins.get(&id).cloned())
+                                .or_else(|| copied_plugins.get(&canonical).cloned());
+                            if let Some(name) = name {
+                                kept.push(serde_json::Value::String(format!("./plugins/{name}")));
+                            }
+                            continue;
+                        }
+                        if let Some(name) = copied_plugins
+                            .get(&id)
+                            .or_else(|| copied_plugins.get(&canonical))
+                        {
+                            kept.push(serde_json::Value::String(format!("./plugins/{name}")));
+                        } else {
+                            kept.push(serde_json::Value::String(spec.to_string()));
                         }
                         continue;
                     }
-                    kept.push(serde_json::Value::String(spec.to_string()));
-                    continue;
-                }
-                let id = crate::config::package_id(spec);
-                if let Some(pin) = profile
-                    .plugins
-                    .iter()
-                    .find(|pin| pin.spec == spec || pin.spec == id)
-                {
-                    used_pins.insert(pin.spec.clone());
-                    if !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
-                        kept.push(serde_json::Value::String(pin.dir.display().to_string()));
+                    let id = crate::config::package_id(spec);
+                    if let Some(pin) = profile
+                        .plugins
+                        .iter()
+                        .find(|pin| pin.spec == spec || pin.spec == id)
+                    {
+                        used_pins.insert(pin.spec.clone());
+                        if profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec) {
+                            continue;
+                        }
+                        if let Some(name) = pin_names.get(&pin.spec).or_else(|| pin_names.get(&id))
+                        {
+                            kept.push(serde_json::Value::String(format!("./plugins/{name}")));
+                        }
+                        continue;
                     }
-                    continue;
+                    if profile.disabled.is_disabled(ItemKind::Plugin, spec)
+                        || profile.disabled.is_disabled(ItemKind::Plugin, &id)
+                    {
+                        continue;
+                    }
+                    kept.push(serde_json::Value::String(spec.to_string()));
                 }
-                if profile.disabled.is_disabled(ItemKind::Plugin, spec)
-                    || profile.disabled.is_disabled(ItemKind::Plugin, &id)
-                {
-                    continue;
-                }
-                kept.push(serde_json::Value::String(spec.to_string()));
+                merged.insert(key.to_string(), serde_json::Value::Array(kept));
             }
-            merged.insert(key.to_string(), serde_json::Value::Array(kept));
+            let remaining: Vec<serde_json::Value> = profile
+                .plugins
+                .iter()
+                .filter(|pin| {
+                    !used_pins.contains(&pin.spec)
+                        && !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec)
+                })
+                .filter_map(|pin| {
+                    pin_names
+                        .get(&pin.spec)
+                        .or_else(|| pin_names.get(&pin.name))
+                        .map(|name| serde_json::Value::String(format!("./plugins/{name}")))
+                })
+                .collect();
+            if !remaining.is_empty() {
+                let key = if merged.contains_key("plugin") {
+                    "plugin"
+                } else {
+                    "plugins"
+                };
+                let mut list = merged
+                    .get(key)
+                    .and_then(|value| value.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                list.extend(remaining);
+                merged.insert(key.to_string(), serde_json::Value::Array(list));
+            }
+            let mut bytes =
+                serde_json::to_vec_pretty(&serde_json::Value::Object(merged)).unwrap_or_default();
+            bytes.push(b'\n');
+            files.push(FilePlan {
+                path: dest.join("opencode.json"),
+                contents: bytes,
+            });
+        } else if let Some(path) = fallback {
+            let contents = fs::read(&path)
+                .map_err(|err| Error::io(format!("read {}", path.display()), err))?;
+            files.push(FilePlan {
+                path: dest.join("opencode.json"),
+                contents,
+            });
         }
-        // Pins whose plugin was not listed in the config: add to the main key.
-        let remaining: Vec<serde_json::Value> = profile
-            .plugins
-            .iter()
-            .filter(|pin| {
-                !used_pins.contains(&pin.spec)
-                    && !pinned_specs.is_empty()
-                    && !profile.disabled.is_disabled(ItemKind::Plugin, &pin.spec)
-            })
-            .map(|pin| serde_json::Value::String(pin.dir.display().to_string()))
-            .collect();
-        if !remaining.is_empty() {
-            let key = if merged.contains_key("plugin") {
-                "plugin"
-            } else {
-                "plugins"
-            };
-            let mut list = merged
-                .get(key)
-                .and_then(|value| value.as_array())
-                .cloned()
-                .unwrap_or_default();
-            list.extend(remaining);
-            merged.insert(key.to_string(), serde_json::Value::Array(list));
-        }
-        let mut bytes =
-            serde_json::to_vec_pretty(&serde_json::Value::Object(merged)).unwrap_or_default();
-        bytes.push(b'\n');
-        files.push(FilePlan {
-            path: dest.join("opencode.json"),
-            contents: bytes,
-        });
     }
+
+    for name in ["cli.json", "tui.json", "package.json", "AGENTS.md"] {
+        let source = inventory.source_dir.join(name);
+        if source.is_file() {
+            let contents = fs::read(&source)
+                .map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+            files.push(FilePlan {
+                path: dest.join(name),
+                contents,
+            });
+        }
+    }
+
+    let (overrides, mut policy_warnings) = policy::build(profile, inventory);
+    warnings.append(&mut policy_warnings);
 
     let managed_dirs = ["agents", "commands", "skills", "plugins"]
         .iter()
@@ -271,12 +341,64 @@ pub fn build(profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Pl
         profile_id: String::new(),
         harness: inventory.harness.clone(),
         dest: dest.to_path_buf(),
-        links: dedupe_links(links),
+        links: Vec::new(),
         files,
         managed_dirs,
         overrides,
         warnings,
     })
+}
+
+fn missing_source(item: &Item) -> Warning {
+    Warning::new(
+        "missing_source",
+        format!(
+            "{} {} points at a missing path",
+            item.kind.singular(),
+            item.id
+        ),
+    )
+}
+
+fn record_plugin(map: &mut BTreeMap<String, String>, key: &str, name: &str) {
+    map.entry(key.to_string())
+        .or_insert_with(|| name.to_string());
+}
+
+fn copy_path(source: &Path, dest: &Path, files: &mut Vec<FilePlan>) -> Result<()> {
+    if source.is_dir() {
+        let mut stack = vec![source.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let entries = fs::read_dir(&dir)
+                .map_err(|err| Error::io(format!("read {}", dir.display()), err))?;
+            for entry in entries {
+                let entry =
+                    entry.map_err(|err| Error::io(format!("read {}", dir.display()), err))?;
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let relative = path.strip_prefix(source).map_err(|_| {
+                    Error::InvalidInput(format!("path leaves source: {}", path.display()))
+                })?;
+                let contents = fs::read(&path)
+                    .map_err(|err| Error::io(format!("read {}", path.display()), err))?;
+                files.push(FilePlan {
+                    path: dest.join(relative),
+                    contents,
+                });
+            }
+        }
+    } else if source.is_file() {
+        let contents =
+            fs::read(source).map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+        files.push(FilePlan {
+            path: dest.to_path_buf(),
+            contents,
+        });
+    }
+    Ok(())
 }
 
 /// Copies a skill directory into the profile, replacing the catalog
@@ -388,19 +510,6 @@ fn file_name(path: &Path) -> String {
         .to_string()
 }
 
-fn dedupe_links(links: Vec<LinkPlan>) -> Vec<LinkPlan> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for link in links {
-        let key = link.path.display().to_string();
-        if seen.insert(key) {
-            out.push(link);
-        }
-    }
-    out.sort_by(|left, right| left.path.cmp(&right.path));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,7 +517,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn pinned_plugin_links_the_pinned_copy() {
+    fn pinned_plugin_copies_the_pinned_copy() {
         let temp = std::env::temp_dir().join(format!("harnesser-plan-pin-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp);
         let source = temp.join("config/plugins/local");
@@ -446,12 +555,13 @@ mod tests {
             ..Default::default()
         };
         let plan = build(&profile, &inventory, &temp.join("generated")).unwrap();
-        let link = plan
-            .links
+        assert!(plan.links.is_empty());
+        let file = plan
+            .files
             .iter()
-            .find(|link| link.path.ends_with("plugins/local"))
-            .expect("plugin link");
-        assert_eq!(link.target, pin_dir);
+            .find(|file| file.path.ends_with("plugins/local/index.js"))
+            .expect("copied plugin file");
+        assert_eq!(file.contents, b"pinned");
 
         let mut disabled = harnesser_core::domain::Disabled::default();
         disabled.set(ItemKind::Plugin, &id, true);
@@ -461,9 +571,9 @@ mod tests {
         };
         let plan = build(&off, &inventory, &temp.join("generated-off")).unwrap();
         assert!(!plan
-            .links
+            .files
             .iter()
-            .any(|link| link.path.ends_with("plugins/local")));
+            .any(|file| file.path.ends_with("plugins/local/index.js")));
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -519,15 +629,18 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&file.contents).unwrap();
         let plugins = value["plugin"].as_array().unwrap();
         assert_eq!(plugins.len(), 1);
-        assert_eq!(
-            plugins[0].as_str(),
-            Some(pin_dir.display().to_string().as_str())
-        );
+        assert_eq!(plugins[0].as_str(), Some("./plugins/local"));
+        let copied = plan
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("plugins/local/index.js"))
+            .expect("pinned plugin copied into profile");
+        assert_eq!(copied.contents, b"pinned");
         let _ = fs::remove_dir_all(&temp);
     }
 
     #[test]
-    fn links_only_enabled_commands() {
+    fn copies_only_enabled_commands() {
         let temp = std::env::temp_dir().join(format!("harnesser-plan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp);
         fs::create_dir_all(temp.join("config/commands")).unwrap();
@@ -570,14 +683,53 @@ mod tests {
             ..Default::default()
         };
         let plan = build(&profile, &inventory, &temp.join("generated")).unwrap();
-        assert!(plan
-            .links
+        assert!(plan.links.is_empty());
+        let one = plan
+            .files
             .iter()
-            .any(|link| link.path.ends_with("commands/one.md")));
+            .find(|file| file.path.ends_with("commands/one.md"))
+            .expect("enabled command copied");
+        assert_eq!(one.contents, b"one");
         assert!(!plan
-            .links
+            .files
             .iter()
-            .any(|link| link.path.ends_with("commands/two.md")));
+            .any(|file| file.path.ends_with("commands/two.md")));
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn copies_global_config_files_instead_of_linking() {
+        let temp =
+            std::env::temp_dir().join(format!("harnesser-plan-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let config = temp.join("config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("opencode.json"), r#"{"model":"x"}"#).unwrap();
+        fs::write(config.join("cli.json"), r#"{"theme":"dark"}"#).unwrap();
+        fs::write(config.join("AGENTS.md"), "rules").unwrap();
+        let inventory = Inventory {
+            harness: "opencode".into(),
+            source_dir: config.clone(),
+            items: vec![],
+            warnings: vec![],
+        };
+        let plan = build(&Profile::default(), &inventory, &temp.join("generated")).unwrap();
+        assert!(plan.links.is_empty());
+        let opencode = plan
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("opencode.json"))
+            .expect("generated opencode.json");
+        let value: serde_json::Value = serde_json::from_slice(&opencode.contents).unwrap();
+        assert_eq!(value["model"], "x");
+        assert!(plan
+            .files
+            .iter()
+            .any(|file| file.path.ends_with("cli.json")));
+        assert!(plan
+            .files
+            .iter()
+            .any(|file| file.path.ends_with("AGENTS.md")));
         let _ = fs::remove_dir_all(&temp);
     }
 }

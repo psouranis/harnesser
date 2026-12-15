@@ -39,7 +39,7 @@ The TUI and the CLI both link `harnesser-core` directly; there is no IPC
 protocol between them. Inspection commands accept `--json` as a stable
 interface for scripts and automated checks (see [protocol.md](protocol.md)).
 
-`Plan` is pure: links, managed directories, filtered config values, warnings.
+`Plan` is pure: materialized files, managed directories, filtered config values, warnings.
 `apply` executes a plan; it does not decide what the plan should be. This makes
 preview, tests, and live diffs deterministic.
 

@@ -156,6 +156,26 @@ fn validate_profile(id: &str, profile: &Profile) -> Result<()> {
             });
         }
     }
+    for rule in &profile.permissions {
+        if rule.action.trim().is_empty() {
+            return Err(Error::InvalidProfile {
+                profile: id.to_string(),
+                message: "empty action in permissions".to_string(),
+            });
+        }
+        if rule.resource.trim().is_empty() {
+            return Err(Error::InvalidProfile {
+                profile: id.to_string(),
+                message: "empty resource in permissions".to_string(),
+            });
+        }
+        if rule.action.trim() != rule.action || rule.resource.trim() != rule.resource {
+            return Err(Error::InvalidProfile {
+                profile: id.to_string(),
+                message: "permission action/resource has surrounding whitespace".to_string(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -203,6 +223,71 @@ mod tests {
             "empty extras left behind"
         );
         assert!(store.load("work").unwrap().plugins.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn permissions_roundtrip_and_omit_when_empty() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("harnesser-perms-{}-{stamp}", std::process::id()));
+        let store = ProfileStore::new(base.join("profiles"), base.join("state/profile-extras"));
+        let empty = Profile::default();
+        store.save("empty", &empty).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path("empty")).unwrap()).unwrap();
+        assert!(raw.get("permissions").is_none());
+
+        let mut profile = Profile::default();
+        profile.set_permission("shell", "*", Some(crate::domain::PermissionEffect::Ask));
+        store.save("work", &profile).unwrap();
+        let loaded = store.load("work").unwrap();
+        assert_eq!(loaded.permissions, profile.permissions);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_empty_permission_fields() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "harnesser-perms-bad-{}-{stamp}",
+            std::process::id()
+        ));
+        let store = ProfileStore::new(base.join("profiles"), base.join("state/profile-extras"));
+        let mut profile = Profile::default();
+        profile.set_permission(" ", "*", Some(crate::domain::PermissionEffect::Ask));
+        assert!(matches!(
+            store.save("bad", &profile),
+            Err(Error::InvalidProfile { .. })
+        ));
+        let mut profile = Profile::default();
+        profile.set_permission("shell", " ", Some(crate::domain::PermissionEffect::Ask));
+        assert!(matches!(
+            store.save("bad", &profile),
+            Err(Error::InvalidProfile { .. })
+        ));
+        let mut profile = Profile::default();
+        profile.set_permission(" shell ", "*", Some(crate::domain::PermissionEffect::Ask));
+        assert!(matches!(
+            store.save("bad", &profile),
+            Err(Error::InvalidProfile { .. })
+        ));
+        let mut profile = Profile::default();
+        profile.set_permission(
+            "shell",
+            "git status * ",
+            Some(crate::domain::PermissionEffect::Ask),
+        );
+        assert!(matches!(
+            store.save("bad", &profile),
+            Err(Error::InvalidProfile { .. })
+        ));
         let _ = fs::remove_dir_all(&base);
     }
 }

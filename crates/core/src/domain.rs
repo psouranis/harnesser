@@ -68,6 +68,123 @@ pub enum Source {
     Builtin,
 }
 
+/// Permission effect for an OpenCode permission rule.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionEffect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl PermissionEffect {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// A single permission rule: action pattern → effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionRule {
+    pub action: String,
+    pub resource: String,
+    pub effect: PermissionEffect,
+}
+
+pub struct KnownPermissionAction {
+    pub action: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const KNOWN_PERMISSION_ACTIONS: &[KnownPermissionAction] = &[
+    KnownPermissionAction {
+        action: "browser",
+        label: "Browser",
+        description: "Control the attached browser",
+    },
+    KnownPermissionAction {
+        action: "edit",
+        label: "Edit / Write / Patch",
+        description: "Change files on disk",
+    },
+    KnownPermissionAction {
+        action: "execute",
+        label: "Code Mode",
+        description: "Run JavaScript that calls tools",
+    },
+    KnownPermissionAction {
+        action: "external_directory",
+        label: "External directories",
+        description: "Read or edit paths outside the project",
+    },
+    KnownPermissionAction {
+        action: "generate_image",
+        label: "Image generate",
+        description: "Generate or edit images",
+    },
+    KnownPermissionAction {
+        action: "glob",
+        label: "Glob",
+        description: "Find paths by pattern",
+    },
+    KnownPermissionAction {
+        action: "grep",
+        label: "Grep",
+        description: "Search file contents",
+    },
+    KnownPermissionAction {
+        action: "opencode_list_mcp_resources",
+        label: "List MCP resources",
+        description: "List resources from MCP servers",
+    },
+    KnownPermissionAction {
+        action: "opencode_read_mcp_resource",
+        label: "Read MCP resource",
+        description: "Read a resource from an MCP server",
+    },
+    KnownPermissionAction {
+        action: "question",
+        label: "Question",
+        description: "Ask the user a question",
+    },
+    KnownPermissionAction {
+        action: "read",
+        label: "Read",
+        description: "Read files and directories",
+    },
+    KnownPermissionAction {
+        action: "shell",
+        label: "Shell",
+        description: "Run commands",
+    },
+    KnownPermissionAction {
+        action: "skill",
+        label: "Skill",
+        description: "Load a skill",
+    },
+    KnownPermissionAction {
+        action: "subagent",
+        label: "Subagent",
+        description: "Launch a child agent",
+    },
+    KnownPermissionAction {
+        action: "webfetch",
+        label: "Webfetch",
+        description: "Fetch one URL",
+    },
+    KnownPermissionAction {
+        action: "websearch",
+        label: "Websearch",
+        description: "Search the web",
+    },
+];
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Disabled {
@@ -137,6 +254,9 @@ pub struct Profile {
     /// to one sentence (resources are copied too).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub short_skills: Vec<String>,
+    /// Permission rules for this profile. Empty means no custom permissions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<PermissionRule>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -159,7 +279,84 @@ impl Default for Profile {
             disabled: Disabled::default(),
             plugins: Vec::new(),
             short_skills: Vec::new(),
+            permissions: Vec::new(),
         }
+    }
+}
+
+impl Profile {
+    /// Last exact action/resource rule (no pattern matching).
+    pub fn permission_rule(&self, action: &str, resource: &str) -> Option<&PermissionRule> {
+        self.permissions
+            .iter()
+            .rev()
+            .find(|rule| rule.action == action && rule.resource == resource)
+    }
+
+    /// Last wildcard rule for an action (resource = "*").
+    pub fn permission_wildcard(&self, action: &str) -> Option<PermissionEffect> {
+        self.permissions
+            .iter()
+            .rev()
+            .find(|rule| rule.action == action && rule.resource == "*")
+            .map(|rule| rule.effect)
+    }
+
+    /// Set a permission rule, or clear it when effect is None.
+    /// Editing an existing rule keeps its order. A new wildcard goes before the
+    /// action's specific rules so specifics still win.
+    pub fn set_permission(
+        &mut self,
+        action: &str,
+        resource: &str,
+        effect: Option<PermissionEffect>,
+    ) {
+        let existing = self
+            .permissions
+            .iter()
+            .position(|rule| rule.action == action && rule.resource == resource);
+        self.permissions
+            .retain(|rule| !(rule.action == action && rule.resource == resource));
+        let Some(effect) = effect else {
+            return;
+        };
+        let new_rule = PermissionRule {
+            action: action.to_string(),
+            resource: resource.to_string(),
+            effect,
+        };
+        let insert_pos = if let Some(position) = existing {
+            position.min(self.permissions.len())
+        } else if resource == "*" {
+            self.permissions
+                .iter()
+                .position(|rule| rule.action == action)
+                .unwrap_or(self.permissions.len())
+        } else {
+            self.permissions
+                .iter()
+                .rposition(|rule| rule.action == action)
+                .map(|pos| pos + 1)
+                .unwrap_or(self.permissions.len())
+        };
+        self.permissions.insert(insert_pos, new_rule);
+    }
+
+    /// Remove every permission rule for an action.
+    pub fn clear_permission_action(&mut self, action: &str) {
+        self.permissions.retain(|rule| rule.action != action);
+    }
+
+    pub fn reset_permissions(&mut self) {
+        self.permissions.clear();
+    }
+
+    /// Number of specific (non-wildcard) rules for an action.
+    pub fn permission_custom_count(&self, action: &str) -> usize {
+        self.permissions
+            .iter()
+            .filter(|rule| rule.action == action && rule.resource != "*")
+            .count()
     }
 }
 
@@ -290,4 +487,77 @@ impl DoctorIssue {
 pub struct DoctorReport {
     pub ok: bool,
     pub issues: Vec<DoctorIssue>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_rule_keeps_specific_rules_after_it() {
+        let mut profile = Profile::default();
+        profile.set_permission("shell", "git status *", Some(PermissionEffect::Allow));
+        profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
+        let effects: Vec<_> = profile
+            .permissions
+            .iter()
+            .map(|rule| (rule.resource.as_str(), rule.effect))
+            .collect();
+        assert_eq!(
+            effects,
+            vec![
+                ("*", PermissionEffect::Ask),
+                ("git status *", PermissionEffect::Allow)
+            ]
+        );
+        assert_eq!(
+            profile.permission_wildcard("shell"),
+            Some(PermissionEffect::Ask)
+        );
+        assert_eq!(profile.permission_custom_count("shell"), 1);
+
+        profile.set_permission("shell", "*", None);
+        assert_eq!(profile.permission_wildcard("shell"), None);
+        assert_eq!(profile.permissions.len(), 1);
+        assert_eq!(profile.permissions[0].resource, "git status *");
+    }
+
+    #[test]
+    fn editing_existing_wildcard_keeps_its_order() {
+        let mut profile = Profile {
+            permissions: vec![
+                PermissionRule {
+                    action: "shell".into(),
+                    resource: "git *".into(),
+                    effect: PermissionEffect::Allow,
+                },
+                PermissionRule {
+                    action: "shell".into(),
+                    resource: "*".into(),
+                    effect: PermissionEffect::Ask,
+                },
+            ],
+            ..Default::default()
+        };
+        profile.set_permission("shell", "*", Some(PermissionEffect::Deny));
+        assert_eq!(profile.permissions[0].resource, "git *");
+        assert_eq!(profile.permissions[1].resource, "*");
+        assert_eq!(profile.permissions[1].effect, PermissionEffect::Deny);
+    }
+
+    #[test]
+    fn clear_action_and_reset_remove_rules() {
+        let mut profile = Profile::default();
+        profile.set_permission("shell", "*", Some(PermissionEffect::Deny));
+        profile.set_permission("edit", "*", Some(PermissionEffect::Ask));
+        profile.set_permission("shell", "git *", Some(PermissionEffect::Allow));
+        profile.clear_permission_action("shell");
+        assert!(profile
+            .permissions
+            .iter()
+            .all(|rule| rule.action != "shell"));
+        assert_eq!(profile.permissions.len(), 1);
+        profile.reset_permissions();
+        assert!(profile.permissions.is_empty());
+    }
 }

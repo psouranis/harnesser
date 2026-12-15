@@ -74,5 +74,6 @@ shared between machines.
 
 A per-profile lock serializes writers.
 
-Policies are deny-only. There is no `allow` path from a profile, so a profile
-can never widen the shared configuration.
+Deny `policies` are still hard denies. Profile `permissions` are ordered
+OpenCode rules appended after the shared configuration; they can override
+shared allow/ask/deny permission rules, while hard deny policies still apply.

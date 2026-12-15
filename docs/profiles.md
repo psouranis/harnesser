@@ -26,6 +26,42 @@ default on. Unknown ids stay in the file so an asset that returns stays off;
 
 `harness` defaults to `opencode`.
 
+## Permissions
+
+OpenCode V2 permissions are ordered rules; the last matching rule wins. Add
+per-profile rules (appended after the shared OpenCode config) under
+`permissions`:
+
+```json
+{
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+`effect` is `allow`, `ask`, or `deny`. Wildcard rules bound an action while
+more specific rules after them keep their exceptions. Because the profile
+rules come after the shared config, they can override its permission rules;
+hard deny `policies` still apply and cannot be widened.
+
+In the TUI press `a` to open the permissions overlay: `Space` cycles the
+selected action through inherited → ask → deny → allow → inherited, `x` clears
+the selected action's rules, `r` resets all profile rules, and `s` saves.
+From the CLI:
+
+```sh
+harn permissions default                      # list profile rules
+harn permissions default set shell ask        # resource defaults to *
+harn permissions default set shell allow "git status *"
+harn permissions default reset shell
+harn permissions default reset
+```
+
+Setting or resetting applies immediately (live when the profile is running).
+
 ## How a profile is applied
 
 - Agents and commands are removed by omitting their symlinks from the generated
@@ -36,7 +72,8 @@ default on. Unknown ids stay in the file so an asset that returns stays off;
 - Plugin entries filtered out by the profile are also removed from the
   generated `plugin` / `plugins` arrays, so a relative spec cannot point at a
   file the profile does not include.
-- Policies are deny-only. A profile cannot grant access.
+- Profile `permissions` are written to `overrides.json` after the shared
+  config rules; deny `policies` remain hard denies.
 
 ## Live changes
 
@@ -84,7 +121,7 @@ profiles/<id>.json              portable profile
 ~/.cache/harnesser/opencode/<id>/
   opencode.json                 filtered shared settings
   cli.json, tui.json            terminal settings
-  overrides.json                deny policies + disabled agents
+  overrides.json                profiles permissions + deny policies + disabled agents
   AGENTS.md                     aggregated instructions
   agents/, commands/, skills/, plugins/
 ```

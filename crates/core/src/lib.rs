@@ -105,6 +105,22 @@ impl Core {
             profile.disabled = disabled;
             self.store.save(id, &profile)?;
         }
+        self.apply_saved(id, mode)
+    }
+
+    pub fn apply_profile(
+        &self,
+        id: &str,
+        profile: &Profile,
+        mode: ApplyMode,
+    ) -> Result<ApplyReport> {
+        validate_id(id)?;
+        let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
+        self.store.save(id, profile)?;
+        self.apply_saved(id, mode)
+    }
+
+    fn apply_saved(&self, id: &str, mode: ApplyMode) -> Result<ApplyReport> {
         let running = self.running_for(id)?.is_some();
         let (_, _, plan) = self.plan_for(id, None)?;
         let mode = if running {

@@ -6,7 +6,10 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use harnesser_core::domain::{Inventory, Item, ItemKind, Profile, ProfileSummary, Source};
+use harnesser_core::domain::{
+    Inventory, Item, ItemKind, PermissionEffect, Profile, ProfileSummary, Source,
+    KNOWN_PERMISSION_ACTIONS,
+};
 use harnesser_core::ports::ApplyMode;
 use harnesser_core::{Core, Error, Result};
 use harnesser_opencode::prompt;
@@ -52,6 +55,7 @@ enum Mode {
     ConfirmDeleteProfile,
     ConfirmClone,
     Harness,
+    Permissions,
 }
 
 #[derive(Clone)]
@@ -81,6 +85,7 @@ enum PaletteAction {
     DeleteClone,
     Warnings,
     Harness,
+    Permissions,
     Help,
     Quit,
 }
@@ -102,6 +107,7 @@ impl PaletteAction {
             Self::DeleteClone => "Delete the opencode source clone",
             Self::Warnings => "Show warnings",
             Self::Harness => "Harness files and instructions",
+            Self::Permissions => "Permissions (profile rules)",
             Self::Help => "How to use",
             Self::Quit => "Quit",
         }
@@ -153,6 +159,8 @@ struct App<'a> {
     harness_top: usize,
     harness_area: Rect,
     harness_rows: Vec<(u16, Option<usize>)>,
+    permission_cursor: usize,
+    permission_top: usize,
     tab_hits: Vec<(u16, u16, usize)>,
     dirty: bool,
     quit_armed: bool,
@@ -184,6 +192,13 @@ struct HarnessEntry {
     note: String,
     path: Option<PathBuf>,
     tokens: Option<u64>,
+}
+
+#[derive(Clone)]
+struct PermissionRow {
+    action: String,
+    label: String,
+    description: String,
 }
 
 struct SourceView {
@@ -674,6 +689,8 @@ impl<'a> App<'a> {
             harness_top: 0,
             harness_area: Rect::default(),
             harness_rows: Vec::new(),
+            permission_cursor: 0,
+            permission_top: 0,
             tab_hits: Vec::new(),
             dirty: false,
             quit_armed: false,
@@ -873,6 +890,60 @@ impl<'a> App<'a> {
         );
     }
 
+    fn sync_plugins_from_disk(&mut self) -> Result<()> {
+        let disk = self.core.profile(&self.profile_id)?;
+        self.profile.plugins = disk.plugins;
+        Ok(())
+    }
+
+    fn permission_rows(&self) -> Vec<PermissionRow> {
+        let mut rows: Vec<PermissionRow> = KNOWN_PERMISSION_ACTIONS
+            .iter()
+            .map(|entry| PermissionRow {
+                action: entry.action.to_string(),
+                label: entry.label.to_string(),
+                description: entry.description.to_string(),
+            })
+            .collect();
+        let mut extras: Vec<String> = self
+            .profile
+            .permissions
+            .iter()
+            .map(|rule| rule.action.clone())
+            .filter(|action| !rows.iter().any(|row| row.action == *action))
+            .collect();
+        extras.sort();
+        extras.dedup();
+        for action in extras {
+            rows.push(PermissionRow {
+                label: action.clone(),
+                description: "custom action".to_string(),
+                action,
+            });
+        }
+        rows.sort_by(|left, right| left.action.cmp(&right.action));
+        rows
+    }
+
+    fn cycle_permission(&mut self) {
+        let Some(row) = self.permission_rows().get(self.permission_cursor).cloned() else {
+            return;
+        };
+        let next = match self.profile.permission_wildcard(&row.action) {
+            None => Some(PermissionEffect::Ask),
+            Some(PermissionEffect::Ask) => Some(PermissionEffect::Deny),
+            Some(PermissionEffect::Deny) => Some(PermissionEffect::Allow),
+            Some(PermissionEffect::Allow) => None,
+        };
+        self.profile.set_permission(&row.action, "*", next);
+        self.dirty = true;
+        self.status = format!(
+            "{} {}",
+            row.action,
+            next.map(PermissionEffect::label).unwrap_or("inherited")
+        );
+    }
+
     fn save(&mut self) -> Result<()> {
         let running = self.core.running_for(&self.profile_id)?.is_some();
         let mode = if running {
@@ -880,9 +951,9 @@ impl<'a> App<'a> {
         } else {
             ApplyMode::Full
         };
-        let report =
-            self.core
-                .apply(&self.profile_id, Some(self.profile.disabled.clone()), mode)?;
+        let report = self
+            .core
+            .apply_profile(&self.profile_id, &self.profile, mode)?;
         self.dirty = false;
         self.status = format!(
             "saved {}: {} changes{}",
@@ -962,6 +1033,41 @@ impl<'a> App<'a> {
                     }
                     KeyCode::Char('V') => {
                         self.verify_assembly();
+                    }
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::Permissions => {
+                let rows = self.permission_rows();
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.permission_cursor = self.permission_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if self.permission_cursor + 1 < rows.len() {
+                            self.permission_cursor += 1;
+                        }
+                    }
+                    KeyCode::Char(' ') | KeyCode::Enter => self.cycle_permission(),
+                    KeyCode::Char('x') => {
+                        if let Some(row) = rows.get(self.permission_cursor) {
+                            let action = row.action.clone();
+                            self.profile.clear_permission_action(&action);
+                            self.dirty = true;
+                            self.status = format!("{action} permissions cleared");
+                        }
+                    }
+                    KeyCode::Char('r') => {
+                        self.profile.reset_permissions();
+                        self.dirty = true;
+                        self.status = "all profile permission rules cleared".to_string();
+                    }
+                    KeyCode::Char('s') => {
+                        if let Err(err) = self.save() {
+                            self.status = err.to_string();
+                        }
                     }
                     _ => {}
                 }
@@ -1249,6 +1355,12 @@ impl<'a> App<'a> {
                 self.harness_cursor = 0;
                 Ok(Action::None)
             }
+            KeyCode::Char('a') => {
+                self.mode = Mode::Permissions;
+                self.permission_cursor = 0;
+                self.permission_top = 0;
+                Ok(Action::None)
+            }
             KeyCode::Char('X') => {
                 self.open_delete_profile();
                 Ok(Action::None)
@@ -1350,20 +1462,23 @@ impl<'a> App<'a> {
                             &self.profile_id,
                             Some(&name),
                         ) {
-                            Ok(messages) => {
-                                if let Err(err) = self.save() {
-                                    self.status = err.to_string();
-                                } else {
-                                    self.reload();
-                                    // Keep the cursor on the plugin we just pinned.
-                                    if let Some(index) = self.items().iter().position(|item| {
-                                        item.kind == ItemKind::Plugin && item.name == name
-                                    }) {
-                                        self.selected = index;
+                            Ok(messages) => match self.sync_plugins_from_disk() {
+                                Ok(()) => {
+                                    if let Err(err) = self.save() {
+                                        self.status = err.to_string();
+                                    } else {
+                                        self.reload();
+                                        // Keep the cursor on the plugin we just pinned.
+                                        if let Some(index) = self.items().iter().position(|item| {
+                                            item.kind == ItemKind::Plugin && item.name == name
+                                        }) {
+                                            self.selected = index;
+                                        }
+                                        self.status = messages.join(" · ");
                                     }
-                                    self.status = messages.join(" · ");
                                 }
-                            }
+                                Err(err) => self.status = err.to_string(),
+                            },
                             Err(err) => self.status = err.to_string(),
                         }
                     }
@@ -1392,11 +1507,15 @@ impl<'a> App<'a> {
                         } else {
                             if let Err(err) = self.core.save_profile(&self.profile_id, &profile) {
                                 self.status = err.to_string();
-                            } else if let Err(err) = self.save() {
-                                self.status = err.to_string();
                             } else {
-                                self.reload();
-                                self.status = format!("{name} unpinned; follows installed version");
+                                self.profile.plugins = profile.plugins;
+                                if let Err(err) = self.save() {
+                                    self.status = err.to_string();
+                                } else {
+                                    self.reload();
+                                    self.status =
+                                        format!("{name} unpinned; follows installed version");
+                                }
                             }
                         }
                     }
@@ -2011,6 +2130,10 @@ impl<'a> App<'a> {
                 "↑↓ scroll   pgup/pgdn   [ ] file   e edit   v/esc close",
                 Style::default().fg(t.muted),
             )),
+            Mode::Permissions => Line::from(Span::styled(
+                "↑↓ move   space cycle (inherit → ask → deny → allow)   x clear action   r reset all   s save   esc close",
+                Style::default().fg(t.muted),
+            )),
             _ => {
                 let mut row = Vec::new();
                 self.action_hits.clear();
@@ -2144,6 +2267,7 @@ impl<'a> App<'a> {
                     "d               doctor".to_string(),
                     "w               warnings".to_string(),
                     "H               harness config, prompt assembly, verify".to_string(),
+                    "a               permissions: allow / ask / deny per action".to_string(),
                     "E               edit current profile JSON".to_string(),
                     "t               change theme".to_string(),
                     "/               search across all kinds".to_string(),
@@ -2212,6 +2336,7 @@ impl<'a> App<'a> {
                 self.render_modal(frame, "commands", rows);
             }
             Mode::Harness => self.render_harness(frame),
+            Mode::Permissions => self.render_permissions(frame),
             Mode::NewProfile => self.render_new_profile_modal(frame),
             Mode::RenameProfile => self.render_modal(
                 frame,
@@ -2505,6 +2630,7 @@ impl<'a> App<'a> {
             actions.push(PaletteAction::Warnings);
         }
         actions.push(PaletteAction::Harness);
+        actions.push(PaletteAction::Permissions);
         actions.extend([PaletteAction::Help, PaletteAction::Quit]);
         let filter = self.palette_filter.to_lowercase();
         actions
@@ -2587,6 +2713,11 @@ impl<'a> App<'a> {
             PaletteAction::Harness => {
                 self.mode = Mode::Harness;
                 self.harness_cursor = 0;
+            }
+            PaletteAction::Permissions => {
+                self.mode = Mode::Permissions;
+                self.permission_cursor = 0;
+                self.permission_top = 0;
             }
             PaletteAction::Help => self.mode = Mode::Help,
             PaletteAction::Quit => return Ok(Action::Quit),
@@ -3776,6 +3907,129 @@ lives at anomalyco/opencode · {}",
         );
     }
 
+    fn render_permissions(&mut self, frame: &mut ratatui::Frame<'_>) {
+        let t = self.theme;
+        let area = centered(frame.area(), 90, 80);
+        frame.render_widget(Clear, area);
+        let rows = self.permission_rows();
+        if rows.is_empty() {
+            self.permission_cursor = 0;
+        } else {
+            self.permission_cursor = self.permission_cursor.min(rows.len() - 1);
+        }
+        let outer = Block::default()
+            .title(format!(" // permissions · {} ", self.profile_id))
+            .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(t.accent))
+            .style(Style::default().bg(t.panel).fg(t.text));
+        frame.render_widget(outer, area);
+        let body = area.inner(Margin::new(1, 1));
+        let vertical = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(body);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(58), Constraint::Min(0)])
+            .split(vertical[0]);
+        let height = columns[0].height as usize;
+        if height == 0 {
+            return;
+        }
+        let mut top = self.permission_top.min(rows.len().saturating_sub(height));
+        if self.permission_cursor < top {
+            top = self.permission_cursor;
+        }
+        if self.permission_cursor >= top + height {
+            top = self.permission_cursor + 1 - height;
+        }
+        self.permission_top = top;
+        let mut lines = Vec::new();
+        for (index, row) in rows.iter().enumerate().skip(top).take(height) {
+            let selected = index == self.permission_cursor;
+            let style = if selected {
+                Style::default().bg(t.accent).fg(t.bg)
+            } else {
+                Style::default().fg(t.text)
+            };
+            let marker = if selected { "▸ " } else { "  " };
+            let effect = self
+                .profile
+                .permission_wildcard(&row.action)
+                .map(PermissionEffect::label)
+                .unwrap_or("inherited");
+            let action = truncate_chars(&row.action, 28);
+            lines.push(Line::from(Span::styled(
+                format!("{marker}{action:<28} {effect:<9}"),
+                style,
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(t.panel)),
+            columns[0],
+        );
+        let mut detail = Vec::new();
+        if let Some(row) = rows.get(self.permission_cursor) {
+            detail.push(Line::from(Span::styled(
+                row.label.clone(),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            )));
+            detail.push(Line::from(Span::styled(
+                format!("action: {}", row.action),
+                Style::default().fg(t.muted),
+            )));
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                row.description.clone(),
+                Style::default().fg(t.text),
+            )));
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                "PROFILE EFFECT",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            )));
+            let effect_text = match self.profile.permission_wildcard(&row.action) {
+                Some(effect) => format!("{} (profile rule)", effect.label()),
+                None => "inherited (shared config decides)".to_string(),
+            };
+            detail.push(Line::from(Span::styled(
+                effect_text,
+                Style::default().fg(t.text),
+            )));
+            let specifics = self.profile.permission_custom_count(&row.action);
+            if specifics > 0 {
+                detail.push(Line::from(Span::styled(
+                    format!("{specifics} specific resource rule(s) run after the wildcard"),
+                    Style::default().fg(t.muted),
+                )));
+            }
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                "Profile rules are appended after the shared OpenCode config; last match wins. Hard deny policies still apply.",
+                Style::default().fg(t.muted),
+            )));
+            detail.push(Line::from(Span::styled(
+                "Space cycles inherited → ask → deny → allow → inherited.",
+                Style::default().fg(t.muted),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(detail)
+                .wrap(Wrap { trim: true })
+                .style(Style::default().bg(t.panel)),
+            columns[1],
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "space cycle · s save · x clear action · r reset all · Esc close",
+                Style::default().fg(t.muted),
+            ))
+            .style(Style::default().bg(t.panel)),
+            vertical[1],
+        );
+    }
+
     fn render_modal(&self, frame: &mut ratatui::Frame<'_>, title: &str, lines: Vec<String>) {
         let t = self.theme;
         let area = centered(frame.area(), 72, 62);
@@ -4769,6 +5023,135 @@ mod tests {
         assert!(content.contains("default"));
         assert!(content.contains("agents"));
 
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn permissions_overlay_cycles_and_renders() {
+        let (core, temp) = core();
+        let mut profile = core.profile("default").unwrap();
+        profile.set_permission("shell", "git status *", Some(PermissionEffect::Allow));
+        core.save_profile("default", &profile).unwrap();
+        let mut app = browser(&core);
+        app.handle(KeyCode::Char('a')).unwrap();
+        assert_eq!(app.mode, Mode::Permissions);
+        let rows = app.permission_rows();
+        app.permission_cursor = rows.iter().position(|row| row.action == "shell").unwrap();
+        app.handle(KeyCode::Char(' ')).unwrap();
+        assert_eq!(
+            app.profile.permission_wildcard("shell"),
+            Some(PermissionEffect::Ask)
+        );
+        let wildcard = app
+            .profile
+            .permissions
+            .iter()
+            .position(|rule| rule.action == "shell" && rule.resource == "*")
+            .unwrap();
+        let specific = app
+            .profile
+            .permissions
+            .iter()
+            .position(|rule| rule.action == "shell" && rule.resource == "git status *")
+            .unwrap();
+        assert!(
+            wildcard < specific,
+            "specific rules must stay after the wildcard"
+        );
+        app.handle(KeyCode::Char(' ')).unwrap();
+        assert_eq!(
+            app.profile.permission_wildcard("shell"),
+            Some(PermissionEffect::Deny)
+        );
+        app.handle(KeyCode::Char(' ')).unwrap();
+        assert_eq!(
+            app.profile.permission_wildcard("shell"),
+            Some(PermissionEffect::Allow)
+        );
+        app.handle(KeyCode::Char(' ')).unwrap();
+        assert_eq!(app.profile.permission_wildcard("shell"), None);
+        assert_eq!(app.profile.permission_custom_count("shell"), 1);
+        app.handle(KeyCode::Char(' ')).unwrap();
+        app.handle(KeyCode::Char('s')).unwrap();
+        assert!(!app.dirty);
+        let saved = core.profile("default").unwrap();
+        assert_eq!(
+            saved.permission_wildcard("shell"),
+            Some(PermissionEffect::Ask)
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(content.contains("permissions"));
+        assert!(content.contains("shell"));
+        assert!(content.contains("ask"));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn saving_after_disk_pin_change_keeps_pins_and_permissions() {
+        use harnesser_core::domain::PluginPin;
+        let (core, temp) = core();
+        let mut app = browser(&core);
+        let pin = PluginPin {
+            name: "p".into(),
+            spec: "s".into(),
+            version: "1".into(),
+            dir: temp.join("pin"),
+            hash: "h".into(),
+            source: None,
+        };
+        let mut disk = core.profile("default").unwrap();
+        disk.plugins.push(pin.clone());
+        core.save_profile("default", &disk).unwrap();
+        app.sync_plugins_from_disk().unwrap();
+        app.profile
+            .set_permission("shell", "*", Some(PermissionEffect::Ask));
+        app.save().unwrap();
+        let saved = core.profile("default").unwrap();
+        assert_eq!(saved.plugins, vec![pin]);
+        assert_eq!(
+            saved.permission_wildcard("shell"),
+            Some(PermissionEffect::Ask)
+        );
+
+        let mut unpinned = saved.clone();
+        unpinned.plugins.clear();
+        core.save_profile("default", &unpinned).unwrap();
+        app.sync_plugins_from_disk().unwrap();
+        app.save().unwrap();
+        assert!(core.profile("default").unwrap().plugins.is_empty());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn permissions_overlay_clear_and_reset() {
+        let (core, temp) = core();
+        let mut profile = core.profile("default").unwrap();
+        profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
+        profile.set_permission("edit", "*", Some(PermissionEffect::Deny));
+        core.save_profile("default", &profile).unwrap();
+        let mut app = browser(&core);
+        app.handle(KeyCode::Char('a')).unwrap();
+        let rows = app.permission_rows();
+        app.permission_cursor = rows.iter().position(|row| row.action == "shell").unwrap();
+        app.handle(KeyCode::Char('x')).unwrap();
+        assert!(app
+            .profile
+            .permissions
+            .iter()
+            .all(|rule| rule.action != "shell"));
+        assert_eq!(app.profile.permissions.len(), 1);
+        app.handle(KeyCode::Char('r')).unwrap();
+        assert!(app.profile.permissions.is_empty());
+        assert!(app.dirty);
         let _ = std::fs::remove_dir_all(&temp);
     }
 }

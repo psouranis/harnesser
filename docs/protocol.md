@@ -34,6 +34,9 @@ Exit code 0 on success, 1 on error.
 | `harn show <id> --json` | `{ "profile": ..., "running": ... }` |
 | `harn plan <id> --json` | `Plan` |
 | `harn apply <id> --json` | `ApplyReport` |
+| `harn permissions <id> --json` | `{ "profile": ..., "permissions": [...] }` |
+| `harn permissions <id> set <action> <effect> [resource] --json` | `{ "profile": ..., "permissions": [...], "apply": ApplyReport }` |
+| `harn permissions <id> reset [action] --json` | `{ "profile": ..., "permissions": [...], "apply": ApplyReport }` |
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |
 | `harn doctor [id] --json` | `DoctorReport` |
 

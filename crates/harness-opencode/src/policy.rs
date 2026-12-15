@@ -76,6 +76,20 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
             Value::Array(policies.into_values().collect()),
         );
     }
+    if !profile.permissions.is_empty() {
+        let permissions: Vec<Value> = profile
+            .permissions
+            .iter()
+            .map(|rule| {
+                json!({
+                    "action": rule.action,
+                    "resource": rule.resource,
+                    "effect": rule.effect.label(),
+                })
+            })
+            .collect();
+        root.insert("permissions".to_string(), Value::Array(permissions));
+    }
     (Value::Object(root), warnings)
 }
 
@@ -181,6 +195,70 @@ mod tests {
         assert_eq!(value["agents"]["coder"]["disabled"], true);
         assert_eq!(value["policies"][0]["effect"], "deny");
         assert_eq!(value["policies"][0]["resource"], "shell:*");
+    }
+
+    #[test]
+    fn emits_permissions_in_profile_order() {
+        use harnesser_core::domain::{PermissionEffect, PermissionRule};
+        let profile = Profile {
+            permissions: vec![
+                PermissionRule {
+                    action: "shell".into(),
+                    resource: "*".into(),
+                    effect: PermissionEffect::Ask,
+                },
+                PermissionRule {
+                    action: "shell".into(),
+                    resource: "git status *".into(),
+                    effect: PermissionEffect::Allow,
+                },
+                PermissionRule {
+                    action: "edit".into(),
+                    resource: "*".into(),
+                    effect: PermissionEffect::Deny,
+                },
+            ],
+            ..Default::default()
+        };
+        let (value, warnings) = build(&profile, &inventory());
+        assert!(warnings.is_empty());
+        assert_eq!(value["permissions"][0]["action"], "shell");
+        assert_eq!(value["permissions"][0]["effect"], "ask");
+        assert_eq!(value["permissions"][1]["resource"], "git status *");
+        assert_eq!(value["permissions"][1]["effect"], "allow");
+        assert_eq!(value["permissions"][2]["action"], "edit");
+        assert_eq!(value["permissions"][2]["effect"], "deny");
+        assert!(value.get("policies").is_none());
+    }
+
+    #[test]
+    fn emits_permissions_alongside_deny_policies() {
+        use harnesser_core::domain::{Disabled, PermissionEffect, PermissionRule};
+        let mut disabled = Disabled::default();
+        disabled.set(ItemKind::Tool, "shell", true);
+        let profile = Profile {
+            disabled,
+            permissions: vec![PermissionRule {
+                action: "edit".into(),
+                resource: "*".into(),
+                effect: PermissionEffect::Ask,
+            }],
+            ..Default::default()
+        };
+        let (value, warnings) = build(&profile, &inventory());
+        assert!(warnings.is_empty());
+        assert_eq!(value["permissions"][0]["action"], "edit");
+        assert_eq!(value["permissions"][0]["effect"], "ask");
+        assert_eq!(value["policies"][0]["action"], "tool.use");
+        assert_eq!(value["policies"][0]["resource"], "shell:*");
+        assert_eq!(value["policies"][0]["effect"], "deny");
+    }
+
+    #[test]
+    fn omits_permissions_when_empty() {
+        let profile = Profile::default();
+        let (value, _) = build(&profile, &inventory());
+        assert!(value.get("permissions").is_none());
     }
 
     #[test]

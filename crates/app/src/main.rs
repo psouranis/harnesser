@@ -1,4 +1,4 @@
-use harnesser_core::domain::{Disabled, ItemKind, Warning};
+use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warning};
 use harnesser_core::ports::{ApplyMode, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, Result, Roots};
@@ -121,6 +121,14 @@ fn run(raw: Vec<String>) -> Result<i32> {
                     if !values.is_empty() {
                         println!("disabled {:<9} {}", kind.key(), values.join(", "));
                     }
+                }
+                for rule in &profile.permissions {
+                    println!(
+                        "permission {:<5} {} {}",
+                        rule.effect.label(),
+                        rule.action,
+                        rule.resource
+                    );
                 }
                 if let Some(running) = running {
                     println!(
@@ -314,6 +322,71 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "permissions" => {
+            let id = positional(&rest, 0, "profile id")?;
+            let sub = positional(&rest, 1, "action or set/reset").ok();
+            let mut profile = core.profile(&id)?;
+            match sub.as_deref() {
+                None => {
+                    if json {
+                        print_json(
+                            &serde_json::json!({
+                                "profile": id,
+                                "permissions": profile.permissions,
+                            }),
+                            vec![],
+                        )?;
+                    } else if profile.permissions.is_empty() {
+                        println!("no profile permissions; shared config decides");
+                    } else {
+                        for rule in &profile.permissions {
+                            println!(
+                                "{:<32} {:<24} {}",
+                                rule.action,
+                                rule.resource,
+                                rule.effect.label()
+                            );
+                        }
+                    }
+                    return Ok(0);
+                }
+                Some(sub) => mutate_permissions(&mut profile, sub, &rest)?,
+            }
+            let mode = if core.running_for(&id)?.is_some() {
+                ApplyMode::Live
+            } else {
+                ApplyMode::Full
+            };
+            let report = core.apply_profile(&id, &profile, mode)?;
+            if json {
+                print_json(
+                    &serde_json::json!({
+                        "profile": id,
+                        "permissions": profile.permissions,
+                        "apply": report,
+                    }),
+                    report.warnings.clone(),
+                )?;
+            } else {
+                if profile.permissions.is_empty() {
+                    println!("{id}: no profile permissions; shared config decides");
+                } else {
+                    for rule in &profile.permissions {
+                        println!(
+                            "{:<32} {:<24} {}",
+                            rule.action,
+                            rule.resource,
+                            rule.effect.label()
+                        );
+                    }
+                }
+                println!("applied {id}; {} changes", report.changed.len());
+                for warning in &report.warnings {
+                    println!("warning {}: {}", warning.code, warning.message);
+                }
+            }
+            Ok(0)
+        }
         "doctor" => {
             let id = rest.iter().find(|arg| !arg.starts_with("--")).cloned();
             let report = core.doctor(id.as_deref())?;
@@ -351,6 +424,40 @@ fn positional(rest: &[String], index: usize, name: &str) -> Result<String> {
         .ok_or_else(|| Error::InvalidInput(format!("missing {name}")))
 }
 
+fn parse_permission_effect(raw: &str) -> Result<PermissionEffect> {
+    match raw {
+        "allow" => Ok(PermissionEffect::Allow),
+        "ask" => Ok(PermissionEffect::Ask),
+        "deny" => Ok(PermissionEffect::Deny),
+        other => Err(Error::InvalidInput(format!(
+            "effect must be allow, ask, or deny, not {other:?}"
+        ))),
+    }
+}
+
+fn mutate_permissions(profile: &mut Profile, sub: &str, rest: &[String]) -> Result<()> {
+    match sub {
+        "set" => {
+            let action = positional(rest, 2, "action")?;
+            let effect = parse_permission_effect(&positional(rest, 3, "effect")?)?;
+            let resource = positional(rest, 4, "resource").unwrap_or_else(|_| "*".to_string());
+            profile.set_permission(&action, &resource, Some(effect));
+            Ok(())
+        }
+        "reset" => {
+            if let Ok(action) = positional(rest, 2, "action") {
+                profile.clear_permission_action(&action);
+            } else {
+                profile.reset_permissions();
+            }
+            Ok(())
+        }
+        other => Err(Error::InvalidInput(format!(
+            "permissions expects set or reset, not {other:?}"
+        ))),
+    }
+}
+
 fn print_json<T: Serialize>(data: &T, warnings: Vec<Warning>) -> Result<()> {
     let envelope = protocol::ok(data, warnings);
     let mut stdout = std::io::stdout();
@@ -381,6 +488,9 @@ usage:
   harn show <id>                    show a profile
   harn plan <id>                    show the generated links
   harn apply <id> [--live] [--stdin-json]
+  harn permissions <id> [--json]    show profile permission rules
+  harn permissions <id> set <action> <allow|ask|deny> [resource]
+  harn permissions <id> reset [action]
   harn launch <id> [dir] [-- args]
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
@@ -397,4 +507,66 @@ profiles: {profiles}
         version = env!("CARGO_PKG_VERSION"),
         profiles = Roots::from_env().profiles_dir.display()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_cli_mutates_default_and_specific_resources() {
+        let mut profile = Profile::default();
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "shell".to_string(),
+            "ask".to_string(),
+        ];
+        mutate_permissions(&mut profile, "set", &rest).unwrap();
+        assert_eq!(
+            profile.permission_wildcard("shell"),
+            Some(PermissionEffect::Ask)
+        );
+
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "shell".to_string(),
+            "allow".to_string(),
+            "git status *".to_string(),
+        ];
+        mutate_permissions(&mut profile, "set", &rest).unwrap();
+        assert_eq!(profile.permissions.len(), 2);
+        assert_eq!(profile.permissions[0].resource, "*");
+        assert_eq!(profile.permissions[1].resource, "git status *");
+
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "shell".to_string(),
+        ];
+        mutate_permissions(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.permissions.is_empty());
+    }
+
+    #[test]
+    fn permission_cli_resets_all_and_rejects_bad_effects() {
+        let mut profile = Profile::default();
+        profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
+        profile.set_permission("edit", "*", Some(PermissionEffect::Deny));
+        let rest = vec!["default".to_string(), "reset".to_string()];
+        mutate_permissions(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.permissions.is_empty());
+
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "shell".to_string(),
+            "prompt".to_string(),
+        ];
+        assert!(matches!(
+            mutate_permissions(&mut profile, "set", &rest),
+            Err(Error::InvalidInput(_))
+        ));
+    }
 }

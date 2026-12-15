@@ -2142,6 +2142,7 @@ impl<'a> App<'a> {
                     ("space", "toggle", Some(ActionButton::Toggle)),
                     ("/", "search", None),
                     ("e", "edit", Some(ActionButton::Edit)),
+                    ("a", "permissions", None),
                     ("v", "view", Some(ActionButton::View)),
                     ("x", "remove", Some(ActionButton::Remove)),
                     ("s", "save", None),
@@ -4395,6 +4396,7 @@ mod tests {
 
         assert!(content.contains("details"));
         assert!(content.contains("[space] toggle"));
+        assert!(content.contains("[a] permissions"));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

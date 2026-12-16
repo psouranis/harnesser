@@ -1067,8 +1067,14 @@ fn ago(then: u64, now: u64) -> String {
     }
 }
 
+/// Prints without failing when the reader stops early, as `head` does.
+fn show(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
 /// `harn usage`: what agents used, or the latest calls of one thing.
 fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    use std::fmt::Write as _;
     let database = usage::database(&core.roots().home);
     let now = harnesser_core::util::now_unix();
     let days = match flag_value(rest, "--days")? {
@@ -1099,14 +1105,17 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         if json {
             print_json(&calls, vec![])?;
         } else {
+            let mut out = String::new();
             for call in calls {
-                println!(
+                let _ = writeln!(
+                    out,
                     "{:>10}  {:<9}  {}",
                     ago(call.at, now),
                     call.status,
                     call.input
                 );
             }
+            show(&out);
         }
         return Ok(0);
     }
@@ -1114,7 +1123,9 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         print_json(&found, vec![])?;
         return Ok(0);
     }
-    println!(
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "{} tool calls in {} sessions, last {} days",
         found.calls, found.sessions, found.days
     );
@@ -1127,7 +1138,7 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         if group.is_empty() {
             continue;
         }
-        println!("\n{title}");
+        let _ = writeln!(out, "\n{title}");
         let mut rows: Vec<_> = group.iter().collect();
         rows.sort_by_key(|(name, count)| (std::cmp::Reverse(count.calls), name.to_string()));
         for (name, count) in rows {
@@ -1135,7 +1146,8 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
                 0 => String::new(),
                 failed => format!("{failed} failed"),
             };
-            println!(
+            let _ = writeln!(
+                out,
                 "  {name:<32} {:>7}  {:<12} {}",
                 count.calls,
                 failed,
@@ -1143,6 +1155,7 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
             );
         }
     }
+    show(&out);
     Ok(0)
 }
 

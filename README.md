@@ -1,15 +1,12 @@
 # Harnesser
 
-![Harnesser — TUI, Dracula theme](docs/screenshot.png)
+![Harnesser TUI in Dracula theme](docs/screenshot.png)
 
 Give every task an OpenCode profile: agents, commands, skills, plugins, MCP
-servers, and built-in tools — toggled per profile, launched isolated. One
+servers, and built-in tools, toggled per profile and launched isolated. One
 binary: `harn`.
 
 ## Install
-
-Requires Linux x86_64 for the prebuilt binaries (or Linux and Rust 1.80+ to
-build from source).
 
 Homebrew:
 
@@ -18,15 +15,11 @@ brew install psouranis/tap/harn
 brew upgrade harn
 ```
 
-Shell installer (downloads the latest release, verifies `SHA256SUMS`, and seeds
-default profiles in `~/.config/harnesser/profiles` if missing):
+Shell installer:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/psouranis/harnesser/main/install.sh | sh
 ```
-
-Re-run the same command to update; set `HARNESSER_VERSION=vX.Y.Z` to pin a
-release or `HARNESSER_INSTALL_DIR=...` to change the install folder.
 
 From source:
 
@@ -36,20 +29,19 @@ cd harnesser
 make install
 ```
 
-`make install` builds the release binary, puts `harn` in `~/.local/bin`, and
-links `profiles/` into `~/.config/harnesser/profiles`.
-
 ## Use
 
 ```sh
 harn                  # the TUI
-harn launch default   # launch OpenCode with a profile
+harn launch lean      # launch OpenCode with a profile
 ```
+
+See [docs/usage.md](docs/usage.md) for the full usage guide.
 
 Profiles are in the left sidebar with each one's measured context size,
 capability sections run across the top, and items sit beside a details pane.
 
-- `Tab` / `Shift-Tab` or `1`–`9` switch profile · `←→` switch section
+- `Tab` / `Shift-Tab` or `1-9` switch profile · `←→` switch section
 - `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
 - `v` view injected prompt, source, or the exact assembled prompt for an agent
 - `e` edit plugin code or item source
@@ -131,9 +123,10 @@ Full tables, ranges, caveats, and the context-diet breakdown:
 
 ## Docs
 
-- [Prompt assembly](docs/prompt.md) — exact order OpenCode builds context
-- [Profiles](docs/profiles.md) — semantics, pins, inspection, removal
-- [Evaluate](docs/eval.md) — method, results, caveats, context diet
-- [Architecture](docs/architecture.md) — crates, data, apply modes
-- [Themes](docs/themes.md) — built-in color themes
-- [Protocol](docs/protocol.md) — versioned JSON commands
+- [How to use](docs/usage.md): install, TUI, CLI, profiles, catalog, prompts
+- [Prompt assembly](docs/prompt.md): exact order OpenCode builds context
+- [Profiles](docs/profiles.md): semantics, pins, inspection, removal
+- [Evaluate](docs/eval.md): method, results, caveats, context diet
+- [Architecture](docs/architecture.md): crates, data, apply modes
+- [Themes](docs/themes.md): built-in color themes
+- [Protocol](docs/protocol.md): versioned JSON commands

@@ -48,6 +48,7 @@ Exit code 0 on success, 1 on error.
 | `harn overlay list --profile <id> --json` | `{ "profile": ..., "overlay_dir": ..., "manifest": ..., "entries": [...] }` |
 | `harn overlay path --profile <id> --json` | `{ "profile": ..., "overlay_dir": ... }` |
 | `harn update --profile <id> [kind] [id] --json` | `{ "profile": ..., "updated": [OverlayOperationReport] }` |
+| `harn upgrade [--check] [--version <tag>] [--force] --json` | `{ "current": ..., "target": ..., "updated": ..., "check": ..., "path": ..., "message": ... }` |
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |
 | `harn remove <kind> <id> --profile <id> --yes --json` | `OverlayRemovalReport` |
 | `harn doctor [id] --json` | `DoctorReport` (includes profile overlays) |

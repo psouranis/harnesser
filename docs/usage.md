@@ -30,8 +30,21 @@ curl -fsSL https://raw.githubusercontent.com/psouranis/harnesser/main/install.sh
 It downloads the latest GitHub Release tarball for Linux x86_64, verifies the
 SHA-256 checksum, installs `harn` in `~/.local/bin`, and seeds
 `~/.config/harnesser/profiles` only when that path does not exist. Re-run the
-same command to update. Set `HARNESSER_VERSION=vX.Y.Z` to pin a release or
-`HARNESSER_INSTALL_DIR=/path` to change the binary folder.
+same command or use `harn upgrade` to update. Set `HARNESSER_VERSION=vX.Y.Z`
+to pin a release or `HARNESSER_INSTALL_DIR=/path` to change the binary folder.
+
+Update an installed binary with `harn upgrade`:
+
+```sh
+harn upgrade                  # install the latest GitHub Release
+harn upgrade --check          # report current and latest versions
+harn upgrade --version v0.2.0 # install a specific release tag
+harn upgrade --force          # reinstall the current version
+```
+
+`harn upgrade` verifies the release SHA-256, checks that the downloaded binary
+runs, and replaces the current executable atomically. Homebrew installs remain
+managed by Homebrew; use `brew upgrade harn` there.
 
 From a checkout:
 
@@ -369,6 +382,7 @@ Every command accepts `--json` for the protocol envelope described in
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |
 | `harn update --profile <id> [kind] [id]` | refresh overlay entries from their sources |
+| `harn upgrade [--check] [--version <tag>] [--force]` | update the harn binary from GitHub Releases |
 | `harn permissions <id> ...` | inspect or edit profile permission rules |
 | `harn settings <id> ...` | inspect or edit profile settings overrides |
 | `harn agents <id> ...` | inspect or edit profile agent overrides |

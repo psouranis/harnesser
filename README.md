@@ -34,6 +34,7 @@ make install
 ```sh
 harn                  # the TUI
 harn launch lean      # launch OpenCode with a profile
+harn upgrade          # update harn from GitHub Releases
 ```
 
 See [docs/usage.md](docs/usage.md) for the full usage guide.

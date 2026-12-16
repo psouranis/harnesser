@@ -8,6 +8,7 @@ use serde_json::Value;
 mod context;
 mod eval;
 mod prompt;
+mod upgrade;
 
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
@@ -350,6 +351,15 @@ fn run(raw: Vec<String>) -> Result<i32> {
         "install" => handle_install(&core, &rest, json),
         "overlay" => handle_overlay(&core, &rest, json),
         "update" => handle_update(&core, &rest, json),
+        "upgrade" => {
+            let report = upgrade::run(&rest)?;
+            if json {
+                print_json(&report, vec![])?;
+            } else {
+                println!("{}", report.message);
+            }
+            Ok(0)
+        }
         "launch" => {
             let id = positional(&rest, 0, "profile id")?;
             let mut before = Vec::new();
@@ -1338,6 +1348,8 @@ usage:
   harn overlay path --profile <id>  print the profile overlay directory
   harn update --profile <id> [kind] [id]
                                     refresh path/git/npm/catalog overlay entries
+  harn upgrade [--check] [--version <tag>] [--force]
+                                    update harn from the latest GitHub Release
   harn permissions <id> [--json]    show profile permission rules
   harn permissions <id> set <action> <allow|ask|deny> [resource]
   harn permissions <id> reset [action [resource]]

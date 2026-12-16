@@ -96,8 +96,11 @@ impl AgentPrompt {
 fn model_label(value: &Value) -> Option<String> {
     let provider = value.get("providerID").and_then(Value::as_str)?;
     let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+    let variant = value.get("variant").and_then(Value::as_str);
     if id.is_empty() {
         Some(provider.to_string())
+    } else if let Some(variant) = variant {
+        Some(format!("{provider}/{id}#{variant}"))
     } else {
         Some(format!("{provider}/{id}"))
     }
@@ -264,6 +267,10 @@ mod tests {
         assert_eq!(
             model_label(&serde_json::json!({"providerID":"local","id":"qwen4"})),
             Some("local/qwen4".into())
+        );
+        assert_eq!(
+            model_label(&serde_json::json!({"providerID":"local","id":"qwen4","variant":"think"})),
+            Some("local/qwen4#think".into())
         );
         assert_eq!(model_label(&serde_json::json!({})), None);
     }

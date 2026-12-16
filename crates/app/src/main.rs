@@ -1,8 +1,9 @@
 use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warning};
+use harnesser_core::folders;
 use harnesser_core::ports::{ApplyMode, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
-use harnesser_opencode::{context, OpenCodeHarness};
+use harnesser_opencode::{context, usage, OpenCodeHarness};
 use serde::Serialize;
 use serde_json::Value;
 mod eval;
@@ -366,11 +367,10 @@ fn run(raw: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "launch" => {
-            let id = positional(&rest, 0, "profile id")?;
             let mut before = Vec::new();
             let mut after = Vec::new();
             let mut in_after = false;
-            for arg in &rest[1..] {
+            for arg in &rest {
                 if arg == "--" {
                     in_after = true;
                 } else if in_after {
@@ -379,7 +379,21 @@ fn run(raw: Vec<String>) -> Result<i32> {
                     before.push(arg.clone());
                 }
             }
-            let directory = before.first().map(PathBuf::from);
+            // `launch <id> [dir]`, or `launch [dir]` with a linked profile. A
+            // plain word is always a profile, so a typo cannot pick a folder.
+            let named = before
+                .first()
+                .is_some_and(|first| !first.starts_with('.') && !first.contains('/'));
+            // Absolute, because OpenCode starts inside this folder and would
+            // look for a relative path there again.
+            let directory = before
+                .get(usize::from(named))
+                .map(|raw| fs::canonicalize(raw).unwrap_or_else(|_| PathBuf::from(raw)));
+            let id = if named {
+                before[0].clone()
+            } else {
+                linked_profile(&core, directory.as_deref())?
+            };
             core.launch(
                 &id,
                 LaunchRequest {
@@ -388,6 +402,8 @@ fn run(raw: Vec<String>) -> Result<i32> {
                 },
             )
         }
+        "use" => handle_use(&core, &rest, json),
+        "usage" => handle_usage(&core, &rest, json),
         "panel" => {
             let id = positional(&rest, 0, "profile id")?;
             let data = core.panel(&id)?;
@@ -721,7 +737,7 @@ fn flag_present(args: &[String], flag: &str) -> bool {
 }
 
 fn positional_args(args: &[String]) -> Vec<String> {
-    const VALUE_FLAGS: &[&str] = &["--profile", "--name", "--from"];
+    const VALUE_FLAGS: &[&str] = &["--profile", "--name", "--from", "--days"];
     let mut out = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -973,6 +989,161 @@ fn parse_disabled(input: &str) -> Result<Disabled> {
     let value: Value = serde_json::from_str(input)?;
     let disabled = value.get("disabled").cloned().unwrap_or(value);
     serde_json::from_value(disabled).map_err(Error::from)
+}
+
+fn here(directory: Option<&Path>) -> Result<PathBuf> {
+    match directory {
+        Some(directory) if directory.is_dir() => Ok(directory.to_path_buf()),
+        Some(directory) => Err(Error::InvalidInput(format!(
+            "no such folder: {}",
+            directory.display()
+        ))),
+        None => std::env::current_dir().map_err(|err| Error::io("read current folder", err)),
+    }
+}
+
+fn linked_profile(core: &Core, directory: Option<&Path>) -> Result<String> {
+    let folder = here(directory)?;
+    folders::find(&core.roots().config_dir, &folder)?
+        .map(|(_, id)| id)
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "no profile for {}; link one with `harn use <id>` or run `harn launch <id>`",
+                folder.display()
+            ))
+        })
+}
+
+/// `harn use`: shows, sets, or clears the profile of a folder.
+fn handle_use(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let config = &core.roots().config_dir;
+    let args = positional_args(rest);
+    let folder = if flag_present(rest, "--clear") {
+        let folder = here(args.first().map(Path::new))?;
+        folders::set(config, &folder, None)?;
+        folder
+    } else if let Some(id) = args.first() {
+        core.profile(id)?;
+        let folder = here(args.get(1).map(Path::new))?;
+        folders::set(config, &folder, Some(id))?;
+        folder
+    } else {
+        here(None)?
+    };
+    let folder = fs::canonicalize(&folder).unwrap_or(folder);
+    let found = folders::find(config, &folder)?;
+    let links = folders::all(config)?;
+    if json {
+        print_json(
+            &serde_json::json!({
+                "folder": folder,
+                "profile": found.as_ref().map(|(_, id)| id),
+                "linked_at": found.as_ref().map(|(at, _)| at),
+                "folders": links,
+            }),
+            vec![],
+        )?;
+        return Ok(0);
+    }
+    match found {
+        Some((at, id)) => println!(
+            "{} uses {id} (linked at {})",
+            folder.display(),
+            at.display()
+        ),
+        None => println!("{} has no linked profile", folder.display()),
+    }
+    for (folder, id) in links {
+        println!("  {id:<16} {folder}");
+    }
+    Ok(0)
+}
+
+fn ago(then: u64, now: u64) -> String {
+    match now.saturating_sub(then) / 3600 {
+        0 => "this hour".to_string(),
+        hours @ 1..=47 => format!("{hours}h ago"),
+        hours => format!("{}d ago", hours / 24),
+    }
+}
+
+/// `harn usage`: what agents used, or the latest calls of one thing.
+fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let database = usage::database(&core.roots().home);
+    let now = harnesser_core::util::now_unix();
+    let days = match flag_value(rest, "--days")? {
+        Some(days) => days
+            .parse()
+            .ok()
+            .filter(|days| (1..=3650).contains(days))
+            .ok_or_else(|| Error::InvalidInput("--days takes 1 to 3650".into()))?,
+        None => 30,
+    };
+    let found = usage::read(&database, days, now)?;
+    if let Some(name) = positional_args(rest).first() {
+        let kind = if found.tools.contains_key(name) {
+            usage::Kind::Tool
+        } else if found.code_mode.contains_key(name) {
+            usage::Kind::CodeMode
+        } else if found.skills.contains_key(name) {
+            usage::Kind::Skill
+        } else if found.agents.contains_key(name) {
+            usage::Kind::Agent
+        } else {
+            return Err(Error::InvalidInput(format!(
+                "{name} was not used in {} days",
+                found.days
+            )));
+        };
+        let calls = usage::recent(&database, kind, name, 50)?;
+        if json {
+            print_json(&calls, vec![])?;
+        } else {
+            for call in calls {
+                println!(
+                    "{:>10}  {:<9}  {}",
+                    ago(call.at, now),
+                    call.status,
+                    call.input
+                );
+            }
+        }
+        return Ok(0);
+    }
+    if json {
+        print_json(&found, vec![])?;
+        return Ok(0);
+    }
+    println!(
+        "{} tool calls in {} sessions, last {} days",
+        found.calls, found.sessions, found.days
+    );
+    for (title, group) in [
+        ("tools", &found.tools),
+        ("from Code Mode", &found.code_mode),
+        ("skills loaded by agents", &found.skills),
+        ("subagents", &found.agents),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        println!("\n{title}");
+        let mut rows: Vec<_> = group.iter().collect();
+        rows.sort_by_key(|(name, count)| (std::cmp::Reverse(count.calls), name.to_string()));
+        for (name, count) in rows {
+            let failed = match count.failed {
+                0 => String::new(),
+                failed => format!("{failed} failed"),
+            };
+            println!(
+                "  {name:<32} {:>7}  {:<12} {}",
+                count.calls,
+                failed,
+                ago(count.last, now)
+            );
+        }
+    }
+    Ok(0)
 }
 
 fn positional(rest: &[String], index: usize, name: &str) -> Result<String> {
@@ -1366,7 +1537,9 @@ usage:
   harn agents <id> reset <agent> [key]
   harn agent-prompt <profile> <agent> [--raw] [--json]
                                     exact assembled prompt for one agent
-  harn launch <id> [dir] [-- args]
+  harn launch [id] [dir] [-- args]  launch a profile, by default the folder's own
+  harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
+  harn usage [name] [--days <n>]    what agents used, or the latest calls of one tool
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
   harn context [profile]             measure the assembled context tokens

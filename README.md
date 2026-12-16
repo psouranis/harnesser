@@ -36,6 +36,8 @@ make install
 ```sh
 harn                  # the TUI
 harn launch lean      # launch OpenCode with a profile
+harn use lean         # make it this folder's profile, then just `harn launch`
+harn usage            # what your agents really used
 harn upgrade          # update harn from GitHub Releases
 ```
 
@@ -43,11 +45,13 @@ See [docs/usage.md](docs/usage.md) for the full usage guide.
 
 The TUI shows what each profile costs in tokens before your first word, and
 lets you trim it: sections on the left, the list in the middle, details on the
-right. `m` measures a profile, `/` finds anything, and `?` lists the keys.
+right. `m` measures a profile, `U` turns off what your agents never use, `/`
+finds anything, and `?` lists the keys.
 
 | | |
 |---|---|
 | ![Permission rules with exceptions](docs/screenshots/permissions.png) | ![Settings and where each value comes from](docs/screenshots/settings.png) |
+| ![Tool calls, failures, and a chart by day](docs/screenshots/usage.png) | ![Turning off skills no agent used](docs/screenshots/trim.png) |
 | ![Finding an asset or a command](docs/screenshots/find.png) | ![A light theme](docs/screenshots/light.png) |
 
 Profiles are plain JSON in `profiles/<id>.json`; everything installed is

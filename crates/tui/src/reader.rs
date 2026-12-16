@@ -1,7 +1,7 @@
 //! Full-screen reader for sources and prompts, and what opens in it.
 
 use crate::model::{FileRow, Row};
-use crate::text::{self, expand_home, mask_json, plugin_code_file, source_files};
+use crate::text::{self, expand_home, plugin_code_file, source_files};
 use crate::{App, Confirm, Mode};
 use harnesser_core::domain::{Item, ItemKind};
 use harnesser_opencode::{adapters, implsrc, packages};
@@ -86,7 +86,7 @@ impl SourceView {
             // Never show config text that could not be masked.
             match harnesser_core::jsonc::read_jsonc(path) {
                 Ok(mut value) => {
-                    mask_json(&mut value);
+                    harnesser_core::redact::json(&mut value);
                     content = serde_json::to_string_pretty(&value).unwrap_or_default();
                     self.note = "Secrets are masked".to_string();
                 }
@@ -111,6 +111,7 @@ impl App<'_> {
                 self.view_path(title, &path);
             }
             Some(Row::File(file)) => self.view_path(file.name, &file.path),
+            Some(Row::Use { kind, name, .. }) => self.start_calls(kind, name),
             Some(Row::Part { title, .. }) => self.start_prompt(title != "Base system prompt"),
             _ => {}
         }

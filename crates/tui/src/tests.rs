@@ -6,6 +6,7 @@ use harnesser_core::ports::{
     ApplyReport, Change, Harness, LaunchRequest, LaunchSpec, Plan, ReloadHint, ScanContext,
 };
 use harnesser_core::Roots;
+use harnesser_opencode::usage::Count;
 use ratatui::backend::TestBackend;
 use std::collections::BTreeMap;
 
@@ -225,7 +226,7 @@ fn random_keys_and_clicks_never_break_the_screen() {
         (seed % below as u64) as usize
     };
     // Left out: keys that start OpenCode or download something.
-    let keys = "jkhgGpP123 /:?tsacixuIoSHnrXdEelq[]\\\"{.*-";
+    let keys = "jkhgGpP123 /:?tsacixuIoSHnrXdEelqfU[]\\\"{.*-";
     let special = [
         KeyCode::Up,
         KeyCode::Down,
@@ -243,8 +244,11 @@ fn random_keys_and_clicks_never_break_the_screen() {
     ];
     for (cols, lines) in [(140, 40), (80, 24), (50, 16)] {
         let mut app = App::new(&core).unwrap();
+        app.folder = temp.clone();
+        with_usage(&mut app);
         for _ in 0..600 {
-            let prompt = app.section == Section::Prompt && app.mode == Mode::Normal;
+            let reads = matches!(app.section, Section::Prompt | Section::Usage);
+            let prompt = reads && app.mode == Mode::Normal;
             let code = if random(2) == 0 {
                 special[random(special.len())]
             } else {
@@ -698,8 +702,14 @@ fn themes_preview_until_accepted() {
     press(&mut app, "\x1b");
     assert_eq!(app.palette.bg, before);
     press(&mut app, "tj\n");
-    let saved = theme::load(&core.roots().config_dir);
-    assert_eq!(saved.name, theme::ALL[1].name);
+    let config = &core.roots().config_dir;
+    assert_eq!(theme::load(config).name, theme::ALL[1].name);
+    // A file it cannot read stays as it is, folder links included.
+    std::fs::write(config.join("config.json"), "{ broken").unwrap();
+    press(&mut app, "tj\n");
+    assert!(app.failed);
+    let text = std::fs::read_to_string(config.join("config.json")).unwrap();
+    assert_eq!(text, "{ broken");
     let _ = std::fs::remove_dir_all(&temp);
 }
 
@@ -817,7 +827,7 @@ fn plugins_cost_what_their_skills_add() {
     }
     app.refresh_plugin_skills();
     let expected = model::entry_tokens("extra", "extra", &"x".repeat(360));
-    assert_eq!(app.plugin_skills["plug"], (1, expected));
+    assert_eq!(app.plugin_skills["plug"], (vec!["extra".into()], expected));
     app.go(Section::Plugins);
     press(&mut app, " ");
     assert_eq!(app.weigh("alpha").unwrap().change, -(expected as i64));
@@ -922,4 +932,141 @@ fn the_logo_needs_room() {
         assert!(!corner(&draw(&mut app, cols, lines)));
     }
     let _ = std::fs::remove_dir_all(&temp);
+}
+
+fn count(calls: u64, failed: u64) -> Count {
+    Count {
+        calls,
+        failed,
+        sessions: 1,
+        last: harnesser_core::util::now_unix() - 7200,
+        days: (0..20).collect(),
+        typical_ms: 1500,
+    }
+}
+
+fn with_usage(app: &mut App) {
+    let mut usage = Usage {
+        days: 20,
+        calls: 120,
+        sessions: 3,
+        ..Default::default()
+    };
+    usage.tools.insert("shell".into(), count(100, 20));
+    usage.code_mode.insert("memory.search".into(), count(7, 0));
+    usage.skills.insert("Small".into(), count(4, 0));
+    usage.agents.insert("coder".into(), count(2, 0));
+    app.usage = Some(Ok(usage));
+}
+
+#[test]
+fn usage_sits_next_to_cost_and_shows_failures() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    assert!(!screen(&mut app).contains("used"));
+    app.go(Section::Usage);
+    assert!(screen(&mut app).contains("Reading past sessions."));
+    with_usage(&mut app);
+    let text = screen(&mut app);
+    assert!(text.contains("last 20 days"), "{text}");
+    assert!(
+        text.contains("20%") && text.contains("20 (20.0%)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("memory.search") && text.contains("today"),
+        "{text}"
+    );
+    app.go(Section::Skills);
+    app.select_key("small");
+    let text = screen(&mut app);
+    assert!(text.contains("used"), "{text}");
+    assert!(
+        text.contains("Loaded 4 times in 20 days, last 2h ago."),
+        "{text}"
+    );
+    app.select_key("big");
+    assert!(screen(&mut app).contains("No agent loaded it in 20 days."));
+    app.go(Section::Mcp);
+    assert!(screen(&mut app).contains("Called 7 times"));
+    app.usage = Some(Err("no OpenCode sessions at /x".into()));
+    app.go(Section::Usage);
+    assert!(screen(&mut app).contains("no OpenCode sessions at /x"));
+    for (cols, lines) in [(200, 60), (108, 30), (80, 24), (50, 16)] {
+        with_usage(&mut app);
+        for detail in [false, true] {
+            app.detail = detail;
+            draw(&mut app, cols, lines);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn trimming_turns_off_only_what_was_ticked() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    press(&mut app, "U");
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.status.contains("Still reading"));
+    with_usage(&mut app);
+    press(&mut app, "U");
+    let names =
+        |app: &App| -> Vec<String> { app.trim.iter().map(|row| row.item.id.clone()).collect() };
+    // Used, built-in, and uncountable things are not offered.
+    assert_eq!(names(&app), ["big", "文言文"]);
+    assert!(screen(&mut app).contains("Turns off 2"));
+    press(&mut app, "j \n");
+    assert!(!on(&app, ItemKind::Skill, "big"));
+    assert!(on(&app, ItemKind::Skill, "文言文"));
+    assert!(core.profile("alpha").unwrap().disabled.skills.is_empty());
+    press(&mut app, "U");
+    screen(&mut app);
+    click(&mut app, &Hit::Pick(0));
+    assert_eq!(app.mode, Mode::Trim);
+    press(&mut app, "\n");
+    assert!(on(&app, ItemKind::Skill, "文言文"));
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_folder_opens_with_its_own_profile() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    assert_eq!(app.profile_id, "alpha");
+    app.folder = temp.clone();
+    press(&mut app, "2f");
+    let config = &core.roots().config_dir;
+    let linked = || folders::find(config, &temp).unwrap().map(|(_, id)| id);
+    assert_eq!(linked().as_deref(), Some("beta"), "{}", app.status);
+    folders::set(config, &std::env::current_dir().unwrap(), Some("beta")).unwrap();
+    let opened = App::new(&core).unwrap();
+    assert_eq!(opened.profile_id, "beta");
+    assert!(opened.status.contains("Opened beta"), "{}", opened.status);
+    press(&mut app, "f");
+    assert_eq!(linked(), None);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn calls_are_grouped_by_session() {
+    let call = |session: &str, status: &str, input: &str| harnesser_opencode::usage::Call {
+        at: 1000,
+        status: status.into(),
+        ms: Some(250),
+        session: session.into(),
+        input: input.into(),
+    };
+    let text = job::list_calls(
+        &[
+            call("Fix it", "completed", "ls"),
+            call("Fix it", "error", "make"),
+            call("", "completed", "pwd"),
+        ],
+        1060,
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "# Fix it");
+    assert!(lines[2].contains("250ms  failed  make"), "{text}");
+    assert_eq!(lines[4], "# Untitled session");
 }

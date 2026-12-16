@@ -54,6 +54,7 @@ impl App<'_> {
             Mode::Install => self.handle_install(code),
             Mode::Rule => self.handle_rule(code),
             Mode::AddSetting => self.handle_add(code),
+            Mode::Trim => self.handle_trim(code),
             Mode::Confirm(what) => match code {
                 KeyCode::Char('y') => self.confirm(what),
                 KeyCode::Esc | KeyCode::Char('n' | 'q') => self.mode = Mode::Normal,
@@ -184,6 +185,8 @@ impl App<'_> {
                 };
                 self.mode = Mode::Install;
             }
+            KeyCode::Char('f') => self.toggle_folder(),
+            KeyCode::Char('U') => self.open_trim(),
             KeyCode::Char('o') => self.go(Section::Overlay),
             KeyCode::Char('S') => self.go(Section::Settings),
             KeyCode::Char('H') => self.go(Section::Prompt),
@@ -364,6 +367,25 @@ impl App<'_> {
         }
     }
 
+    fn handle_trim(&mut self, code: KeyCode) {
+        let count = self.trim.len();
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.trim_cursor = turn(self.trim_cursor, count, true);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.trim_cursor = turn(self.trim_cursor, count, false);
+            }
+            KeyCode::Char(' ') => {
+                let row = &mut self.trim[self.trim_cursor];
+                row.off = !row.off;
+            }
+            KeyCode::Enter => self.apply_trim(),
+            KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+            _ => {}
+        }
+    }
+
     fn handle_install(&mut self, code: KeyCode) {
         let form = &mut self.install;
         match code {
@@ -493,7 +515,7 @@ impl App<'_> {
         };
         match self.mode {
             Mode::Normal => self.move_by(if code == KeyCode::Down { 1 } else { -1 }),
-            Mode::Find | Mode::Themes => return self.handle(code),
+            Mode::Find | Mode::Themes | Mode::Trim => return self.handle(code),
             Mode::Source => {
                 for _ in 0..3 {
                     self.handle(code);
@@ -536,6 +558,10 @@ impl App<'_> {
                     }) => self.set_rule(action, resource, effect),
                     _ => {}
                 }
+            }
+            Hit::Pick(index) if self.mode == Mode::Trim => {
+                self.trim_cursor = index;
+                return self.handle(KeyCode::Char(' '));
             }
             Hit::Pick(index) => {
                 if self.mode == Mode::Themes {

@@ -70,6 +70,8 @@ impl App<'_> {
             (format!("Rename {id}"), 'r'),
             (format!("Delete {id}"), 'X'),
             (format!("Edit {id}.json"), 'E'),
+            ("Turn off what is not used".to_string(), 'U'),
+            (format!("Link {id} to this folder, or undo"), 'f'),
             ("Check for problems".to_string(), 'd'),
             ("Choose a theme".to_string(), 't'),
             ("Show all keys".to_string(), '?'),
@@ -558,6 +560,59 @@ impl App<'_> {
                     ],
                 );
             }
+            Mode::Trim => {
+                let days = match &self.usage {
+                    Some(Ok(usage)) => usage.days,
+                    _ => 0,
+                };
+                let count = self.trim.len();
+                let f = self.frame(pen, 72, count + 10, &format!("Not used in {days} days"));
+                let height = f.h.saturating_sub(6);
+                let cursor = self.trim_cursor;
+                let first = (cursor + 1).saturating_sub(height);
+                for (index, row) in self
+                    .trim
+                    .clone()
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(height)
+                {
+                    let y = f.y + index - first;
+                    let mut note = row.item.kind.singular().to_string();
+                    if row.item.kind == ItemKind::Plugin {
+                        note.push_str(", may do more than its skills");
+                    }
+                    let label = format!("  {}", row.item.name);
+                    let tokens = match row.tokens {
+                        0 => String::new(),
+                        tokens => thousands(tokens),
+                    };
+                    let note = format!("{note}{tokens:>8}");
+                    self.popup_row(pen, &f, y, index, index == cursor, &label, &note);
+                    pen.switch(f.x, y, !row.off);
+                }
+                let chosen: Vec<&crate::TrimRow> = self.trim.iter().filter(|row| row.off).collect();
+                let saved: u64 = chosen.iter().map(|row| row.tokens).sum();
+                let y = f.y + f.h - 5;
+                let text = format!(
+                    "Turns off {}, saves ~{} tokens",
+                    chosen.len(),
+                    thousands(saved)
+                );
+                pen.put(f.x, y, &text, ink(p.allow));
+                let text = "Skills you start yourself with / are not recorded.";
+                pen.put(f.x, y + 2, &cut(text, f.w), ink(p.muted));
+                self.popup_keys(
+                    pen,
+                    &f,
+                    &[
+                        ("enter", "turn off", KeyCode::Enter),
+                        ("space", "keep or turn off", KeyCode::Char(' ')),
+                        ("esc", "cancel", KeyCode::Esc),
+                    ],
+                );
+            }
             Mode::Confirm(what) => {
                 let id = &self.profile_id;
                 let (title, text, yes) = match &what {
@@ -653,6 +708,7 @@ impl App<'_> {
                     ("V", "check with a live turn"),
                     ("n r X", "new, rename, delete"),
                     ("E", "edit its JSON"),
+                    ("f", "use it in this folder"),
                 ],
             ),
         ];
@@ -673,6 +729,7 @@ impl App<'_> {
             (
                 "Everywhere",
                 &[
+                    ("U", "turn off unused"),
                     ("I", "install into profile"),
                     ("d", "check for problems"),
                     ("t", "theme"),
@@ -681,7 +738,7 @@ impl App<'_> {
             ),
         ];
         let p = pen.p;
-        let f = self.frame(pen, 74, 20, "Keys");
+        let f = self.frame(pen, 74, 21, "Keys");
         let columns = if cols >= 62 { 2 } else { 1 };
         for (index, groups) in [LEFT, RIGHT].into_iter().take(columns).enumerate() {
             let x = f.x + index * (f.w / 2 + 1);

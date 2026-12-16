@@ -2,9 +2,9 @@
 //! cloning OpenCode's source.
 
 use crate::reader::SourceView;
-use crate::{App, Mode};
+use crate::{text, App, Mode};
 use harnesser_core::Core;
-use harnesser_opencode::{context, implsrc, preview, prompt, verify, OpenCodeHarness};
+use harnesser_opencode::{context, implsrc, preview, prompt, usage, verify, OpenCodeHarness};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
@@ -35,6 +35,35 @@ pub struct CloneRun {
     message: String,
     result: Option<Result<String, String>>,
     tool: String,
+}
+
+/// One line per call, under the session it belongs to.
+pub fn list_calls(calls: &[usage::Call], now: u64) -> String {
+    let mut out = String::new();
+    let mut session = None;
+    for call in calls {
+        if session != Some(&call.session) {
+            let title = match call.session.as_str() {
+                "" => "Untitled session",
+                title => title,
+            };
+            let gap = if session.is_some() { "\n" } else { "" };
+            out.push_str(&format!("{gap}# {title}\n"));
+            session = Some(&call.session);
+        }
+        let status = match call.status.as_str() {
+            "completed" => "",
+            "error" => "failed",
+            status => status,
+        };
+        let time = call.ms.map(text::duration).unwrap_or_default();
+        out.push_str(&format!(
+            "{:>9}  {time:>6}  {status:<7} {}\n",
+            text::ago(call.at, now),
+            call.input
+        ));
+    }
+    out
 }
 
 impl App<'_> {
@@ -110,6 +139,47 @@ impl App<'_> {
                 title: format!("Prompt for {agent}"),
                 note: format!("Exact system text and tools in {id}. Nothing was sent to a model"),
                 text: preview::capture(core, &id, &agent)?.render(false),
+            })
+        });
+    }
+
+    /// Reads past sessions without getting in the way: no spinner, and the
+    /// old numbers stay until the new ones arrive.
+    pub fn start_usage(&mut self) {
+        let (send, done) = mpsc::channel();
+        let database = usage::database(&self.core.roots().home);
+        std::thread::spawn(move || {
+            let now = harnesser_core::util::now_unix();
+            let _ = send.send(usage::read(&database, 30, now).map_err(|err| err.to_string()));
+        });
+        self.usage_run = Some(done);
+    }
+
+    pub fn poll_usage(&mut self) {
+        let Some(run) = &self.usage_run else {
+            return;
+        };
+        match run.try_recv() {
+            Ok(found) => self.usage = Some(found),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.usage = Some(Err("Reading past sessions stopped unexpectedly".to_string()));
+            }
+        }
+        self.usage_run = None;
+    }
+
+    pub fn start_calls(&mut self, kind: usage::Kind, name: String) {
+        let database = usage::database(&self.core.roots().home);
+        self.start(format!("Reading the latest {name} calls"), move |_| {
+            let calls = usage::recent(&database, kind, &name, 200)?;
+            Ok(Done::Text {
+                title: format!("Latest {name} calls"),
+                note: format!(
+                    "{} calls, newest first. Common secrets are masked",
+                    calls.len()
+                ),
+                text: list_calls(&calls, harnesser_core::util::now_unix()),
             })
         });
     }

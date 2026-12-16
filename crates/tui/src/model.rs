@@ -4,6 +4,7 @@ use crate::text;
 use crate::{App, PluginSkills};
 use harnesser_core::domain::{Inventory, Item, ItemKind, PermissionEffect, Profile, Source};
 use harnesser_opencode::context::Measurement;
+use harnesser_opencode::usage::{self, Count};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,10 +21,11 @@ pub enum Section {
     Settings,
     Overlay,
     Prompt,
+    Usage,
 }
 
 impl Section {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Agents,
         Self::Commands,
         Self::Skills,
@@ -34,6 +36,7 @@ impl Section {
         Self::Settings,
         Self::Overlay,
         Self::Prompt,
+        Self::Usage,
     ];
 
     pub fn label(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Section {
             Self::Settings => "Settings",
             Self::Overlay => "Overlay",
             Self::Prompt => "Prompt",
+            Self::Usage => "Usage",
         }
     }
 
@@ -243,6 +247,11 @@ pub enum Row {
         tokens: u64,
     },
     File(FileRow),
+    Use {
+        kind: usage::Kind,
+        name: String,
+        count: Count,
+    },
 }
 
 impl Row {
@@ -263,6 +272,7 @@ impl Row {
             Self::Overlay(index) => index.to_string(),
             Self::Part { title, about, .. } => format!("{title}\n{about}"),
             Self::File(file) => file.path.display().to_string(),
+            Self::Use { kind, name, .. } => format!("{kind:?}\n{name}"),
         }
     }
 }
@@ -480,6 +490,77 @@ impl App<'_> {
         }
     }
 
+    /// How much agents used an item. `None` when that cannot be known; zero
+    /// calls means it was available to count and nothing used it.
+    pub fn used(&self, item: &Item) -> Option<Count> {
+        let usage = self.usage.as_ref()?.as_ref().ok()?;
+        let skill = |id: &str| {
+            let mut all = usage.skills.iter();
+            all.find(|(name, _)| name.eq_ignore_ascii_case(id))
+                .map(|(_, count)| count)
+        };
+        let count = match item.kind {
+            ItemKind::Skill => skill(&item.id).or_else(|| skill(&item.name)).cloned(),
+            ItemKind::Mcp => {
+                let servers: Vec<&str> = self
+                    .inventory
+                    .of_kind(ItemKind::Mcp)
+                    .map(|server| server.id.as_str())
+                    .collect();
+                usage.server(&item.id, &servers)
+            }
+            ItemKind::Tool => usage.tools.get(&item.id).cloned(),
+            // Sessions do not say which primary agent ran them.
+            ItemKind::Agent => return usage.agents.get(&item.id).cloned(),
+            ItemKind::Command => return None,
+            ItemKind::Plugin => {
+                let (skills, _) = self.plugin_skills.get(&item.id)?;
+                skills.iter().filter_map(|id| skill(id)).fold(
+                    None,
+                    |total: Option<Count>, count| {
+                        let mut total = total.unwrap_or_default();
+                        total.add(count);
+                        Some(total)
+                    },
+                )
+            }
+        };
+        Some(count.unwrap_or_default())
+    }
+
+    fn usage_rows(&self) -> Vec<Row> {
+        let Some(Ok(usage)) = &self.usage else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        for (title, kind, group) in [
+            ("Tools", usage::Kind::Tool, &usage.tools),
+            (
+                "Called from Code Mode",
+                usage::Kind::CodeMode,
+                &usage.code_mode,
+            ),
+            ("Skills agents loaded", usage::Kind::Skill, &usage.skills),
+            ("Subagents", usage::Kind::Agent, &usage.agents),
+        ] {
+            if group.is_empty() {
+                continue;
+            }
+            if !rows.is_empty() {
+                rows.push(Row::Gap);
+            }
+            rows.push(Row::Head(title.to_string()));
+            let mut group: Vec<_> = group.iter().collect();
+            group.sort_by_key(|(name, count)| (std::cmp::Reverse(count.calls), *name));
+            rows.extend(group.into_iter().map(|(name, count)| Row::Use {
+                kind,
+                name: name.clone(),
+                count: count.clone(),
+            }));
+        }
+        rows
+    }
+
     pub fn weigh(&self, id: &str) -> Option<Weight> {
         let measured = self.measures.get(id)?;
         let profile = self.working(id)?;
@@ -548,6 +629,7 @@ impl App<'_> {
             Section::Settings => grouped(self.setting_rows(), SETTINGS),
             Section::Overlay => (0..self.overlay_entries.len()).map(Row::Overlay).collect(),
             Section::Prompt => self.prompt_rows(),
+            Section::Usage => self.usage_rows(),
             section => self.item_rows(section.kind().unwrap_or(ItemKind::Agent)),
         }
     }

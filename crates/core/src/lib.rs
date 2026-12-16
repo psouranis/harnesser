@@ -1,9 +1,11 @@
 pub mod domain;
 pub mod error;
+pub mod folders;
 pub mod jsonc;
 pub mod overlay;
 pub mod ports;
 pub mod protocol;
+pub mod redact;
 pub mod roots;
 pub mod service;
 pub mod state;
@@ -144,6 +146,8 @@ impl Core {
         if old_generated.is_dir() && !new_generated.exists() {
             let _ = std::fs::rename(&old_generated, &new_generated);
         }
+        // The rename is done; a broken config file must not report it as failed.
+        let _ = folders::rename(&self.roots.config_dir, old, Some(new));
         Ok(())
     }
 
@@ -181,6 +185,7 @@ impl Core {
             std::fs::rename(&overlay, &dest)
                 .map_err(|err| Error::io(format!("back up {}", overlay.display()), err))?;
         }
+        let _ = folders::rename(&self.roots.config_dir, id, None);
         Ok(backup)
     }
 

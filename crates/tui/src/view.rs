@@ -6,13 +6,15 @@ use crate::model::{
     self, misplaced_command, Row, Section, SettingRow, Values, MCP, SEGMENTS, SKILLS,
 };
 use crate::text::{
-    ago, brief, cut, masked, safe_source, short_number, show_value, tail, thousands, width, wrap,
+    ago, brief, cut, duration, masked, safe_source, short_number, show_value, tail, thousands,
+    width, wrap,
 };
 use crate::theme::{mix, Palette};
 use crate::{App, Focus, Mode, TWEEN};
 use crossterm::event::KeyCode;
 use harnesser_core::domain::{Item, ItemKind, PermissionEffect, Source};
 use harnesser_core::OverlayKind;
+use harnesser_opencode::usage::{self, Count};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -150,7 +152,7 @@ impl Pen<'_> {
         self.put(x, y, &line, ink(color));
     }
 
-    fn switch(&mut self, x: usize, y: usize, on: bool) {
+    pub fn switch(&mut self, x: usize, y: usize, on: bool) {
         let (mark, color) = if on {
             ("●", self.p.allow)
         } else {
@@ -211,6 +213,38 @@ fn tool_action(id: &str) -> &str {
         "read_mcp_resource" => "opencode_read_mcp_resource",
         id => id,
     }
+}
+
+/// Columns from the right edge to the end of the failure share.
+fn end_gap(w: usize) -> usize {
+    w.saturating_sub(44).clamp(6, 16) + 10
+}
+
+/// Columns from the right edge to the end of the use count, if it fits.
+fn used_column(w: usize) -> Option<usize> {
+    (w >= 50).then(|| w.saturating_sub(48).clamp(6, 16) + 10)
+}
+
+fn used_text(kind: ItemKind, count: &Count, days: u64) -> String {
+    if count.calls == 0 {
+        return match kind {
+            ItemKind::Skill => format!("No agent loaded it in {days} days."),
+            ItemKind::Plugin => format!("No agent loaded its skills in {days} days."),
+            _ => format!("Not called in {days} days."),
+        };
+    }
+    let verb = match kind {
+        ItemKind::Skill => "Loaded",
+        ItemKind::Plugin => "Its skills were loaded",
+        ItemKind::Agent => "Started as a subagent",
+        _ => "Called",
+    };
+    let times = match count.calls {
+        1 => "once".to_string(),
+        calls => format!("{} times", thousands(calls)),
+    };
+    let last = ago(count.last, harnesser_core::util::now_unix());
+    format!("{verb} {times} in {days} days, last {last}.")
 }
 
 fn plural(count: usize, one: &str) -> String {
@@ -641,6 +675,10 @@ impl App<'_> {
             (None, Section::Settings) => (changed(self.profile.settings.len()), "from"),
             (None, Section::Overlay) => (format!("assets only {} has", self.profile_id), ""),
             (None, Section::Prompt) => ("what the model reads".to_string(), "tokens"),
+            (None, Section::Usage) => match &self.usage {
+                Some(Ok(usage)) => (format!("last {} days", usage.days), "calls"),
+                _ => (String::new(), ""),
+            },
             (None, section) => {
                 let (on, all) = self.on_count(section.kind().unwrap_or(ItemKind::Agent));
                 let right = match section {
@@ -655,11 +693,29 @@ impl App<'_> {
             }
         };
         let columns = self.section == Section::Permissions && self.agent.is_none();
-        let reserve = if columns { 23 } else { right.len() + 2 };
+        let uses = match self.section {
+            Section::Skills | Section::Mcp if right == "tokens" => used_column(w),
+            Section::Usage if !right.is_empty() && w >= 50 => Some(end_gap(w)),
+            _ => None,
+        };
+        let uses = uses.filter(|_| self.agent.is_none() && self.usage_ready());
+        let reserve = match uses {
+            _ if columns => 23,
+            Some(gap) => gap + 8,
+            None => right.len() + 2,
+        };
         if at + 2 + width(&note) + reserve <= end {
             pen.put(at + 2, y, &note, ink(p.muted));
         }
         pen.put_right(end - 1, y, right, ink(p.muted));
+        if let Some(gap) = uses {
+            let label = if self.section == Section::Usage {
+                "failed"
+            } else {
+                "used"
+            };
+            pen.put_right(end - gap, y, label, ink(p.muted));
+        }
         if columns {
             for (effect, at) in EFFECTS.iter().zip([21, 13, 6]) {
                 pen.put(end - at, y, effect.label(), ink(p.muted));
@@ -699,6 +755,7 @@ impl App<'_> {
             .filter_map(|row| match row {
                 Row::Item(item) => self.weight(item),
                 Row::Part { tokens, .. } => Some(*tokens),
+                Row::Use { count, .. } => Some(count.calls),
                 _ => None,
             })
             .max()
@@ -772,6 +829,26 @@ impl App<'_> {
                     let note = cut(&file.note, (end - 1).saturating_sub(after + 1));
                     pen.put(after + 1, y, &note, ink(p.muted));
                 }
+                Row::Use {
+                    name: title, count, ..
+                } => {
+                    let gap = end_gap(w);
+                    let bar = gap.saturating_sub(10);
+                    pen.put(x + 2, y, &cut(title, w.saturating_sub(gap + 8)), name);
+                    if count.failed > 0 && w >= 50 {
+                        let share = count.failed * 100 / count.calls.max(1);
+                        let text = match share {
+                            0 => "<1%".to_string(),
+                            share => format!("{share}%"),
+                        };
+                        let color = if share >= 10 { p.warn } else { p.muted };
+                        pen.put_right(end - gap, y, &text, ink(color));
+                    }
+                    // Square root, or one busy tool would flatten all others.
+                    let share = (count.calls as f64 / heaviest).sqrt();
+                    pen.weight(end - bar - 8, y, bar, share, p.seg[4]);
+                    pen.put_right(end - 1, y, &thousands(count.calls), ink(p.text));
+                }
                 Row::Gap | Row::Head(_) => {}
             }
         }
@@ -789,6 +866,11 @@ impl App<'_> {
         let room = area.w.saturating_sub(2);
         if self.section != Section::Overlay {
             let text = match self.section {
+                Section::Usage => match &self.usage {
+                    Some(Err(err)) => err.clone(),
+                    Some(Ok(_)) => "No tool calls yet.".to_string(),
+                    None => "Reading past sessions.".to_string(),
+                },
                 Section::Prompt => {
                     "Nothing measured yet. Press m to run one live turn.".to_string()
                 }
@@ -843,7 +925,20 @@ impl App<'_> {
                     return;
                 };
                 let bar = w.saturating_sub(48).clamp(6, 16);
-                label(pen, w.saturating_sub(bar + 15));
+                let gap = used_column(w).filter(|_| self.usage_ready());
+                label(
+                    pen,
+                    w.saturating_sub(bar + 15 + if gap.is_some() { 7 } else { 0 }),
+                );
+                if let (Some(gap), Some(count)) = (gap, self.used(item)) {
+                    let (used, color) = match count.calls {
+                        // Off everywhere says nothing about being useful.
+                        0 if !on => (String::new(), p.muted),
+                        0 => ("0".to_string(), p.warn),
+                        calls => (thousands(calls), if on { p.text } else { p.muted }),
+                    };
+                    pen.put_right(end - gap, y, &used, ink(color));
+                }
                 let color = match (on, item.kind) {
                     (false, _) => mix(p.faint, p.text, 0.12),
                     (true, ItemKind::Mcp) => p.seg[MCP],
@@ -1062,6 +1157,10 @@ impl App<'_> {
                 page.gap();
                 page.text(pen, about, p.text);
             }
+            Some(Row::Use { kind, name, count }) => {
+                page.keys = vec![(KeyCode::Char('v'), "See the latest calls")];
+                self.about_use(pen, &mut page, *kind, name, count);
+            }
             Some(Row::File(file)) => {
                 page.keys = vec![
                     (KeyCode::Char('v'), "Read it"),
@@ -1098,6 +1197,74 @@ impl App<'_> {
                 ink(p.text),
             );
             self.hits.add(page.x, y, page.w, Hit::Key(*key));
+        }
+    }
+
+    fn usage_ready(&self) -> bool {
+        matches!(self.usage, Some(Ok(_)))
+    }
+
+    fn about_use(
+        &self,
+        pen: &mut Pen,
+        page: &mut Details,
+        kind: usage::Kind,
+        name: &str,
+        count: &Count,
+    ) {
+        let p = pen.p;
+        page.title(pen, name);
+        let what = match kind {
+            usage::Kind::Tool => "Tool, counted across all profiles",
+            usage::Kind::CodeMode => "Called from JavaScript in Code Mode",
+            usage::Kind::Skill => "Skill, loaded by an agent",
+            usage::Kind::Agent => "Agent, started by another agent",
+        };
+        page.text(pen, what, p.muted);
+        page.gap();
+        let now = harnesser_core::util::now_unix();
+        page.pair(pen, "Calls", &thousands(count.calls), p.text);
+        let failed = match count.failed {
+            0 => "none".to_string(),
+            failed => format!(
+                "{} ({:.1}%)",
+                thousands(failed),
+                failed as f64 * 100.0 / count.calls.max(1) as f64
+            ),
+        };
+        let bad = count.failed * 10 >= count.calls.max(1);
+        page.pair(pen, "Failed", &failed, if bad { p.warn } else { p.text });
+        page.pair(pen, "Sessions", &thousands(count.sessions), p.text);
+        page.pair(pen, "Last", &ago(count.last, now), p.text);
+        if count.typical_ms > 0 {
+            page.pair(pen, "Typical", &duration(count.typical_ms), p.text);
+        }
+        page.gap();
+
+        // A column per day, four lines tall.
+        const LINES: usize = 4;
+        const BLOCKS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let most = count.days.iter().copied().max().unwrap_or(0).max(1) as usize;
+        let days = &count.days[count.days.len().saturating_sub(page.w)..];
+        if days.len() < 2 || page.left() < LINES + 1 {
+            return;
+        }
+        for (column, calls) in days.iter().enumerate() {
+            let eighths = (*calls as usize * LINES * 8).div_ceil(most);
+            for line in 0..LINES {
+                let fill = eighths.saturating_sub((LINES - 1 - line) * 8).min(8);
+                pen.put(page.x + column, page.y + line, BLOCKS[fill], ink(p.seg[4]));
+            }
+        }
+        page.y += LINES;
+        pen.put(
+            page.x,
+            page.y,
+            &format!("{}d ago", days.len()),
+            ink(p.muted),
+        );
+        if days.len() >= 16 {
+            pen.put_right(page.x + days.len(), page.y, "today", ink(p.muted));
         }
     }
 
@@ -1238,9 +1405,16 @@ impl App<'_> {
                 let text = format!("Would add ~{tokens} tokens to every request");
                 page.text(pen, &text, p.muted);
             }
-            if let Some((count, _)) = self.plugin_skills.get(&item.id) {
-                let text = format!("From the {} it brings.", plural(*count, "skill"));
+            if let Some((skills, _)) = self.plugin_skills.get(&item.id) {
+                let text = format!("From the {} it brings.", plural(skills.len(), "skill"));
                 page.text(pen, &text, p.muted);
+            }
+            page.gap();
+        }
+        if let (Some(count), Some(Ok(usage))) = (self.used(item), &self.usage) {
+            page.text(pen, &used_text(item.kind, &count, usage.days), p.text);
+            if item.kind == ItemKind::Skill && count.calls == 0 {
+                page.text(pen, "Starting it yourself with / is not recorded.", p.muted);
             }
             page.gap();
         }

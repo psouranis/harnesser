@@ -15,6 +15,7 @@ pub mod prompt;
 mod remove;
 mod scan;
 pub mod sources;
+pub mod usage;
 pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};

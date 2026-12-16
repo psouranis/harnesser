@@ -259,6 +259,32 @@ skills they bring, and an MCP server's from a profile that was measured with
 it on. Text a plugin injects in other ways is counted under tools and other
 once you measure again. Skills and plugins are listed heaviest first.
 
+### Usage
+
+The `used` column beside the token cost says how often agents loaded a skill or
+called a server lately, up to 30 days back. A skill that costs tokens and shows
+`0` is a candidate to turn off.
+
+- `U` lists everything that is on but was not used, with what it costs. `Space`
+  switches a line, `Enter` applies it, and nothing is saved until `s`. Plugins
+  start as on, because they can do more than bring skills.
+- The Usage section lists tools, Code Mode calls, skills, and subagents, with
+  how many calls failed and a chart by day. `v` shows the latest calls.
+
+The numbers come from OpenCode's own session database, which harn only reads.
+They cover every profile together. Skills you start yourself with `/` are not
+recorded there, so keep the ones you know you use. Common secrets in commands
+are masked, but a list of commands can still be private: look before you share
+a screenshot.
+
+From the CLI:
+
+```sh
+harn usage                  # everything, last 30 days
+harn usage --days 7
+harn usage webfetch         # the latest 50 calls of one tool, skill or agent
+```
+
 ### Assets
 
 Agents, Commands, Skills, Plugins, MCP, and Tools list what the profile can
@@ -278,6 +304,20 @@ use. Items that are off are grouped at the bottom, with what they would add.
 it, `X` deletes it and keeps a backup (both need OpenCode closed for that
 profile), `E` edits its JSON, and `d` checks it for
 problems. `t` picks a theme, with a live preview.
+
+`f` links the current folder to the open profile, and `f` again undoes it. From
+then on harn opens with that profile there, and `harn launch` needs no name:
+
+```sh
+harn use lean          # link this folder
+harn use               # show the link that applies here, and all others
+harn launch            # launch the linked profile
+harn launch ./api      # the same for another folder
+harn use --clear       # unlink
+```
+
+A link also covers the folders inside it, unless one has its own. Git worktrees
+follow their main checkout, wherever they are.
 
 ### Overlay section
 
@@ -401,7 +441,9 @@ Every command accepts `--json` for the protocol envelope described in
 | `harn show <id>` | show one profile |
 | `harn plan <id>` | show the files a profile will materialize |
 | `harn apply <id> [--live] [--stdin-json]` | generate a profile's config directory |
-| `harn launch <id> [dir] [-- args]` | apply and launch OpenCode with a profile |
+| `harn launch [id] [dir] [-- args]` | apply and launch OpenCode with a profile, by default the folder's own |
+| `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
+| `harn usage [name] [--days <n>]` | what agents used, or the latest calls of one thing |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |
@@ -424,7 +466,7 @@ Every command accepts `--json` for the protocol envelope described in
 
 ```
 ~/.config/harnesser/profiles/<id>.json    portable profile definitions
-~/.config/harnesser/config.json           harn TUI theme/UI config
+~/.config/harnesser/config.json           theme and linked folders
 ~/.harnesser/catalog/                     OpenCode source catalog for all profiles
 ~/.harnesser/profiles/<id>/               per-profile overlay and manifest.json
 ~/.harnesser/opencode/<id>/               generated complete OpenCode config copy

@@ -1,5 +1,5 @@
 use harnesser_core::util::atomic_write;
-use harnesser_core::Result;
+use harnesser_core::{Error, Result};
 use ratatui::style::Color;
 use serde_json::{Map, Value};
 use std::fs;
@@ -424,14 +424,14 @@ pub fn load(config_dir: &Path) -> &'static Theme {
 
 pub fn save(config_dir: &Path, name: &str) -> Result<()> {
     let path = config_dir.join("config.json");
-    let mut root = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    // The file also holds folder links, so a broken one is left alone.
+    let mut root: Map<String, Value> = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|err| Error::json(format!("parse {}", path.display()), err))?,
+        Err(_) => Map::new(),
+    };
     root.insert("theme".to_string(), Value::String(name.to_string()));
-    let mut bytes =
-        serde_json::to_vec_pretty(&Value::Object(root.into_iter().collect::<Map<_, _>>()))?;
+    let mut bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
     bytes.push(b'\n');
     atomic_write(&path, &bytes, 0o644)
 }

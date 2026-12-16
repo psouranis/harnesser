@@ -1,6 +1,6 @@
 //! Text measuring and small file and JSON helpers shared by the views.
 
-use harnesser_core::{Error, Result};
+use harnesser_core::{redact, Error, Result};
 use ratatui::text::Span;
 use serde_json::{Map, Value};
 use std::fs;
@@ -131,6 +131,14 @@ pub fn short_number(value: u64) -> String {
     }
 }
 
+pub fn duration(ms: u64) -> String {
+    match ms {
+        0..=999 => format!("{ms}ms"),
+        1000..=59_999 => format!("{:.1}s", ms as f64 / 1000.0),
+        _ => format!("{}m {}s", ms / 60_000, ms / 1000 % 60),
+    }
+}
+
 pub fn ago(then: u64, now: u64) -> String {
     match now.saturating_sub(then) {
         0..=59 => "just now".to_string(),
@@ -241,82 +249,9 @@ fn is_source_file(path: &Path) -> bool {
     )
 }
 
-fn is_secret(key: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "password",
-        "passphrase",
-        "secret",
-        "token",
-        "apikey",
-        "authorization",
-        "bearer",
-        "cookie",
-        "credential",
-        "private",
-    ];
-    let key: String = key
-        .chars()
-        .filter(|ch| !matches!(ch, '-' | '_' | '.' | ' '))
-        .collect::<String>()
-        .to_ascii_lowercase();
-    WORDS.iter().any(|word| key.contains(word))
-}
-
-/// Hides secrets in config values. Headers and environment variables hold
-/// them under any name, so those are hidden whole.
-pub fn mask_json(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, item) in map {
-                // `reserved_tokens: 2000` is a limit, not a token.
-                let limit = key.to_ascii_lowercase().ends_with("tokens") && item.is_number();
-                if matches!(key.as_str(), "headers" | "environment" | "env") {
-                    hide(item);
-                } else if is_secret(key) && !limit && !item.is_boolean() {
-                    *item = Value::String("***".to_string());
-                } else {
-                    mask_json(item);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_json),
-        Value::String(text) => *text = mask_url(text),
-        _ => {}
-    }
-}
-
-fn hide(value: &mut Value) {
-    match value {
-        Value::Object(map) => map.values_mut().for_each(hide),
-        Value::Array(items) => items.iter_mut().for_each(hide),
-        value => *value = Value::String("***".to_string()),
-    }
-}
-
-/// Drops the login and the query from URLs; either can carry a key.
-fn mask_url(text: &str) -> String {
-    text.split(' ').map(mask_word).collect::<Vec<_>>().join(" ")
-}
-
-fn mask_word(text: &str) -> String {
-    let Some((scheme, rest)) = text.split_once("://") else {
-        return text.to_string();
-    };
-    let (rest, query) = match rest.split_once('?') {
-        Some((rest, _)) => (rest, "?***"),
-        None => (rest, ""),
-    };
-    let host = rest.find('/').unwrap_or(rest.len());
-    let rest = match rest[..host].rfind('@') {
-        Some(at) => format!("***{}", &rest[at..]),
-        None => rest.to_string(),
-    };
-    format!("{scheme}://{rest}{query}")
-}
-
 pub fn masked(key: &str, value: &Value) -> Value {
     let mut wrapped = serde_json::json!({ key: value });
-    mask_json(&mut wrapped);
+    redact::json(&mut wrapped);
     wrapped[key].take()
 }
 
@@ -328,7 +263,7 @@ pub fn holds_secret(key: &str, value: &Value) -> bool {
 /// address or program, because arguments can hold keys too.
 pub fn safe_source(spec: &str) -> String {
     if !spec.trim_start().starts_with('{') {
-        return mask_url(spec);
+        return redact::urls(spec);
     }
     let config: Value = serde_json::from_str(spec).unwrap_or_default();
     let program = match config.get("command") {
@@ -337,7 +272,7 @@ pub fn safe_source(spec: &str) -> String {
         _ => None,
     };
     match (config.get("url").and_then(Value::as_str), program) {
-        (Some(url), _) => format!("inline config for {}", mask_url(url)),
+        (Some(url), _) => format!("inline config for {}", redact::urls(url)),
         (None, Some(program)) => format!("inline config running {program}"),
         _ => "inline config".to_string(),
     }
@@ -562,7 +497,7 @@ mod tests {
             "model": "local/qwen4",
             "note": "see https://me:pw0@host.dev/a for more",
         });
-        mask_json(&mut config);
+        redact::json(&mut config);
         let shown = config.to_string();
         assert!(!shown.contains("pw"), "{shown}");
         for kept in ["host.dev/mcp", "2000", "local/qwen4", "Authorization"] {

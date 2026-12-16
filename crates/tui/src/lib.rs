@@ -24,9 +24,10 @@ use harnesser_core::domain::{
     Disabled, Inventory, ItemKind, PermissionEffect, Profile, ProfileSummary, Source,
 };
 use harnesser_core::ports::ApplyMode;
-use harnesser_core::{Core, Error, OverlayKind, Result};
+use harnesser_core::{folders, Core, Error, OverlayKind, Result};
 use harnesser_opencode::context::{self, Measurement};
 use harnesser_opencode::overlay::{self, OverlayListItem};
+use harnesser_opencode::usage::Usage;
 use job::{CloneRun, Job};
 use model::{Row, Section, SettingRow, Values, Weight};
 use ratatui::backend::CrosstermBackend;
@@ -37,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{Palette, Theme};
 use view::Hits;
@@ -68,6 +69,8 @@ enum Mode {
     Install,
     Rule,
     AddSetting,
+    /// Choosing which unused things to turn off.
+    Trim,
     Confirm(Confirm),
 }
 
@@ -133,7 +136,8 @@ struct AddForm {
     error: String,
 }
 
-type PluginSkills = HashMap<String, (usize, u64)>;
+/// The skills each plugin adds to the prompt, and their tokens.
+type PluginSkills = HashMap<String, (Vec<String>, u64)>;
 
 /// What another profile can use, for its tab cost and unsaved changes.
 #[derive(Default)]
@@ -142,8 +146,23 @@ struct World {
     plugin_skills: PluginSkills,
 }
 
+/// Something that is on but was not used, in the trim popup.
+#[derive(Clone)]
+struct TrimRow {
+    item: harnesser_core::domain::Item,
+    tokens: u64,
+    off: bool,
+}
+
 struct App<'a> {
     core: &'a Core,
+    /// Where harn runs, for the folder's own profile.
+    folder: PathBuf,
+    /// What agents used lately. Read in the background.
+    usage: Option<std::result::Result<Usage, String>>,
+    usage_run: Option<mpsc::Receiver<std::result::Result<Usage, String>>>,
+    trim: Vec<TrimRow>,
+    trim_cursor: usize,
     profiles: Vec<ProfileSummary>,
     profile_id: String,
     /// Working copy of the current profile. `saved` is what is on disk.
@@ -215,10 +234,12 @@ pub fn run(core: &Core) -> Result<()> {
         }
     }));
     let mut app = App::new(core)?;
+    app.start_usage();
     let mut terminal = setup()?;
     let result = loop {
         app.poll_clone();
         app.poll_job();
+        app.poll_usage();
         terminal
             .draw(|frame| app.render(frame))
             .map_err(|err| Error::io("draw", err))?;
@@ -251,6 +272,7 @@ pub fn run(core: &Core) -> Result<()> {
                 let result = core.launch(&app.profile_id, Default::default());
                 terminal = setup()?;
                 app.reload();
+                app.start_usage();
                 match result {
                     Ok(0) => app.say(format!("Back from {}", app.profile_id)),
                     Ok(code) => app.fail(format!("OpenCode exited with code {code}")),
@@ -299,10 +321,23 @@ impl<'a> App<'a> {
                 core.roots().profiles_dir.display()
             )));
         };
-        let profile_id = first.id.clone();
+        let folder = std::env::current_dir().unwrap_or_else(|_| core.roots().home.clone());
+        let linked = folders::find(&core.roots().config_dir, &folder)
+            .ok()
+            .flatten()
+            .filter(|(_, id)| profiles.iter().any(|one| one.id == *id));
+        let profile_id = match &linked {
+            Some((_, id)) => id.clone(),
+            None => first.id.clone(),
+        };
         let theme = theme::load(&core.roots().config_dir);
         let mut app = Self {
             core,
+            folder,
+            usage: None,
+            usage_run: None,
+            trim: Vec::new(),
+            trim_cursor: 0,
             profile: core.profile(&profile_id)?,
             inventory: core.inventory_for(&profile_id)?,
             profiles,
@@ -349,6 +384,10 @@ impl<'a> App<'a> {
             columns: 0,
         };
         app.load_all();
+        if let Some((at, id)) = linked.filter(|_| app.status.is_empty()) {
+            let at = app.nice_path(&at, 60);
+            app.say(format!("Opened {id}, linked to {at}"));
+        }
         Ok(app)
     }
 
@@ -356,7 +395,7 @@ impl<'a> App<'a> {
     fn tick(&self) -> Duration {
         if self.tween.is_some() {
             Duration::from_millis(16)
-        } else if self.job.is_some() {
+        } else if self.job.is_some() || self.usage_run.is_some() {
             Duration::from_millis(100)
         } else {
             Duration::from_millis(250)
@@ -679,7 +718,9 @@ impl<'a> App<'a> {
                 ..
             } => self.set_rule(&action, &resource, next_effect(Some(effect))),
             Row::Setting(row) => self.toggle_setting(&row),
-            Row::Overlay(_) | Row::File(_) | Row::Part { .. } => self.detail = true,
+            Row::Overlay(_) | Row::File(_) | Row::Part { .. } | Row::Use { .. } => {
+                self.detail = true
+            }
             Row::Gap | Row::Head(_) => {}
         }
     }
@@ -1227,6 +1268,93 @@ impl<'a> App<'a> {
         }
     }
 
+    /// `f`: makes this profile the one harn opens here, or undoes that.
+    fn toggle_folder(&mut self) {
+        let config = self.core.roots().config_dir.clone();
+        let here = std::fs::canonicalize(&self.folder).unwrap_or_else(|_| self.folder.clone());
+        let place = self.nice_path(&here, 60);
+        let id = self.profile_id.clone();
+        let linked = match folders::find(&config, &here) {
+            Ok(linked) => linked,
+            Err(err) => return self.fail(err),
+        };
+        let (profile, message) = match linked {
+            Some((at, now)) if now == id && at == here => {
+                (None, format!("{place} is no longer linked to {id}"))
+            }
+            Some((at, now)) if now == id => {
+                let at = self.nice_path(&at, 60);
+                return self.say(format!("{place} already uses {id}, linked at {at}"));
+            }
+            _ => (
+                Some(id.as_str()),
+                format!("harn now opens and launches {id} in {place}. f undoes it"),
+            ),
+        };
+        match folders::set(&config, &here, profile) {
+            Ok(()) => self.say(message),
+            Err(err) => self.fail(err),
+        }
+    }
+
+    /// `U`: offers to turn off what no agent used.
+    fn open_trim(&mut self) {
+        let days = match &self.usage {
+            Some(Ok(usage)) => usage.days,
+            Some(Err(err)) => {
+                let err = err.clone();
+                return self.fail(err);
+            }
+            None => return self.say("Still reading past sessions. Try again in a moment"),
+        };
+        let mut rows: Vec<TrimRow> = self
+            .inventory
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.kind,
+                    ItemKind::Skill | ItemKind::Mcp | ItemKind::Plugin
+                ) && item.source != Source::Builtin
+                    && !self.profile.item_disabled(item)
+                    && self.used(item).is_some_and(|count| count.calls == 0)
+            })
+            .map(|item| TrimRow {
+                tokens: self.weight(item).unwrap_or(0),
+                // A plugin can do more than bring skills, so it is only offered.
+                off: item.kind != ItemKind::Plugin,
+                item: item.clone(),
+            })
+            .collect();
+        if rows.is_empty() {
+            return self.say(format!(
+                "Everything that is on was used in the last {days} days"
+            ));
+        }
+        rows.sort_by_key(|row| (!row.off, std::cmp::Reverse(row.tokens)));
+        self.trim = rows;
+        self.trim_cursor = 0;
+        self.mode = Mode::Trim;
+    }
+
+    fn apply_trim(&mut self) {
+        let before = self.bar();
+        let rows = std::mem::take(&mut self.trim);
+        let mut count = 0;
+        for row in rows.iter().filter(|row| row.off) {
+            self.profile.set_item_disabled(&row.item, true);
+            count += 1;
+        }
+        self.mode = Mode::Normal;
+        self.regroup();
+        self.animate(before);
+        if count > 0 {
+            self.say(format!(
+                "Turned off {count}. s saves, Space brings one back"
+            ));
+        }
+    }
+
     fn run_doctor(&mut self) {
         match self.core.doctor(Some(&self.profile_id)) {
             Ok(report) => {
@@ -1308,13 +1436,17 @@ fn plugin_skills(profile: &Profile, inventory: &Inventory) -> PluginSkills {
                 .map(|pin| pin.dir.clone())
                 .or_else(|| plugin_dir(item))?;
             // A catalog skill with the same name is already counted.
-            let skills: Vec<u64> = harnesser_opencode::packages::skills(&dir)
-                .iter()
+            let skills: Vec<(String, u64)> = harnesser_opencode::packages::skills(&dir)
+                .into_iter()
                 .filter(|(id, _)| inventory.find(ItemKind::Skill, id).is_none())
-                .map(|(id, about)| model::entry_tokens(id, id, about))
+                .map(|(id, about)| {
+                    let tokens = model::entry_tokens(&id, &id, &about);
+                    (id, tokens)
+                })
                 .collect();
-            let found = (skills.len(), skills.iter().sum());
-            (!skills.is_empty()).then(|| (item.id.clone(), found))
+            let tokens = skills.iter().map(|(_, tokens)| tokens).sum();
+            let ids: Vec<String> = skills.into_iter().map(|(id, _)| id).collect();
+            (!ids.is_empty()).then(|| (item.id.clone(), (ids, tokens)))
         })
         .collect()
 }

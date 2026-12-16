@@ -909,3 +909,17 @@ fn finished_jobs_wait_for_whatever_is_open() {
     assert_eq!(app.mode, Mode::Source);
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn the_logo_needs_room() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    let corner = |rows: &[String]| rows[0].contains('▄') || rows[0].contains('▀');
+    let wide = draw(&mut app, 140, 40);
+    assert!(corner(&wide));
+    assert!(wide[1].contains("harn ") && wide[3].contains("Prompt size"));
+    for (cols, lines) in [(90, 40), (140, 24)] {
+        assert!(!corner(&draw(&mut app, cols, lines)));
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}

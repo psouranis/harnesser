@@ -1,10 +1,12 @@
-# Harnesser
+<img src="docs/logo.svg" width="300" alt="harn: a surfer holding a wave by a rein">
 
-![harn showing a profile's skills and what each one costs in tokens](docs/screenshot.png)
+# Harnesser
 
 Give every task an OpenCode profile: agents, commands, skills, plugins, MCP
 servers, and built-in tools, toggled per profile and launched isolated. One
 binary: `harn`.
+
+![harn showing a profile's skills and what each one costs in tokens](docs/screenshots/skills.png)
 
 ## Install
 
@@ -42,6 +44,11 @@ See [docs/usage.md](docs/usage.md) for the full usage guide.
 The TUI shows what each profile costs in tokens before your first word, and
 lets you trim it: sections on the left, the list in the middle, details on the
 right. `m` measures a profile, `/` finds anything, and `?` lists the keys.
+
+| | |
+|---|---|
+| ![Permission rules with exceptions](docs/screenshots/permissions.png) | ![Settings and where each value comes from](docs/screenshots/settings.png) |
+| ![Finding an asset or a command](docs/screenshots/find.png) | ![A light theme](docs/screenshots/light.png) |
 
 Profiles are plain JSON in `profiles/<id>.json`; everything installed is
 enabled unless listed under `disabled`:

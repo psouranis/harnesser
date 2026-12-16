@@ -351,13 +351,18 @@ impl Palette {
             color
         };
         let muted = read(t.muted);
+        // Empty bar space must not pass for a segment.
+        let mut faint = mix(t.bg, t.border, 0.55);
+        while contrast(faint, t.bg) > 1.35 {
+            faint = mix(faint, t.bg, 0.1);
+        }
         Self {
             bg: t.bg,
             surf: mix(t.bg, sel, 0.35),
             sel,
             text: read(t.text),
             muted,
-            faint: mix(t.bg, t.border, 0.55),
+            faint,
             focus: read(t.accent),
             danger: read(t.danger),
             warn: read(t.warn),

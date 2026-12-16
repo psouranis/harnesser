@@ -1,6 +1,7 @@
 //! Draws the main screen: header and context bar, section rail, list, and the
 //! details of the selected row. Everything clickable is recorded in `Hits`.
 
+use crate::logo;
 use crate::model::{
     self, misplaced_command, Row, Section, SettingRow, Values, MCP, SEGMENTS, SKILLS,
 };
@@ -16,6 +17,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
+use std::path::Path;
 
 /// Below this the details open in place of the list.
 pub const WIDE: usize = 108;
@@ -109,6 +111,13 @@ impl Pen<'_> {
             let cell = &mut self.buf[position];
             cell.reset();
             cell.set_bg(color);
+        }
+    }
+
+    /// Restyles one cell and keeps its text.
+    pub fn tint(&mut self, x: usize, y: usize, style: Style) {
+        if let Some(cell) = self.buf.cell_mut((x as u16, y as u16)) {
+            cell.set_style(style);
         }
     }
 
@@ -329,7 +338,10 @@ impl App<'_> {
             edge -= width(text);
         }
 
-        let mut x = pen.put(margin, y, "harn", strong(p.focus)) + if cols < 90 { 2 } else { 3 };
+        // Text beside the logo starts further in; the bar does not.
+        let logo = !short && cols >= WIDE;
+        let left = margin + if logo { logo::WIDTH + 2 } else { 0 };
+        let mut x = pen.put(left, y, "harn", strong(p.focus)) + if cols < 90 { 2 } else { 3 };
         let tabs: Vec<(String, String)> = self
             .profiles
             .iter()
@@ -403,7 +415,7 @@ impl App<'_> {
         if let Some(weight) = weight {
             let total = thousands(bar.iter().sum::<f64>().round() as u64);
             let about = if weight.estimated { "~" } else { "" };
-            x = pen.put(margin, y, &format!("{about}{total}"), strong(p.text));
+            x = pen.put(left, y, &format!("{about}{total}"), strong(p.text));
             x = pen.put(
                 x,
                 y,
@@ -455,7 +467,7 @@ impl App<'_> {
                 pen.put_right(key - 2, y, &note, ink(p.muted));
             }
         } else {
-            x = pen.put(margin, y, "Prompt size not measured yet", strong(p.text));
+            x = pen.put(left, y, "Prompt size not measured yet", strong(p.text));
             if cols >= 100 {
                 x = pen.put(x + 2, y, "measuring runs one live turn", ink(p.muted));
             }
@@ -505,6 +517,9 @@ impl App<'_> {
         }
         if short {
             return line + 2;
+        }
+        if logo {
+            logo::draw(pen, margin, 0);
         }
         let mut x = margin;
         for (segment, tokens) in bar.iter().enumerate() {
@@ -1128,7 +1143,12 @@ impl App<'_> {
             );
             page.gap();
         }
-        page.pair(pen, "From", &safe_source(&one.entry.spec), p.text);
+        let source = if one.entry.spec.starts_with('/') {
+            self.nice_path(Path::new(&one.entry.spec), page.w - 12)
+        } else {
+            safe_source(&one.entry.spec)
+        };
+        page.pair(pen, "From", &source, p.text);
         if !one.entry.version.is_empty() {
             page.pair(pen, "Version", &one.entry.version, p.text);
         }

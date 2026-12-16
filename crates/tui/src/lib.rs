@@ -3,6 +3,7 @@
 
 mod input;
 mod job;
+mod logo;
 mod model;
 mod popup;
 mod reader;

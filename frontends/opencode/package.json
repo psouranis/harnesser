@@ -1,6 +1,6 @@
 {
   "name": "harnesser-opencode",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "OpenCode in-session profile panel for harnesser",
   "repository": "https://github.com/psouranis/harnesser",

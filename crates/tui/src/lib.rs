@@ -5750,7 +5750,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(content.contains("review only"));
-        assert!(content.contains("harn 0.0.1"));
+        assert!(content.contains(&format!("harn {}", env!("CARGO_PKG_VERSION"))));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

@@ -1,6 +1,6 @@
 # Harnesser
 
-![Harnesser TUI in Dracula theme](docs/screenshot.png)
+![harn showing a profile's skills and what each one costs in tokens](docs/screenshot.png)
 
 Give every task an OpenCode profile: agents, commands, skills, plugins, MCP
 servers, and built-in tools, toggled per profile and launched isolated. One
@@ -39,20 +39,9 @@ harn upgrade          # update harn from GitHub Releases
 
 See [docs/usage.md](docs/usage.md) for the full usage guide.
 
-Workspace pages run across the top (`assets`, `settings`, `overlay`, `rules`,
-`prompt`), profiles live in the left sidebar with measured context sizes, and
-asset items sit beside a details pane.
-
-- `Tab` / `Shift-Tab` switch page · `p` / `P` or `1-9` switch profile
-- `←→` switch asset section (or page outside assets)
-- `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
-- `v` view injected prompt, source, or the exact assembled prompt for an agent
-- `e` edit plugin code or item source
-- `a` permissions (add / edit / delete allow / ask / deny rules per action)
-- `S` settings overrides · `c` selected agent's profile overrides
-- `o` profile overlay · `I` install an asset into this profile
-- `l` launch · `s` save · `H` then `V` verify the full assembly with one live turn
-- `:` command palette · `?` all keys · `q` quit
+The TUI shows what each profile costs in tokens before your first word, and
+lets you trim it: sections on the left, the list in the middle, details on the
+right. `m` measures a profile, `/` finds anything, and `?` lists the keys.
 
 Profiles are plain JSON in `profiles/<id>.json`; everything installed is
 enabled unless listed under `disabled`:
@@ -117,8 +106,7 @@ harn agent-prompt minimal coder   # exact system prompt + tools for one agent
 
 `harn verify` runs one real turn with a temporary probe plugin and checks that
 disabled items are absent, enabled plugin injections are present, and the
-catalog matches. Exits 1 on failure; the same flow is in the TUI under `H`,
-then `V`.
+catalog matches. Exits 1 on failure; the same check is `V` in the TUI.
 
 ## Evaluate
 

@@ -63,11 +63,11 @@ fn set_value(metadata: &mut Frontmatter, key: &str, value: String) {
 
 fn unquote(value: &str) -> String {
     let value = value.trim();
-    if value.len() >= 2
-        && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\'')))
-    {
-        value[1..value.len() - 1].to_string()
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        // JSON strings cover the double-quoted YAML escapes skills use.
+        serde_json::from_str(value).unwrap_or_else(|_| value[1..value.len() - 1].to_string())
+    } else if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+        value[1..value.len() - 1].replace("''", "'")
     } else {
         value.to_string()
     }
@@ -89,6 +89,13 @@ mod tests {
     fn reads_folded_description() {
         let fm = parse("---\ndescription: >\n  one\n  two\n---\nbody");
         assert_eq!(fm.description.as_deref(), Some("one two"));
+    }
+
+    #[test]
+    fn unescapes_quoted_scalars() {
+        let fm = parse("---\nname: 'it''s'\ndescription: \"say \\\"hi\\\" now\"\n---\n");
+        assert_eq!(fm.name.as_deref(), Some("it's"));
+        assert_eq!(fm.description.as_deref(), Some("say \"hi\" now"));
     }
 
     #[test]

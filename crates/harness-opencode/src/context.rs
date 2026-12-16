@@ -2,6 +2,7 @@
 //! runs one trivial turn through it, and reads the assembled prompt's token
 //! accounting from OpenCode.
 
+use harnesser_core::domain::Disabled;
 use harnesser_core::ports::ApplyMode;
 use harnesser_core::{Error, Result};
 use serde_json::Value;
@@ -9,11 +10,19 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 pub struct Measurement {
     pub profile: String,
     pub measured_prompt: u64,
+    #[serde(default)]
     pub parts: Vec<(String, u64)>,
+    /// Unix seconds. Zero in files written before this was recorded.
+    #[serde(default)]
+    pub measured_at: u64,
+    /// What the profile had switched off when it was measured, so later
+    /// changes can be estimated against the right baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<Disabled>,
 }
 
 fn session_id(stdout: &Path) -> Result<String> {
@@ -50,6 +59,7 @@ fn context(session: &str) -> Result<Value> {
 /// One trivial turn through the profile, then the token accounting.
 pub fn measure(core: &harnesser_core::Core, profile: &str) -> Result<Measurement> {
     let dest = core.roots().generated_dir(core.harness_id(), profile);
+    let disabled = core.profile(profile)?.disabled;
     core.apply(profile, None, ApplyMode::Full)?;
     let work = std::env::temp_dir().join(format!("harnesser-context-{profile}"));
     let _ = fs::remove_dir_all(&work);
@@ -60,6 +70,7 @@ pub fn measure(core: &harnesser_core::Core, profile: &str) -> Result<Measurement
     let mut command = Command::new(&program);
     command.current_dir(&work);
     command.args(["run", "--standalone", "--format", "json", "--archived"]);
+    command.stdin(Stdio::null());
     command.arg("Reply with exactly: OK");
     command.env("OPENCODE_CONFIG_DIR", &dest);
     command.env("OPENCODE_CONFIG", dest.join("overrides.json"));
@@ -84,7 +95,8 @@ pub fn measure(core: &harnesser_core::Core, profile: &str) -> Result<Measurement
     let measured = data
         .get("measuredPrompt")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .filter(|tokens| *tokens > 0)
+        .ok_or_else(|| Error::InvalidInput("opencode reported no prompt size".into()))?;
     let mut parts = Vec::new();
     if let Some(list) = data.get("parts").and_then(Value::as_array) {
         for part in list {
@@ -100,26 +112,76 @@ pub fn measure(core: &harnesser_core::Core, profile: &str) -> Result<Measurement
         profile: profile.to_string(),
         measured_prompt: measured,
         parts,
+        measured_at: harnesser_core::util::now_unix(),
+        disabled: Some(disabled),
     })
 }
 
-/// Saves the measurement so the TUI can show profile context sizes.
-pub fn save(core: &harnesser_core::Core, measurement: &Measurement) {
-    let dir = core.roots().state_dir.join("context");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(measurement) {
-        let _ = std::fs::write(dir.join(format!("{}.json", measurement.profile)), bytes);
-    }
+fn path(core: &harnesser_core::Core, profile: &str) -> std::path::PathBuf {
+    core.roots()
+        .state_dir
+        .join("context")
+        .join(format!("{profile}.json"))
 }
 
-pub fn print(measurement: &Measurement) {
-    println!(
-        "{} · measured prompt: {} tokens",
-        measurement.profile, measurement.measured_prompt
-    );
-    for (title, tokens) in &measurement.parts {
-        println!("  {:>6}  {}", tokens, title);
+/// Saves the measurement so the TUI can show profile context sizes.
+pub fn save(core: &harnesser_core::Core, measurement: &Measurement) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(measurement)?;
+    bytes.push(b'\n');
+    harnesser_core::util::atomic_write(&path(core, &measurement.profile), &bytes, 0o644)
+}
+
+/// The last saved measurement, if the profile was ever measured.
+pub fn load(core: &harnesser_core::Core, profile: &str) -> Option<Measurement> {
+    let path = path(core, profile);
+    let mut found: Measurement = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    if found.measured_at == 0 {
+        found.measured_at = fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs())
+            .unwrap_or(0);
+    }
+    Some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_measurements_written_before_the_snapshot_existed() {
+        let home = std::env::temp_dir().join(format!("harn-context-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let core = harnesser_core::Core::new(
+            harnesser_core::Roots::for_home(&home),
+            Box::new(crate::OpenCodeHarness),
+        );
+        assert!(load(&core, "lean").is_none());
+        let dir = core.roots().state_dir.join("context");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("lean.json"),
+            r#"{"profile":"lean","measured_prompt":900,"parts":[["skill-guidance",300]]}"#,
+        )
+        .unwrap();
+        let old = load(&core, "lean").unwrap();
+        assert_eq!(old.measured_prompt, 900);
+        assert!(old.disabled.is_none());
+        assert!(old.measured_at > 0, "falls back to the file time");
+
+        let fresh = Measurement {
+            profile: "lean".into(),
+            measured_prompt: 10,
+            parts: vec![],
+            measured_at: 42,
+            disabled: Some(Disabled::default()),
+        };
+        save(&core, &fresh).unwrap();
+        let read = load(&core, "lean").unwrap();
+        assert_eq!(read.measured_at, 42);
+        assert!(read.disabled.is_some());
+        let _ = fs::remove_dir_all(&home);
     }
 }

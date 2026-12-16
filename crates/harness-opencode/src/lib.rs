@@ -1,6 +1,7 @@
 pub mod adapters;
 mod apply;
 mod config;
+pub mod context;
 mod frontmatter;
 pub mod implsrc;
 pub(crate) use harnesser_core::jsonc;

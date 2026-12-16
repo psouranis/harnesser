@@ -5,8 +5,8 @@ page is only for `harnesser`.
 
 ## Select
 
-Press `:` and choose **Change theme**, or press `t` directly. The choice is
-saved to:
+Press `t`. Moving through the list previews each theme; `Enter` keeps it. The
+choice is saved to:
 
 ```json
 ~/.config/harnesser/config.json
@@ -22,6 +22,8 @@ saved to:
 
 | Name | Label | Upstream / license |
 |---|---|---|
+| `bridle` | Bridle (default) | original |
+| `status` | Status | original |
 | `harnesser` | Harnesser | original |
 | `catppuccin` | Catppuccin Mocha | [Catppuccin](https://github.com/catppuccin/catppuccin), MIT |
 | `catppuccin-frappe` | Catppuccin Frappé | Catppuccin, MIT |
@@ -39,4 +41,5 @@ saved to:
 
 Only open-source themes are included. Palettes are adapted to the TUI's
 semantic tokens; they are not byte-for-byte copies of upstream terminal
-schemes.
+schemes. Text colors are adjusted until they reach WCAG AA contrast on every
+background the TUI uses.

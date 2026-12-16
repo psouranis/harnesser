@@ -229,47 +229,42 @@ pub fn pin_profile(
     Ok(messages)
 }
 
-/// Instant preview of what a pinned plugin injects, without running a session.
-/// Known builders are invoked offline from the pinned copy; everything else
-/// falls back to the injection source file.
+/// Skills a plugin ships, as (id, description), sorted by id.
+pub fn skills(dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir.join("skills")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let text = std::fs::read_to_string(entry.path().join("SKILL.md")).ok()?;
+            let id = entry.file_name().to_string_lossy().to_string();
+            Some((
+                id,
+                crate::frontmatter::parse(&text)
+                    .description
+                    .unwrap_or_default(),
+            ))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// The skill catalog a plugin contributes to the prompt (id + description),
 /// which is what actually enters every session from skill-only plugins.
 pub fn skill_catalog(dir: &Path) -> Option<String> {
-    let skills = dir.join("skills");
-    let entries = std::fs::read_dir(&skills).ok()?;
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let file = path.join("SKILL.md");
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("?");
-        let description = text
-            .lines()
-            .skip_while(|line| line.trim() != "---")
-            .skip(1)
-            .take_while(|line| line.trim() != "---")
-            .find_map(|line| {
-                line.strip_prefix("description:")
-                    .map(|value| value.trim().trim_matches('"').to_string())
-            })
-            .unwrap_or_default();
-        names.push(format!("{name}: {description}"));
-    }
-    if names.is_empty() {
+    let skills = skills(dir);
+    if skills.is_empty() {
         return None;
     }
-    names.sort();
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|(id, description)| format!("{id}: {description}"))
+        .collect();
     Some(format!(
         "Skills registered by this plugin (their descriptions are injected into\nevery session's skill catalog):\n\n{}",
-        names.join("\n")
+        lines.join("\n")
     ))
 }
 

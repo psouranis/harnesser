@@ -2,10 +2,9 @@ use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warn
 use harnesser_core::ports::{ApplyMode, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
-use harnesser_opencode::OpenCodeHarness;
+use harnesser_opencode::{context, OpenCodeHarness};
 use serde::Serialize;
 use serde_json::Value;
-mod context;
 mod eval;
 mod prompt;
 mod upgrade;
@@ -255,11 +254,17 @@ fn run(raw: Vec<String>) -> Result<i32> {
         "context" => {
             let id = positional(&rest, 0, "profile id").unwrap_or_else(|_| self_profile());
             let measurement = context::measure(&core, &id)?;
-            context::save(&core, &measurement);
+            context::save(&core, &measurement)?;
             if json {
                 print_json(&measurement, vec![])?;
             } else {
-                context::print(&measurement);
+                println!(
+                    "{} · measured prompt: {} tokens",
+                    measurement.profile, measurement.measured_prompt
+                );
+                for (title, tokens) in &measurement.parts {
+                    println!("  {tokens:>6}  {title}");
+                }
             }
             Ok(0)
         }

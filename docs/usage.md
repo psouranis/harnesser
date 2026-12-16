@@ -216,69 +216,89 @@ unrecorded assets, config patches, and MCP/plugin JSON.
 
 ## Using the TUI
 
-The TUI is organized into workspace pages instead of stacking every panel in
-one view. The top row has clickable page tabs: `assets`, `settings`, `overlay`,
-`rules`, and `prompt`. A second row holds the asset section tabs, the active
-filter, or the current page breadcrumb. Profiles live in a persistent left
-sidebar with measured context sizes. The selected item or page is shown in
-the main pane with a detail column; the footer shows page-specific keys,
-status, run state, and warnings.
+Run `harn`. The top of the screen answers one question: how many tokens does
+this profile spend before your first word? The bar splits that number into
+harness, instructions, MCP, skills, and tools and other. Every profile uses the
+same scale, so the empty part of the bar is what a lighter profile saves.
 
-Page navigation works anywhere outside a form: `Tab` / `Shift-Tab` cycle
-`assets`, `settings`, `overlay`, `rules`, and `prompt`; `←→` also cycles pages
-on non-asset pages; `Esc` returns to assets. Click the top page tabs or the
-profile sidebar with the mouse, and use the mouse wheel to scroll the active
-list. Profile switching uses `p` / `P`, `1-9`, or a click in the sidebar.
+Below it are three columns: sections on the left, the list in the middle, and
+details for the selected row on the right, with the keys that work on it.
 
-Assets page (the default):
+| Key | Does |
+|---|---|
+| `↑↓` | move up and down |
+| `←→` | move between sections and list |
+| `Tab` / `Shift-Tab` | next or previous section |
+| `1-9`, `p` / `P` | switch profile |
+| `/` or `:` | find anything, or run a command |
+| `Space` | switch the selected item on or off |
+| `Enter` | edit or open it |
+| `v` / `e` | view it, or edit its file in `$VISUAL` / `$EDITOR` |
+| `x` | reset or remove it |
+| `s` / `l` | save, or save and launch OpenCode |
+| `?` | every key |
 
-- `p` / `P` or `1-9` switch profiles; `Tab` / `Shift-Tab` cycle pages.
-- `←→` switch asset sections; `↑↓` choose an item; `Space` or `Enter` toggles it.
-- `/` filters all items; `:` opens the command palette.
-- `n` creates a profile (copying its overlay too), `r` renames the current one,
-  `X` deletes it and backs up its overlay.
-- `s` saves and applies; `l` saves and launches OpenCode, returning when it
-  exits.
-- `E` edits the raw profile JSON in `$EDITOR`; `t` changes the TUI theme.
-- `d` runs `harn doctor`; `w` shows catalog warnings; `?` lists all keys.
-- `o` opens the overlay page; `I` opens the install-into-profile form.
+The mouse works too: click tabs, sections, rows, and permission columns, and
+scroll lists with the wheel. Below 108 columns the details open with `→` or
+`Enter` instead of sitting beside the list. Below 72 columns the section list
+is hidden; use `Tab`.
 
-Asset items show their scope (`catalog`, `profile`, `package`, `builtin`) and
-overlay shadowing is marked `profile·shadows`. The details pane shows whether
-the asset is enabled, its path, injection status for plugins, and its overlay
-scope.
+Changes stay in memory until you press `s`. Switching profiles keeps them, and
+`q` warns you once before dropping them. Installing, removing,
+measuring and checking save first. Pinning applies right away and leaves your
+other changes unsaved.
 
-Items:
+### Token numbers
 
-- `i` pins a plugin snapshot into the profile cache; `u` unpins it.
-- `e` edits plugin code or the selected item's source in `$VISUAL`/`$EDITOR`.
-- `v` views a plugin's injected prompt, an item's source, or, on an Agent, the
-  exact assembled prompt and tool definitions OpenCode builds for that agent.
-- `x` removes a profile-overlay asset from this profile, or removes a catalog
-  plugin/MCP server from the catalog, after confirmation.
+`m` measures the profile with one live turn. The result is saved, and the
+header says when it was taken and whether the catalog changed since then.
 
-Overlay page (`o`):
+After you change something, the total is an estimate and starts with `~`. Skill
+costs are estimated from their name and description, plugin costs from the
+skills they bring, and an MCP server's from a profile that was measured with
+it on. Text a plugin injects in other ways is counted under tools and other
+once you measure again. Skills and plugins are listed heaviest first.
 
-- `↑↓` choose an overlay entry (plugin, agent, command, skill, MCP,
-  instructions, or config patch).
-- `Enter`/`v` view its file or source; `e` edit the overlay file.
-- `u` refresh the entry from its recorded path, git, npm, or catalog source.
-- `x` remove it from this profile's overlay; the catalog is untouched.
-- `I` opens the install form: choose kind, source path/spec, optional name, and
-  whether to replace an existing entry. Changes apply immediately to the
-  profile.
+### Assets
+
+Agents, Commands, Skills, Plugins, MCP, and Tools list what the profile can
+use. Items that are off are grouped at the bottom, with what they would add.
+
+- `v` on an agent shows its exact prompt and tool definitions. On a plugin that
+  changes the prompt it shows the text it adds. On a built-in tool it shows
+  OpenCode's source, after offering to download it.
+- `c` on an agent opens its settings for this profile.
+- `i` pins a plugin's version for this profile; `u` unpins it.
+- `x` removes a plugin or MCP server from the catalog, or an overlay asset from
+  this profile. It asks first and keeps a backup.
+
+### Profiles
+
+`n` creates a profile from the current one, including its overlay. `r` renames
+it, `X` deletes it and keeps a backup (both need OpenCode closed for that
+profile), `E` edits its JSON, and `d` checks it for
+problems. `t` picks a theme, with a live preview.
+
+### Overlay section
+
+`o` lists assets only this profile has. `I` installs one from anywhere in the
+TUI: pick the kind and give a path, git repo, npm package, or catalog name. If
+the name is taken, a second `Enter` replaces it. `u` updates the selected entry
+from its source and `x` removes it. These changes apply immediately.
 
 ### Permissions
 
-Press `a` or click the `rules` page tab to open the per-profile permission
-rules page. Each action has a wildcard row and its specific resource rules:
+`a` opens Permissions. Each action shows `allow`, `ask`, or `deny`, with its
+exceptions below it. Values in gray come from the catalog or OpenCode.
 
-- `Space` cycles inherited, ask, deny, and allow.
-- `a` adds a rule; `e` edits it; `x` deletes a rule or clears the action.
-- `r` clears all profile rules; `s` saves and applies.
+- `Space` goes to the next value, or click a column.
+- `a` adds an exception such as `git push *`; `e` edits it.
+- `x` removes a rule, so the value below it applies again.
 
 Rules are ordered and the last matching rule wins. Profile rules are appended
-after the shared catalog config, while hard deny policies still apply.
+after the shared catalog config, while hard deny policies still apply. harn
+warns when a shell command pattern is filed under another action, where it
+would never stop the command.
 
 From the CLI:
 
@@ -294,21 +314,22 @@ harn permissions lean reset
 
 ### Profile settings and agent overrides
 
-Press `S` or click the `settings` page tab to edit OpenCode config overrides
-for the current profile. Rows cover common settings such as `model`,
-`default_agent`, `update`, `share`, `automations`, `shell`, `snapshots`,
-`warming`, `websearch`, `tool_output`, `compaction`, `watcher`, `formatter`,
-`lsp`, `media`, `timezone`, and `references`. `Enter`/`e` edits a JSON value
-(bare text becomes a string), `a` adds a custom key (dot paths such as
-`tool_output.max_lines` are supported), `x` removes the override so it
-inherits the catalog value, and `s` saves. The detail pane shows the effective
-value and whether it comes from a profile override, catalog config, or
-OpenCode default, and lists active overlay config patches.
+`S` opens Settings. Each row shows the value in use and where it comes from:
+this profile, its overlay, the catalog, or OpenCode's default. The details show
+all of them.
 
-Select an Agent and press `c` to edit that agent's per-profile override
-fields, including `model`, `steps`, `mode`, `hidden`, `color`, `description`,
-`temperature`, and `top_p` (plus custom fields with `a`). `e` on an Agent still
-opens its Markdown definition source.
+- `Space` switches on/off settings and cycles fixed choices.
+- `Enter` edits other values. JSON is parsed, anything else is kept as text.
+- `a` adds a setting by name. Dots reach nested values, as in
+  `tool_output.max_lines`.
+- `x` removes the override.
+
+Keys, tokens, headers and environment values are hidden. Edit those in the file,
+with `E` for the profile.
+
+`c` on an agent opens the same list for that agent: `model`, `temperature`,
+`top_p`, `steps`, `mode`, `description`, `hidden`, `color`, and anything you
+add.
 
 From the CLI:
 
@@ -331,15 +352,12 @@ Values are parsed as JSON when valid, otherwise stored as strings. These
 overrides are written to the profile's `overrides.json`, merged with harn's
 permission and deny policies, and take effect when the profile is applied.
 
-### Harness view and prompt assembly
+### Prompt section
 
-Press `H` or click the `prompt` page tab for the harness view. It lists
-built-in prompt entries, instruction files, catalog config files
-(`opencode.json`, `opencode.jsonc`, `cli.json`, `tui.json`), profile overlay
-files (`manifest.json`, `AGENTS.md`, config patches, `mcp.json`), and profile
-files. `Enter`/`e` opens config or profile files in `$EDITOR`; `v` previews
-the assembled prompt; `V` runs a live verification turn with a temporary probe
-plugin and removes the probe afterwards.
+`H` opens Prompt: every part of the prompt with its tokens, then the
+instruction and config files behind it. `v` reads the assembled prompt from the
+latest session, or the selected file with secrets masked. `V` runs one live
+turn with a temporary probe plugin and shows what the profile really sends.
 
 ## Inspecting prompts and contexts
 

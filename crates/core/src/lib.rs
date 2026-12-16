@@ -128,6 +128,11 @@ impl Core {
         if old_extra.exists() {
             let _ = std::fs::rename(&old_extra, extras_dir.join(format!("{new}.json")));
         }
+        let measured = self.roots.state_dir.join("context");
+        let _ = std::fs::rename(
+            measured.join(format!("{old}.json")),
+            measured.join(format!("{new}.json")),
+        );
         let old_overlay = self.roots.overlay_dir(old);
         if old_overlay.is_dir() {
             let new_overlay = self.roots.overlay_dir(new);
@@ -165,6 +170,11 @@ impl Core {
                 backup_dir.join(format!("{stamp}-{id}.extras.json")),
             );
         }
+        // Otherwise a new profile with this name would start with old numbers.
+        let _ = std::fs::rename(
+            self.roots.state_dir.join(format!("context/{id}.json")),
+            backup_dir.join(format!("{stamp}-{id}.context.json")),
+        );
         let overlay = self.roots.overlay_dir(id);
         if overlay.is_dir() {
             let dest = backup_dir.join(format!("{stamp}-{id}.overlay"));

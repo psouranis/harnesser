@@ -52,6 +52,7 @@ pub fn capture(core: &Core, profile: &str) -> Result<Vec<String>> {
     let mut command = Command::new(&program);
     command.current_dir(&work);
     command.args(["run", "--standalone", "--format", "json", "--archived"]);
+    command.stdin(std::process::Stdio::null());
     command.arg("Reply with exactly: OK");
     command.env("OPENCODE_CONFIG_DIR", &dest);
     command.env("OPENCODE_CONFIG", dest.join("overrides.json"));

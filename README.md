@@ -8,15 +8,36 @@ binary: `harn`.
 
 ## Install
 
+Requires Linux x86_64 for the prebuilt binaries (or Linux and Rust 1.80+ to
+build from source).
+
+Homebrew:
+
+```sh
+brew install psouranis/tap/harn
+brew upgrade harn
+```
+
+Shell installer (downloads the latest release, verifies `SHA256SUMS`, and seeds
+default profiles in `~/.config/harnesser/profiles` if missing):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/psouranis/harnesser/main/install.sh | sh
+```
+
+Re-run the same command to update; set `HARNESSER_VERSION=vX.Y.Z` to pin a
+release or `HARNESSER_INSTALL_DIR=...` to change the install folder.
+
+From source:
+
 ```sh
 git clone git@github.com:psouranis/harnesser.git
 cd harnesser
 make install
 ```
 
-Requires Linux and Rust 1.80+. `make install` builds the release binary, puts
-`harn` in `~/.local/bin`, and links `profiles/` into
-`~/.config/harnesser/profiles`. Binary only: `cargo install --path crates/app`.
+`make install` builds the release binary, puts `harn` in `~/.local/bin`, and
+links `profiles/` into `~/.config/harnesser/profiles`.
 
 ## Use
 

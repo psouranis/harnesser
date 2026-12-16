@@ -19,8 +19,6 @@
       "morning",
       "pdf",
       "pptx",
-      "skill-creator",
-      "ui-ux-pro-max",
       "xlsx"
     ],
     "plugins": [
@@ -32,7 +30,6 @@
       "claude-mem"
     ],
     "tools": [
-      "browser",
       "generate_image"
     ]
   },

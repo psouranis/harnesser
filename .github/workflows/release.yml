@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build static Linux binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin harn
+      - name: Package release artifacts
+        run: |
+          set -eu
+          target=x86_64-unknown-linux-musl
+          name=harn-$target
+          mkdir -p "dist/$name"
+          cp "target/$target/release/harn" "dist/$name/"
+          cp LICENSE README.md "dist/$name/"
+          cp -R profiles "dist/$name/"
+          tar -C "dist/$name" -czf "dist/$name.tar.gz" .
+          rm -rf "dist/$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            "dist/harn-x86_64-unknown-linux-musl.tar.gz" \
+            "dist/harn-x86_64-unknown-linux-musl.tar.gz.sha256" \
+            "dist/SHA256SUMS"

@@ -57,7 +57,136 @@ enum Mode {
     Harness,
     Permissions,
     PermissionForm,
+    Settings,
+    SettingForm,
+    AgentSettings,
+    AgentSettingsForm,
 }
+
+#[derive(Clone)]
+struct SettingRow {
+    key: String,
+    label: String,
+    description: String,
+    value: Option<serde_json::Value>,
+    custom: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonFormKind {
+    Setting,
+    Agent,
+}
+
+#[derive(Clone)]
+struct JsonForm {
+    kind: JsonFormKind,
+    agent: Option<String>,
+    key: String,
+    key_editable: bool,
+    value: String,
+    field: usize,
+    original_key: Option<String>,
+}
+
+const SETTING_DEFS: &[(&str, &str, &str)] = &[
+    (
+        "model",
+        "Model",
+        "Default model (provider/model#variant or object)",
+    ),
+    (
+        "default_agent",
+        "Default agent",
+        "Default primary agent when none is selected",
+    ),
+    (
+        "update",
+        "Updates",
+        "Update behavior: disable | notify | auto",
+    ),
+    (
+        "share",
+        "Sharing",
+        "Session sharing: manual | auto | disabled",
+    ),
+    (
+        "automations",
+        "Automations",
+        "Timer/cron/MCP-push automations (bool)",
+    ),
+    (
+        "shell",
+        "Shell",
+        "Shell used by the terminal and shell tool",
+    ),
+    (
+        "snapshots",
+        "Snapshots",
+        "Filesystem snapshots for undo/revert (bool)",
+    ),
+    ("warming", "Warming", "Keep active sessions warm (bool)"),
+    (
+        "websearch",
+        "Web search",
+        "Web search provider selection; false disables",
+    ),
+    (
+        "tool_output",
+        "Tool output",
+        "Truncation thresholds {max_lines,max_bytes}",
+    ),
+    (
+        "compaction",
+        "Compaction",
+        "Conversation compaction {auto,keep,buffer,...}",
+    ),
+    (
+        "watcher",
+        "Watcher",
+        "Filesystem watcher {ignore:[patterns]}",
+    ),
+    (
+        "formatter",
+        "Formatter",
+        "Built-in formatters: bool or per-tool overrides",
+    ),
+    (
+        "lsp",
+        "LSP",
+        "Built-in language servers: bool or per-server overrides",
+    ),
+    ("media", "Media", "Image attachment limits/resizing"),
+    ("timezone", "Timezone", "IANA timezone for schedules"),
+    (
+        "references",
+        "References",
+        "Named extra context directories/repos",
+    ),
+];
+
+const AGENT_SETTING_DEFS: &[(&str, &str, &str)] = &[
+    (
+        "model",
+        "Model",
+        "Model for this agent (provider/model#variant)",
+    ),
+    ("steps", "Steps", "Maximum model steps per turn"),
+    ("mode", "Mode", "subagent | primary | all"),
+    (
+        "hidden",
+        "Hidden",
+        "Hide subagent from @ autocomplete (bool)",
+    ),
+    ("color", "Color", "Hex color or theme color name"),
+    (
+        "description",
+        "Description",
+        "When the parent should use this agent",
+    ),
+    ("temperature", "Temperature", "Sampling temperature"),
+    ("top_p", "Top-p", "Nucleus sampling"),
+];
 
 #[derive(Clone)]
 enum BodyRow {
@@ -163,6 +292,12 @@ struct App<'a> {
     permission_cursor: usize,
     permission_top: usize,
     permission_form: Option<PermissionForm>,
+    setting_cursor: usize,
+    setting_top: usize,
+    agent_setting_id: Option<String>,
+    agent_setting_cursor: usize,
+    agent_setting_top: usize,
+    json_form: Option<JsonForm>,
     tab_hits: Vec<(u16, u16, usize)>,
     dirty: bool,
     quit_armed: bool,
@@ -710,6 +845,12 @@ impl<'a> App<'a> {
             permission_cursor: 0,
             permission_top: 0,
             permission_form: None,
+            setting_cursor: 0,
+            setting_top: 0,
+            agent_setting_id: None,
+            agent_setting_cursor: 0,
+            agent_setting_top: 0,
+            json_form: None,
             tab_hits: Vec::new(),
             dirty: false,
             quit_armed: false,
@@ -1116,6 +1257,244 @@ impl<'a> App<'a> {
             .unwrap_or(0);
     }
 
+    fn setting_rows(&self) -> Vec<SettingRow> {
+        let mut rows: Vec<SettingRow> = SETTING_DEFS
+            .iter()
+            .map(|(key, label, description)| SettingRow {
+                key: (*key).to_string(),
+                label: (*label).to_string(),
+                description: (*description).to_string(),
+                value: self.profile.settings.get(*key).cloned(),
+                custom: false,
+            })
+            .collect();
+        let mut custom: Vec<SettingRow> = self
+            .profile
+            .settings
+            .iter()
+            .filter(|(key, _)| {
+                !SETTING_DEFS.iter().any(|(known, _, _)| known == key)
+                    && !matches!(
+                        key.as_str(),
+                        "$schema" | "permissions" | "policies" | "agents"
+                    )
+            })
+            .map(|(key, value)| SettingRow {
+                key: key.clone(),
+                label: key.clone(),
+                description: "custom config override".to_string(),
+                value: Some(value.clone()),
+                custom: true,
+            })
+            .collect();
+        custom.sort_by(|left, right| left.key.cmp(&right.key));
+        rows.extend(custom);
+        rows
+    }
+
+    fn agent_setting_rows(&self, agent: &str) -> Vec<SettingRow> {
+        let current = self
+            .profile
+            .agents
+            .get(agent)
+            .and_then(|value| value.as_object());
+        let mut rows: Vec<SettingRow> = AGENT_SETTING_DEFS
+            .iter()
+            .map(|(key, label, description)| SettingRow {
+                key: (*key).to_string(),
+                label: (*label).to_string(),
+                description: (*description).to_string(),
+                value: current.and_then(|map| map.get(*key)).cloned(),
+                custom: false,
+            })
+            .collect();
+        let mut custom: Vec<SettingRow> = current
+            .map(|map| {
+                map.iter()
+                    .filter(|(key, _)| !AGENT_SETTING_DEFS.iter().any(|(known, _, _)| known == key))
+                    .map(|(key, value)| SettingRow {
+                        key: key.clone(),
+                        label: key.clone(),
+                        description: "custom agent override".to_string(),
+                        value: Some(value.clone()),
+                        custom: true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        custom.sort_by(|left, right| left.key.cmp(&right.key));
+        rows.extend(custom);
+        rows
+    }
+
+    fn open_setting_form(&mut self, row: Option<&SettingRow>, add: bool) {
+        let form = if add {
+            JsonForm {
+                kind: JsonFormKind::Setting,
+                agent: None,
+                key: String::new(),
+                key_editable: true,
+                value: String::new(),
+                field: 0,
+                original_key: None,
+            }
+        } else if let Some(row) = row {
+            let existing = row.value.is_some();
+            JsonForm {
+                kind: JsonFormKind::Setting,
+                agent: None,
+                key: row.key.clone(),
+                key_editable: row.custom,
+                value: row
+                    .value
+                    .as_ref()
+                    .map(format_json_value)
+                    .unwrap_or_default(),
+                field: 1,
+                original_key: existing.then(|| row.key.clone()),
+            }
+        } else {
+            return;
+        };
+        self.json_form = Some(form);
+        self.mode = Mode::SettingForm;
+    }
+
+    fn open_agent_setting_form(&mut self, agent: &str, row: Option<&SettingRow>, add: bool) {
+        let form = if add {
+            JsonForm {
+                kind: JsonFormKind::Agent,
+                agent: Some(agent.to_string()),
+                key: String::new(),
+                key_editable: true,
+                value: String::new(),
+                field: 0,
+                original_key: None,
+            }
+        } else if let Some(row) = row {
+            let existing = row.value.is_some();
+            JsonForm {
+                kind: JsonFormKind::Agent,
+                agent: Some(agent.to_string()),
+                key: row.key.clone(),
+                key_editable: row.custom,
+                value: row
+                    .value
+                    .as_ref()
+                    .map(format_json_value)
+                    .unwrap_or_default(),
+                field: 1,
+                original_key: existing.then(|| row.key.clone()),
+            }
+        } else {
+            return;
+        };
+        self.json_form = Some(form);
+        self.mode = Mode::AgentSettingsForm;
+    }
+
+    fn submit_json_form(&mut self) {
+        let Some(form) = self.json_form.clone() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        let key = form.key.trim().to_string();
+        if key.is_empty() {
+            self.status = "key cannot be empty".to_string();
+            return;
+        }
+        let value_text = form.value.trim();
+        if value_text.is_empty() && form.original_key.is_none() {
+            self.status = "value cannot be empty".to_string();
+            return;
+        }
+        let parsed = if value_text.is_empty() {
+            None
+        } else {
+            match parse_json_value(&form.value) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    self.status = err;
+                    return;
+                }
+            }
+        };
+        match form.kind {
+            JsonFormKind::Setting => {
+                if let Some(original) = &form.original_key {
+                    if parsed.is_none() || original != &key {
+                        remove_setting_path(&mut self.profile.settings, original);
+                    }
+                }
+                match parsed {
+                    Some(value) => {
+                        match set_setting_path(&mut self.profile.settings, &key, value) {
+                            Ok(()) => self.status = format!("setting {key} set"),
+                            Err(err) => {
+                                self.status = err;
+                                return;
+                            }
+                        }
+                    }
+                    None => self.status = format!("setting {key} inherited"),
+                }
+                self.dirty = true;
+                self.json_form = None;
+                self.mode = Mode::Settings;
+                let rows = self.setting_rows();
+                self.setting_cursor = rows
+                    .iter()
+                    .position(|row| key == row.key || key.starts_with(&format!("{}.", row.key)))
+                    .unwrap_or(0);
+            }
+            JsonFormKind::Agent => {
+                let Some(agent) = form.agent.clone() else {
+                    self.json_form = None;
+                    self.mode = Mode::Normal;
+                    return;
+                };
+                let remove_agent = {
+                    let entry = self
+                        .profile
+                        .agents
+                        .entry(agent.clone())
+                        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                    let serde_json::Value::Object(map) = entry else {
+                        self.status = format!("agent {agent} override is not an object");
+                        return;
+                    };
+                    if let Some(original) = &form.original_key {
+                        if parsed.is_none() || original != &key {
+                            remove_setting_path(map, original);
+                        }
+                    }
+                    match parsed {
+                        Some(value) => match set_setting_path(map, &key, value) {
+                            Ok(()) => self.status = format!("{agent} {key} set"),
+                            Err(err) => {
+                                self.status = err;
+                                return;
+                            }
+                        },
+                        None => self.status = format!("{agent} {key} inherited"),
+                    }
+                    map.is_empty()
+                };
+                if remove_agent {
+                    self.profile.agents.remove(&agent);
+                }
+                self.dirty = true;
+                self.json_form = None;
+                self.mode = Mode::AgentSettings;
+                let rows = self.agent_setting_rows(&agent);
+                self.agent_setting_cursor = rows
+                    .iter()
+                    .position(|row| key == row.key || key.starts_with(&format!("{}.", row.key)))
+                    .unwrap_or(0);
+            }
+        }
+    }
+
     fn save(&mut self) -> Result<()> {
         let running = self.core.running_for(&self.profile_id)?.is_some();
         let mode = if running {
@@ -1283,6 +1662,139 @@ impl<'a> App<'a> {
                         0 => form.action.push(ch),
                         1 => form.resource.push(ch),
                         _ => {}
+                    },
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::Settings => {
+                let rows = self.setting_rows();
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.setting_cursor = self.setting_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if self.setting_cursor + 1 < rows.len() {
+                            self.setting_cursor += 1;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('e') => {
+                        if let Some(row) = rows.get(self.setting_cursor).cloned() {
+                            self.open_setting_form(Some(&row), false);
+                        }
+                    }
+                    KeyCode::Char('a') => self.open_setting_form(None, true),
+                    KeyCode::Char('x') => {
+                        if let Some(row) = rows.get(self.setting_cursor).cloned() {
+                            if self.profile.settings.remove(&row.key).is_some() {
+                                self.dirty = true;
+                                self.status = format!("setting {} inherited", row.key);
+                            } else {
+                                self.status = format!("{} has no override", row.key);
+                            }
+                        }
+                    }
+                    KeyCode::Char('s') => {
+                        if let Err(err) = self.save() {
+                            self.status = err.to_string();
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::AgentSettings => {
+                let Some(agent) = self.agent_setting_id.clone() else {
+                    self.mode = Mode::Normal;
+                    return Ok(Action::None);
+                };
+                let rows = self.agent_setting_rows(&agent);
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.agent_setting_cursor = self.agent_setting_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if self.agent_setting_cursor + 1 < rows.len() {
+                            self.agent_setting_cursor += 1;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('e') => {
+                        if let Some(row) = rows.get(self.agent_setting_cursor).cloned() {
+                            self.open_agent_setting_form(&agent, Some(&row), false);
+                        }
+                    }
+                    KeyCode::Char('a') => self.open_agent_setting_form(&agent, None, true),
+                    KeyCode::Char('x') => {
+                        if let Some(row) = rows.get(self.agent_setting_cursor).cloned() {
+                            let mut empty = false;
+                            let removed = match self.profile.agents.get_mut(&agent) {
+                                Some(serde_json::Value::Object(map)) => {
+                                    let removed = map.remove(&row.key).is_some();
+                                    empty = map.is_empty();
+                                    removed
+                                }
+                                _ => false,
+                            };
+                            if removed {
+                                if empty {
+                                    self.profile.agents.remove(&agent);
+                                }
+                                self.dirty = true;
+                                self.status = format!("{agent} {} inherited", row.key);
+                            } else {
+                                self.status = format!("{agent} {} has no override", row.key);
+                            }
+                        }
+                    }
+                    KeyCode::Char('s') => {
+                        if let Err(err) = self.save() {
+                            self.status = err.to_string();
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::SettingForm | Mode::AgentSettingsForm => {
+                let Some(form) = self.json_form.as_mut() else {
+                    self.mode = Mode::Normal;
+                    return Ok(Action::None);
+                };
+                match code {
+                    KeyCode::Esc => {
+                        let parent = match form.kind {
+                            JsonFormKind::Setting => Mode::Settings,
+                            JsonFormKind::Agent => Mode::AgentSettings,
+                        };
+                        self.json_form = None;
+                        self.mode = parent;
+                    }
+                    KeyCode::Enter => self.submit_json_form(),
+                    KeyCode::Tab
+                    | KeyCode::Down
+                    | KeyCode::Char('j')
+                    | KeyCode::BackTab
+                    | KeyCode::Up
+                    | KeyCode::Char('k') => {
+                        if form.key_editable {
+                            form.field = (form.field + 1) % 2;
+                        } else {
+                            form.field = 1;
+                        }
+                    }
+                    KeyCode::Backspace => match form.field {
+                        0 => {
+                            form.key.pop();
+                        }
+                        _ => {
+                            form.value.pop();
+                        }
+                    },
+                    KeyCode::Char(ch) if !ch.is_control() => match form.field {
+                        0 => form.key.push(ch),
+                        _ => form.value.push(ch),
                     },
                     _ => {}
                 }
@@ -1568,6 +2080,28 @@ impl<'a> App<'a> {
             KeyCode::Char('H') => {
                 self.mode = Mode::Harness;
                 self.harness_cursor = 0;
+                Ok(Action::None)
+            }
+            KeyCode::Char('S') => {
+                self.mode = Mode::Settings;
+                self.setting_cursor = 0;
+                self.setting_top = 0;
+                Ok(Action::None)
+            }
+            KeyCode::Char('c') => {
+                match self
+                    .selected_item()
+                    .filter(|item| item.kind == ItemKind::Agent)
+                    .map(|item| item.id.clone())
+                {
+                    Some(agent) => {
+                        self.agent_setting_id = Some(agent);
+                        self.agent_setting_cursor = 0;
+                        self.agent_setting_top = 0;
+                        self.mode = Mode::AgentSettings;
+                    }
+                    None => self.status = "select an agent to configure".to_string(),
+                }
                 Ok(Action::None)
             }
             KeyCode::Char('a') => {
@@ -2353,6 +2887,18 @@ impl<'a> App<'a> {
                 "Tab/↑↓ field   type to edit   space cycle effect   Enter save   Esc cancel",
                 Style::default().fg(t.muted),
             )),
+            Mode::Settings => Line::from(Span::styled(
+                "↑↓ move   Enter/e edit   a add   x inherit   s save   Esc close",
+                Style::default().fg(t.muted),
+            )),
+            Mode::AgentSettings => Line::from(Span::styled(
+                "↑↓ move   Enter/e edit   a add   x inherit   s save   Esc close",
+                Style::default().fg(t.muted),
+            )),
+            Mode::SettingForm | Mode::AgentSettingsForm => Line::from(Span::styled(
+                "Tab/↑↓ field   type JSON or bare text   Enter save   Esc cancel",
+                Style::default().fg(t.muted),
+            )),
             _ => {
                 let mut row = Vec::new();
                 self.action_hits.clear();
@@ -2476,7 +3022,10 @@ impl<'a> App<'a> {
                     "←→              switch section (all · agents · commands · …)".to_string(),
                     "Space / Enter   toggle selected".to_string(),
                     "e               edit plugin code / item source in $EDITOR".to_string(),
-                    "v               view injected prompt (plugin) or code".to_string(),
+                    "v               view injected prompt (plugin), source, or agent prompt"
+                        .to_string(),
+                    "S               profile settings overrides (OpenCode config)".to_string(),
+                    "c               selected agent's profile config overrides".to_string(),
                     "i               pin plugin: copy installed version into this profile"
                         .to_string(),
                     "u               unpin plugin: follow the installed version again".to_string(),
@@ -2488,6 +3037,8 @@ impl<'a> App<'a> {
                     "w               warnings".to_string(),
                     "H               harness config, prompt assembly, verify".to_string(),
                     "a               permissions: rules per action (add/edit/delete)".to_string(),
+                    "S               edit profile settings overrides".to_string(),
+                    "c               edit selected agent's profile overrides".to_string(),
                     "E               edit current profile JSON".to_string(),
                     "t               change theme".to_string(),
                     "/               search across all kinds".to_string(),
@@ -2558,6 +3109,9 @@ impl<'a> App<'a> {
             Mode::Harness => self.render_harness(frame),
             Mode::Permissions => self.render_permissions(frame),
             Mode::PermissionForm => self.render_permission_form(frame),
+            Mode::Settings => self.render_settings(frame, false),
+            Mode::AgentSettings => self.render_settings(frame, true),
+            Mode::SettingForm | Mode::AgentSettingsForm => self.render_setting_form(frame),
             Mode::NewProfile => self.render_new_profile_modal(frame),
             Mode::RenameProfile => self.render_modal(
                 frame,
@@ -3587,10 +4141,40 @@ impl<'a> App<'a> {
         }
     }
 
+    fn open_agent_prompt(&mut self, agent: &str) {
+        self.status = format!("capturing exact assembled prompt for agent {agent}…");
+        match harnesser_opencode::preview::capture(self.core, &self.profile_id, agent) {
+            Ok(prompt) => {
+                let text = prompt.render(false);
+                let mut view = SourceView {
+                    title: format!("assembled prompt · agent {agent}"),
+                    files: Vec::new(),
+                    index: 0,
+                    lines: Vec::new(),
+                    scroll: 0,
+                    note: Some(format!(
+                        "profile {} · exact OpenCode system + tool definitions · provider call aborted before sending",
+                        self.profile_id
+                    )),
+                    text: Some(text),
+                };
+                view.load();
+                self.source = Some(view);
+                self.mode = Mode::Source;
+                self.status = format!("captured exact prompt for agent {agent}");
+            }
+            Err(err) => self.status = format!("cannot capture agent prompt: {err}"),
+        }
+    }
+
     fn open_source(&mut self) {
         let Some(item) = self.selected_item().cloned() else {
             return;
         };
+        if item.kind == ItemKind::Agent {
+            self.open_agent_prompt(&item.id);
+            return;
+        }
         // Package plugins: show only the block this plugin injects, not the
         // whole system. Attribution diffs a run with it enabled against one
         // with it disabled.
@@ -4312,6 +4896,193 @@ lives at anomalyco/opencode · {}",
         self.render_modal(frame, "permission rule", lines);
     }
 
+    fn render_settings(&mut self, frame: &mut ratatui::Frame<'_>, agent_mode: bool) {
+        let t = self.theme;
+        let agent = self.agent_setting_id.clone().unwrap_or_default();
+        let rows = if agent_mode {
+            self.agent_setting_rows(&agent)
+        } else {
+            self.setting_rows()
+        };
+        let (cursor, top_field) = if agent_mode {
+            (&mut self.agent_setting_cursor, &mut self.agent_setting_top)
+        } else {
+            (&mut self.setting_cursor, &mut self.setting_top)
+        };
+        if rows.is_empty() {
+            *cursor = 0;
+        } else {
+            *cursor = (*cursor).min(rows.len() - 1);
+        }
+        let area = centered(frame.area(), 90, 80);
+        frame.render_widget(Clear, area);
+        let title = if agent_mode {
+            format!(" // agent · {} · {} ", agent, self.profile_id)
+        } else {
+            format!(" // settings · {} ", self.profile_id)
+        };
+        let outer = Block::default()
+            .title(title)
+            .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(t.accent))
+            .style(Style::default().bg(t.panel).fg(t.text));
+        frame.render_widget(outer, area);
+        let body = area.inner(Margin::new(1, 1));
+        let vertical = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(body);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(52), Constraint::Min(0)])
+            .split(vertical[0]);
+        let height = columns[0].height as usize;
+        if height == 0 {
+            return;
+        }
+        let mut top = (*top_field).min(rows.len().saturating_sub(height));
+        if *cursor < top {
+            top = *cursor;
+        }
+        if *cursor >= top + height {
+            top = *cursor + 1 - height;
+        }
+        *top_field = top;
+        let mut lines = Vec::new();
+        for (index, row) in rows.iter().enumerate().skip(top).take(height) {
+            let selected = index == *cursor;
+            let style = if selected {
+                Style::default().bg(t.accent).fg(t.bg)
+            } else {
+                Style::default().fg(t.text)
+            };
+            let marker = if selected { "▸ " } else { "  " };
+            let key = truncate_chars(&row.key, 21);
+            let value = row
+                .value
+                .as_ref()
+                .map(format_json_value)
+                .unwrap_or_else(|| "(inherited)".to_string());
+            let value = truncate_chars(&value, 30);
+            lines.push(Line::from(Span::styled(
+                format!("{marker}{key:<21} {value}"),
+                style,
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(t.panel)),
+            columns[0],
+        );
+        let mut detail = Vec::new();
+        if let Some(row) = rows.get(*cursor) {
+            detail.push(Line::from(Span::styled(
+                format!("{}  ({})", row.label, row.key),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            )));
+            detail.push(Line::from(Span::styled(
+                row.description.clone(),
+                Style::default().fg(t.text),
+            )));
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                "PROFILE OVERRIDE",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            )));
+            match &row.value {
+                Some(value) => match serde_json::to_string_pretty(value) {
+                    Ok(text) => {
+                        for line in text.lines() {
+                            detail.push(Line::from(Span::styled(
+                                line.to_string(),
+                                Style::default().fg(t.text),
+                            )));
+                        }
+                    }
+                    Err(_) => detail.push(Line::from(Span::styled(
+                        format_json_value(value),
+                        Style::default().fg(t.text),
+                    ))),
+                },
+                None => detail.push(Line::from(Span::styled(
+                    "inherited from the catalog config",
+                    Style::default().fg(t.muted),
+                ))),
+            }
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                if agent_mode {
+                    format!(
+                        "Saved into profile agents.{agent}; written to overrides.json and overrides the agent definition when applied."
+                    )
+                } else {
+                    "Saved into profile settings; written to overrides.json and overrides the catalog config when applied."
+                        .to_string()
+                },
+                Style::default().fg(t.muted),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(detail)
+                .wrap(Wrap { trim: true })
+                .style(Style::default().bg(t.panel)),
+            columns[1],
+        );
+        let footer = if agent_mode {
+            "↑↓ move · Enter/e edit · a add field · x remove override · s save · Esc close"
+        } else {
+            "↑↓ move · Enter/e edit · a add custom key · x inherit · s save · Esc close"
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(footer, Style::default().fg(t.muted)))
+                .style(Style::default().bg(t.panel)),
+            vertical[1],
+        );
+    }
+
+    fn render_setting_form(&self, frame: &mut ratatui::Frame<'_>) {
+        let Some(form) = &self.json_form else {
+            return;
+        };
+        let cursor = |field: usize| if form.field == field { "█" } else { "" };
+        let mut lines = Vec::new();
+        match form.kind {
+            JsonFormKind::Setting => {
+                lines.push(format!("profile {} · settings", self.profile_id));
+                lines.push(String::new());
+                lines.push("Key (dot paths allowed; a.b.c)".to_string());
+                if form.key_editable {
+                    lines.push(format!("{}{}", form.key, cursor(0)));
+                } else {
+                    lines.push(form.key.clone());
+                }
+                lines.push(String::new());
+                lines.push("Value (JSON; bare text becomes a string; empty = inherit)".to_string());
+                lines.push(format!("{}{}", form.value, cursor(1)));
+            }
+            JsonFormKind::Agent => {
+                lines.push(format!(
+                    "profile {} · agent {}",
+                    self.profile_id,
+                    form.agent.clone().unwrap_or_default()
+                ));
+                lines.push(String::new());
+                lines.push("Field".to_string());
+                if form.key_editable {
+                    lines.push(format!("{}{}", form.key, cursor(0)));
+                } else {
+                    lines.push(form.key.clone());
+                }
+                lines.push(String::new());
+                lines.push("Value (JSON; bare text becomes a string; empty = inherit)".to_string());
+                lines.push(format!("{}{}", form.value, cursor(1)));
+            }
+        }
+        lines.push(String::new());
+        lines.push("Tab/↑↓ field · type to edit · Enter save · Esc cancel".to_string());
+        self.render_modal(frame, "profile override", lines);
+    }
+
     fn render_modal(&self, frame: &mut ratatui::Frame<'_>, title: &str, lines: Vec<String>) {
         let t = self.theme;
         let area = centered(frame.area(), 72, 62);
@@ -4344,6 +5115,77 @@ fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
         width,
         height,
     }
+}
+
+fn format_json_value(value: &serde_json::Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn set_setting_path(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    value: serde_json::Value,
+) -> std::result::Result<(), String> {
+    let parts: Vec<&str> = key.split('.').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        return Err("key cannot be empty".to_string());
+    }
+    set_value_path(map, &parts, value)
+}
+
+fn set_value_path(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    parts: &[&str],
+    value: serde_json::Value,
+) -> std::result::Result<(), String> {
+    let Some((head, rest)) = parts.split_first() else {
+        return Err("key cannot be empty".to_string());
+    };
+    if rest.is_empty() {
+        map.insert((*head).to_string(), value);
+        return Ok(());
+    }
+    let entry = map
+        .entry((*head).to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let serde_json::Value::Object(child) = entry else {
+        return Err(format!("{head} is not an object"));
+    };
+    set_value_path(child, rest, value)
+}
+
+fn remove_setting_path(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    remove_value_path(map, &parts)
+}
+
+fn remove_value_path(map: &mut serde_json::Map<String, serde_json::Value>, parts: &[&str]) -> bool {
+    let Some((head, rest)) = parts.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        return map.remove(*head).is_some();
+    }
+    let Some(serde_json::Value::Object(child)) = map.get_mut(*head) else {
+        return false;
+    };
+    let removed = remove_value_path(child, rest);
+    if removed && child.is_empty() {
+        map.remove(*head);
+    }
+    removed
+}
+
+fn parse_json_value(raw: &str) -> std::result::Result<serde_json::Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("value cannot be empty".to_string());
+    }
+    Ok(serde_json::from_str(trimmed)
+        .unwrap_or_else(|_| serde_json::Value::String(trimmed.to_string())))
 }
 
 fn edit_path(path: &Path) -> Result<()> {
@@ -5516,6 +6358,74 @@ mod tests {
         app.handle(KeyCode::Char('x')).unwrap();
         assert!(app.profile.permission_rule("shell", "git push *").is_none());
         assert!(app.dirty);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn settings_overlay_edits_profile_override() {
+        let (core, temp) = core();
+        let mut app = browser(&core);
+        app.handle(KeyCode::Char('S')).unwrap();
+        assert_eq!(app.mode, Mode::Settings);
+        app.handle(KeyCode::Char('a')).unwrap();
+        assert_eq!(app.mode, Mode::SettingForm);
+        {
+            let form = app.json_form.as_mut().unwrap();
+            form.key = "tool_output.max_lines".to_string();
+            form.field = 1;
+            form.value = "1200".to_string();
+        }
+        app.handle(KeyCode::Enter).unwrap();
+        assert_eq!(app.mode, Mode::Settings);
+        assert_eq!(app.profile.settings["tool_output"]["max_lines"], 1200);
+        assert!(app.dirty);
+        let rows = app.setting_rows();
+        assert!(rows.iter().any(|row| row.key == "tool_output"
+            && row.value.as_ref().and_then(|value| value.get("max_lines"))
+                == Some(&serde_json::json!(1200))));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(content.contains("settings"));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn agent_settings_overlay_edits_profile_agent_override() {
+        let (core, temp) = core();
+        let mut app = browser(&core);
+        app.agent_setting_id = Some("coder".to_string());
+        app.mode = Mode::AgentSettings;
+        app.handle(KeyCode::Char('a')).unwrap();
+        assert_eq!(app.mode, Mode::AgentSettingsForm);
+        {
+            let form = app.json_form.as_mut().unwrap();
+            form.key = "steps".to_string();
+            form.field = 1;
+            form.value = "12".to_string();
+        }
+        app.handle(KeyCode::Enter).unwrap();
+        assert_eq!(app.mode, Mode::AgentSettings);
+        assert_eq!(app.profile.agents["coder"]["steps"], 12);
+        app.agent_setting_cursor = app
+            .agent_setting_rows("coder")
+            .iter()
+            .position(|row| row.key == "steps")
+            .unwrap();
+        app.handle(KeyCode::Char('x')).unwrap();
+        let rows = app.agent_setting_rows("coder");
+        assert!(rows
+            .iter()
+            .find(|row| row.key == "steps")
+            .map(|row| row.value.is_none())
+            .unwrap_or(true));
+        assert!(app.profile.agents.get("coder").is_none());
         let _ = std::fs::remove_dir_all(&temp);
     }
 }

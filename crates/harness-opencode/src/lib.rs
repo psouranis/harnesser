@@ -8,6 +8,7 @@ mod launch;
 pub mod packages;
 mod plan;
 mod policy;
+pub mod preview;
 pub mod prompt;
 mod remove;
 mod scan;

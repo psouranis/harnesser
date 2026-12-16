@@ -470,6 +470,120 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "settings" => {
+            let id = positional(&rest, 0, "profile id")?;
+            let sub = positional(&rest, 1, "set or reset").ok();
+            let mut profile = core.profile(&id)?;
+            match sub.as_deref() {
+                None => {
+                    if json {
+                        print_json(
+                            &serde_json::json!({
+                                "profile": id,
+                                "settings": profile.settings,
+                            }),
+                            vec![],
+                        )?;
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&Value::Object(profile.settings))?
+                        );
+                    }
+                    return Ok(0);
+                }
+                Some(sub) => mutate_settings(&mut profile, sub, &rest)?,
+            }
+            let mode = if core.running_for(&id)?.is_some() {
+                ApplyMode::Live
+            } else {
+                ApplyMode::Full
+            };
+            let report = core.apply_profile(&id, &profile, mode)?;
+            if json {
+                print_json(
+                    &serde_json::json!({
+                        "profile": id,
+                        "settings": profile.settings,
+                        "apply": report,
+                    }),
+                    report.warnings.clone(),
+                )?;
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&Value::Object(profile.settings))?
+                );
+                println!("applied {id}; {} changes", report.changed.len());
+                for warning in &report.warnings {
+                    println!("warning {}: {}", warning.code, warning.message);
+                }
+            }
+            Ok(0)
+        }
+        "agents" => {
+            let id = positional(&rest, 0, "profile id")?;
+            let sub = positional(&rest, 1, "set or reset").ok();
+            let mut profile = core.profile(&id)?;
+            match sub.as_deref() {
+                None => {
+                    if json {
+                        print_json(
+                            &serde_json::json!({
+                                "profile": id,
+                                "agents": profile.agents,
+                                "disabled": profile.disabled.agents,
+                            }),
+                            vec![],
+                        )?;
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&Value::Object(profile.agents))?
+                        );
+                    }
+                    return Ok(0);
+                }
+                Some(sub) => mutate_agents(&mut profile, sub, &rest)?,
+            }
+            let mode = if core.running_for(&id)?.is_some() {
+                ApplyMode::Live
+            } else {
+                ApplyMode::Full
+            };
+            let report = core.apply_profile(&id, &profile, mode)?;
+            if json {
+                print_json(
+                    &serde_json::json!({
+                        "profile": id,
+                        "agents": profile.agents,
+                        "apply": report,
+                    }),
+                    report.warnings.clone(),
+                )?;
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&Value::Object(profile.agents))?
+                );
+                println!("applied {id}; {} changes", report.changed.len());
+                for warning in &report.warnings {
+                    println!("warning {}: {}", warning.code, warning.message);
+                }
+            }
+            Ok(0)
+        }
+        "agent-prompt" => {
+            let profile = positional(&rest, 0, "profile id")?;
+            let agent = positional(&rest, 1, "agent id")?;
+            let captured = harnesser_opencode::preview::capture(&core, &profile, &agent)?;
+            if json {
+                print_json(&captured, vec![])?;
+            } else {
+                print!("{}", captured.render(rest.iter().any(|arg| arg == "--raw")));
+            }
+            Ok(0)
+        }
         "doctor" => {
             let id = rest.iter().find(|arg| !arg.starts_with("--")).cloned();
             let report = core.doctor(id.as_deref())?;
@@ -848,6 +962,145 @@ fn mutate_permissions(profile: &mut Profile, sub: &str, rest: &[String]) -> Resu
     }
 }
 
+fn parse_setting_value(raw: &str) -> Result<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::InvalidInput("value cannot be empty".to_string()));
+    }
+    match serde_json::from_str(trimmed) {
+        Ok(value) => Ok(value),
+        Err(_) => Ok(Value::String(raw.to_string())),
+    }
+}
+
+fn set_nested_path(
+    map: &mut serde_json::Map<String, Value>,
+    parts: &[&str],
+    value: Value,
+) -> Result<()> {
+    let Some((head, rest)) = parts.split_first() else {
+        return Err(Error::InvalidInput(
+            "setting key cannot be empty".to_string(),
+        ));
+    };
+    if rest.is_empty() {
+        map.insert((*head).to_string(), value);
+        return Ok(());
+    }
+    let entry = map
+        .entry((*head).to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Value::Object(child) = entry else {
+        return Err(Error::InvalidInput(format!(
+            "setting {head} is not an object; cannot set a nested key"
+        )));
+    };
+    set_nested_path(child, rest, value)
+}
+
+fn remove_nested_path(map: &mut serde_json::Map<String, Value>, parts: &[&str]) -> bool {
+    let Some((head, rest)) = parts.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        return map.remove(*head).is_some();
+    }
+    let Some(Value::Object(child)) = map.get_mut(*head) else {
+        return false;
+    };
+    let removed = remove_nested_path(child, rest);
+    if removed && child.is_empty() {
+        map.remove(*head);
+    }
+    removed
+}
+
+fn split_key(key: &str) -> Result<Vec<&str>> {
+    let parts: Vec<&str> = key.split('.').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        return Err(Error::InvalidInput("key cannot be empty".to_string()));
+    }
+    Ok(parts)
+}
+
+fn mutate_settings(profile: &mut Profile, sub: &str, rest: &[String]) -> Result<()> {
+    match sub {
+        "set" => {
+            let key = positional(rest, 2, "key")?;
+            let value = parse_setting_value(&positional(rest, 3, "value")?)?;
+            set_nested_path(&mut profile.settings, &split_key(&key)?, value)?;
+            Ok(())
+        }
+        "reset" => {
+            if rest.iter().any(|arg| arg == "--all") {
+                profile.settings.clear();
+                return Ok(());
+            }
+            let key = positional(rest, 2, "key")?;
+            if !remove_nested_path(&mut profile.settings, &split_key(&key)?) {
+                return Err(Error::InvalidInput(format!("setting {key} is not set")));
+            }
+            Ok(())
+        }
+        other => Err(Error::InvalidInput(format!(
+            "settings expects set or reset, not {other:?}"
+        ))),
+    }
+}
+
+fn mutate_agents(profile: &mut Profile, sub: &str, rest: &[String]) -> Result<()> {
+    match sub {
+        "set" => {
+            let agent = positional(rest, 2, "agent id")?;
+            let key = positional(rest, 3, "key")?;
+            let value = parse_setting_value(&positional(rest, 4, "value")?)?;
+            let entry = profile
+                .agents
+                .entry(agent.clone())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            let Value::Object(map) = entry else {
+                return Err(Error::InvalidInput(format!(
+                    "agent {agent} override is not an object"
+                )));
+            };
+            set_nested_path(map, &split_key(&key)?, value)?;
+            Ok(())
+        }
+        "reset" => {
+            let agent = positional(rest, 2, "agent id")?;
+            let key = positional(rest, 3, "key").ok();
+            match key {
+                Some(key) => {
+                    let Some(Value::Object(map)) = profile.agents.get_mut(&agent) else {
+                        return Err(Error::InvalidInput(format!(
+                            "agent {agent} has no profile overrides"
+                        )));
+                    };
+                    if !remove_nested_path(map, &split_key(&key)?) {
+                        return Err(Error::InvalidInput(format!(
+                            "agent {agent} field {key} is not set"
+                        )));
+                    }
+                    if map.is_empty() {
+                        profile.agents.remove(&agent);
+                    }
+                }
+                None => {
+                    if profile.agents.remove(&agent).is_none() {
+                        return Err(Error::InvalidInput(format!(
+                            "agent {agent} has no profile overrides"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => Err(Error::InvalidInput(format!(
+            "agents expects set or reset, not {other:?}"
+        ))),
+    }
+}
+
 fn print_json<T: Serialize>(data: &T, warnings: Vec<Warning>) -> Result<()> {
     let envelope = protocol::ok(data, warnings);
     let mut stdout = std::io::stdout();
@@ -885,6 +1138,14 @@ usage:
   harn permissions <id> [--json]    show profile permission rules
   harn permissions <id> set <action> <allow|ask|deny> [resource]
   harn permissions <id> reset [action [resource]]
+  harn settings <id> [--json]       show profile config overrides
+  harn settings <id> set <key> <value>   set a config override (dot paths)
+  harn settings <id> reset <key>|--all   remove overrides
+  harn agents <id> [--json]         show profile agent config overrides
+  harn agents <id> set <agent> <key> <value>
+  harn agents <id> reset <agent> [key]
+  harn agent-prompt <profile> <agent> [--raw] [--json]
+                                    exact assembled prompt for one agent
   harn launch <id> [dir] [-- args]
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
@@ -1008,6 +1269,91 @@ mod tests {
         assert!(catalog.join("skills/demo/package.json").exists());
         assert!(!catalog.join("skills/demo/node_modules").exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn settings_cli_sets_nested_and_resets_overrides() {
+        let mut profile = Profile::default();
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "model".to_string(),
+            "local/qwen4".to_string(),
+        ];
+        mutate_settings(&mut profile, "set", &rest).unwrap();
+        assert_eq!(profile.settings["model"], serde_json::json!("local/qwen4"));
+
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "tool_output.max_lines".to_string(),
+            "1200".to_string(),
+        ];
+        mutate_settings(&mut profile, "set", &rest).unwrap();
+        assert_eq!(profile.settings["tool_output"]["max_lines"], 1200);
+
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "tool_output.max_lines".to_string(),
+        ];
+        mutate_settings(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.settings.get("tool_output").is_none());
+
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "automations".to_string(),
+            "false".to_string(),
+        ];
+        mutate_settings(&mut profile, "set", &rest).unwrap();
+        assert_eq!(profile.settings["automations"], false);
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "--all".to_string(),
+        ];
+        mutate_settings(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.settings.is_empty());
+    }
+
+    #[test]
+    fn agents_cli_sets_fields_and_resets_them() {
+        let mut profile = Profile::default();
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "coder".to_string(),
+            "steps".to_string(),
+            "12".to_string(),
+        ];
+        mutate_agents(&mut profile, "set", &rest).unwrap();
+        let rest = vec![
+            "default".to_string(),
+            "set".to_string(),
+            "coder".to_string(),
+            "model".to_string(),
+            "local/qwen4#think".to_string(),
+        ];
+        mutate_agents(&mut profile, "set", &rest).unwrap();
+        assert_eq!(profile.agents["coder"]["steps"], 12);
+        assert_eq!(profile.agents["coder"]["model"], "local/qwen4#think");
+
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "coder".to_string(),
+            "steps".to_string(),
+        ];
+        mutate_agents(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.agents["coder"].get("steps").is_none());
+        let rest = vec![
+            "default".to_string(),
+            "reset".to_string(),
+            "coder".to_string(),
+        ];
+        mutate_agents(&mut profile, "reset", &rest).unwrap();
+        assert!(profile.agents.is_empty());
     }
 
     #[test]

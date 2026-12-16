@@ -14,6 +14,14 @@ filename: lowercase letters, digits, and hyphens.
     "plugins": ["auto-router"],
     "mcps": ["claude-mem"],
     "tools": ["shell", "edit"]
+  },
+  "settings": {
+    "model": "local/qwen4",
+    "tool_output": { "max_lines": 1200 },
+    "automations": false
+  },
+  "agents": {
+    "coder": { "model": "local/qwen4#think", "steps": 12 }
   }
 }
 ```
@@ -82,6 +90,64 @@ harn permissions default reset                      # delete all profile rules
 
 Setting or resetting applies immediately (live when the profile is running).
 
+## Settings and agent overrides
+
+`settings` is a map of OpenCode config overrides for this profile; any key
+from the OpenCode config schema works (`model`, `default_agent`, `update`,
+`share`, `automations`, `shell`, `tool_output`, `compaction`, `watcher`,
+`formatter`, `lsp`, `snapshots`, `websearch`, `references`, ...). It is
+written into the profile's `overrides.json`, layered over the catalog
+`opencode.json(c)`. `policies`, `permissions`, and `agents` in `settings` are
+merged with the profile's managed values; harn's deny policies still win.
+
+`agents` maps an agent id to OpenCode agent config overrides
+(`agents.<id>.*`): `model`, `steps`, `mode`, `hidden`, `color`,
+`description`, `temperature`, `top_p`, `permissions`, etc. Disabled agents
+keep `disabled: true` in the merged override.
+
+In the TUI:
+
+- `S` opens profile settings: `↑↓` move, `Enter`/`e` edit JSON value
+  (bare text becomes a string), `a` add a key (dot paths such as
+  `tool_output.max_lines` allowed), `x` inherit/remove, `s` save.
+- Select an agent and press `c` for its profile overrides: same keys, `a`
+  adds any field, `x` removes; `e` still edits the agent Markdown source.
+- `E` still opens the raw profile JSON in `$EDITOR`.
+
+From the CLI:
+
+```sh
+harn settings lean                         # show profile config overrides
+harn settings lean set update disable
+harn settings lean set tool_output.max_lines 1200
+harn settings lean reset tool_output.max_lines
+harn settings lean reset --all
+harn agents lean                           # show profile agent overrides
+harn agents lean set coder steps 12
+harn agents lean set coder model local/qwen4#think
+harn agents lean reset coder steps
+harn agents lean reset coder
+```
+
+Values are parsed as JSON when possible, otherwise as a string.
+
+## Exact prompt for one agent
+
+OpenCode assembles a different system prompt and tool set per agent. To see
+exactly what one agent receives in a profile:
+
+```sh
+harn agent-prompt <profile> <agent>          # labelled system parts + tools
+harn agent-prompt <profile> <agent> --raw    # system text only
+harn agent-prompt <profile> <agent> --json   # structured capture
+```
+
+In the TUI select an Agent and press `v`; the prompt is captured from
+OpenCode's own context hook with a temporary probe plugin in a throwaway
+profile copy. The probe aborts the request before any provider call, so no
+model runs, and shows the exact system parts plus tool definitions with
+model/provider metadata.
+
 ## How a profile is applied
 
 - Agents and commands are removed by omitting their copied files from the
@@ -141,7 +207,7 @@ profiles/<id>.json              portable profile
 ~/.harnesser/opencode/<id>/
   opencode.json                 filtered shared settings
   cli.json, tui.json            terminal settings
-  overrides.json                profiles permissions + deny policies + disabled agents
+  overrides.json                profile settings, agents, permissions + deny policies
   AGENTS.md                     aggregated instructions
   agents/, commands/, skills/, plugins/
 ```

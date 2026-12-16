@@ -8,8 +8,40 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
     let mut agents = Map::new();
     let mut policies: BTreeMap<(String, String), Value> = BTreeMap::new();
 
+    if let Some(Value::Object(map)) = profile.settings.get("agents") {
+        agents.extend(map.clone());
+    }
+    for (id, value) in &profile.agents {
+        let entry = agents
+            .entry(id.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        match (entry, value) {
+            (Value::Object(current), Value::Object(extra)) => {
+                current.extend(extra.clone());
+            }
+            (current, value) => *current = value.clone(),
+        }
+    }
+    if let Some(Value::Array(list)) = profile.settings.get("policies") {
+        for policy in list {
+            if let (Some(action), Some(resource)) = (
+                policy.get("action").and_then(Value::as_str),
+                policy.get("resource").and_then(Value::as_str),
+            ) {
+                policies.insert((action.to_string(), resource.to_string()), policy.clone());
+            }
+        }
+    }
+
     for id in &disabled.agents {
-        agents.insert(id.clone(), json!({ "disabled": true }));
+        let entry = agents
+            .entry(id.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(object) = entry {
+            object.insert("disabled".to_string(), Value::Bool(true));
+        } else {
+            *entry = json!({ "disabled": true });
+        }
         if inventory.find(ItemKind::Agent, id).is_none() {
             warnings.push(unknown(ItemKind::Agent, id));
         }
@@ -67,6 +99,15 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
         "$schema".to_string(),
         json!("https://opencode.ai/config.json"),
     );
+    for (key, value) in &profile.settings {
+        if matches!(
+            key.as_str(),
+            "$schema" | "agents" | "policies" | "permissions"
+        ) {
+            continue;
+        }
+        root.insert(key.clone(), value.clone());
+    }
     if !agents.is_empty() {
         root.insert("agents".to_string(), Value::Object(agents));
     }
@@ -76,18 +117,20 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
             Value::Array(policies.into_values().collect()),
         );
     }
-    if !profile.permissions.is_empty() {
-        let permissions: Vec<Value> = profile
-            .permissions
-            .iter()
-            .map(|rule| {
-                json!({
-                    "action": rule.action,
-                    "resource": rule.resource,
-                    "effect": rule.effect.label(),
-                })
-            })
-            .collect();
+    let mut permissions: Vec<Value> = profile
+        .settings
+        .get("permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for rule in &profile.permissions {
+        permissions.push(json!({
+            "action": rule.action,
+            "resource": rule.resource,
+            "effect": rule.effect.label(),
+        }));
+    }
+    if !permissions.is_empty() {
         root.insert("permissions".to_string(), Value::Array(permissions));
     }
     (Value::Object(root), warnings)
@@ -259,6 +302,44 @@ mod tests {
         let profile = Profile::default();
         let (value, _) = build(&profile, &inventory());
         assert!(value.get("permissions").is_none());
+    }
+
+    #[test]
+    fn merges_profile_settings_and_agent_overrides() {
+        let mut profile = Profile::default();
+        profile
+            .settings
+            .insert("model".into(), json!("local/qwen4"));
+        profile.settings.insert(
+            "tool_output".into(),
+            json!({"max_lines": 1200, "max_bytes": 40000}),
+        );
+        profile.settings.insert(
+            "policies".into(),
+            json!([{"action": "provider.use", "resource": "local", "effect": "allow"}]),
+        );
+        profile.settings.insert(
+            "agents".into(),
+            json!({"coder": {"model": "local/qwen4", "hidden": true}}),
+        );
+        profile.agents.insert("coder".into(), json!({"steps": 12}));
+        profile
+            .agents
+            .insert("title".into(), json!({"model": "local/qwen4"}));
+        let mut disabled = Disabled::default();
+        disabled.set(ItemKind::Agent, "coder", true);
+        profile.disabled = disabled;
+        let (value, warnings) = build(&profile, &inventory());
+        assert!(warnings.is_empty());
+        assert_eq!(value["model"], "local/qwen4");
+        assert_eq!(value["tool_output"]["max_lines"], 1200);
+        assert_eq!(value["agents"]["coder"]["model"], "local/qwen4");
+        assert_eq!(value["agents"]["coder"]["hidden"], true);
+        assert_eq!(value["agents"]["coder"]["steps"], 12);
+        assert_eq!(value["agents"]["coder"]["disabled"], true);
+        assert_eq!(value["agents"]["title"]["model"], "local/qwen4");
+        assert_eq!(value["policies"][0]["resource"], "local");
+        assert_eq!(value["policies"][0]["effect"], "allow");
     }
 
     #[test]

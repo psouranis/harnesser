@@ -29,4 +29,10 @@ deny policies:
    invoked-skill rulesets (e.g. `/ponytail`) and plugin injections enter; on
    this install it measured ~4.1k tokens of invisible plugin text.
 
+Because each agent gets a different system prompt and tool set, harnesser can
+capture one agent's exact assembly with a temporary probe plugin and abort the
+request before any provider call: `harn agent-prompt <profile> <agent>` (or
+select an Agent in the TUI and press `v`). It prints the system parts and tool
+definitions OpenCode assembled for that profile.
+
 <img src="prompt-assembly.svg" alt="prompt assembly: sources → select → combine order → request, with the plugin-injection fat marked">

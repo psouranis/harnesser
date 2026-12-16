@@ -257,6 +257,12 @@ pub struct Profile {
     /// Permission rules for this profile. Empty means no custom permissions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<PermissionRule>,
+    /// OpenCode config overrides for this profile (merged into overrides.json).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    /// OpenCode agent config overrides for this profile (`agents.<id>.*`).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub agents: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -280,6 +286,8 @@ impl Default for Profile {
             plugins: Vec::new(),
             short_skills: Vec::new(),
             permissions: Vec::new(),
+            settings: serde_json::Map::new(),
+            agents: serde_json::Map::new(),
         }
     }
 }

@@ -37,6 +37,13 @@ Exit code 0 on success, 1 on error.
 | `harn permissions <id> --json` | `{ "profile": ..., "permissions": [...] }` |
 | `harn permissions <id> set <action> <effect> [resource] --json` | `{ "profile": ..., "permissions": [...], "apply": ApplyReport }` |
 | `harn permissions <id> reset [action] --json` | `{ "profile": ..., "permissions": [...], "apply": ApplyReport }` |
+| `harn settings <id> --json` | `{ "profile": ..., "settings": {...} }` |
+| `harn settings <id> set <key> <value> --json` | `{ "profile": ..., "settings": {...}, "apply": ApplyReport }` |
+| `harn settings <id> reset <key>` / `--all --json` | `{ "profile": ..., "settings": {...}, "apply": ApplyReport }` |
+| `harn agents <id> --json` | `{ "profile": ..., "agents": {...}, "disabled": [...] }` |
+| `harn agents <id> set <agent> <key> <value> --json` | `{ "profile": ..., "agents": {...}, "apply": ApplyReport }` |
+| `harn agents <id> reset <agent> [key] --json` | `{ "profile": ..., "agents": {...}, "apply": ApplyReport }` |
+| `harn agent-prompt <profile> <agent> --json` | `AgentPrompt` (system parts + tools) |
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |
 | `harn doctor [id] --json` | `DoctorReport` |
 

@@ -30,8 +30,10 @@ capability sections run across the top, and items sit beside a details pane.
 
 - `Tab` / `Shift-Tab` or `1`–`9` switch profile · `←→` switch section
 - `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
-- `v` view injected prompt or source · `e` edit plugin code or item source
+- `v` view injected prompt, source, or the exact assembled prompt for an agent
+- `e` edit plugin code or item source
 - `a` permissions (add / edit / delete allow / ask / deny rules per action)
+- `S` profile settings overrides · `c` selected agent's profile overrides
 - `l` launch · `s` save · `V` verify the full assembly with one live turn
 - `:` command palette · `?` all keys · `q` quit
 
@@ -56,6 +58,10 @@ Use `a` in the TUI or `harn permissions <id> set shell ask` to change them;
 add specific patterns such as `set shell deny "git push *"`. Profile rules are
 appended after the shared config; hard deny policies still apply.
 
+Per-profile OpenCode settings and agent overrides live in the same profile
+file (`settings` and `agents`); edit them in the TUI with `S` / `c`, or with
+`harn settings` / `harn agents`. See [docs/profiles.md](docs/profiles.md).
+
 A profile never touches OpenCode's global config: its source is the harnesser
 catalog at `~/.harnesser/catalog/` (config files, agents, commands, skills,
 plugins). Each profile materializes a complete copy of its enabled config and
@@ -74,6 +80,7 @@ relaunch + resume.
 ```sh
 harn context minimal   # measure the assembled context, in tokens
 harn verify minimal    # one real turn: check the profile's prompt
+harn agent-prompt minimal coder   # exact system prompt + tools for one agent
 ```
 
 `harn verify` runs one real turn with a temporary probe plugin and checks that

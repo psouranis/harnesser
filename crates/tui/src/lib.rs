@@ -3037,8 +3037,6 @@ impl<'a> App<'a> {
                     "w               warnings".to_string(),
                     "H               harness config, prompt assembly, verify".to_string(),
                     "a               permissions: rules per action (add/edit/delete)".to_string(),
-                    "S               edit profile settings overrides".to_string(),
-                    "c               edit selected agent's profile overrides".to_string(),
                     "E               edit current profile JSON".to_string(),
                     "t               change theme".to_string(),
                     "/               search across all kinds".to_string(),
@@ -4142,6 +4140,12 @@ impl<'a> App<'a> {
     }
 
     fn open_agent_prompt(&mut self, agent: &str) {
+        if self.dirty {
+            if let Err(err) = self.save() {
+                self.status = err.to_string();
+                return;
+            }
+        }
         self.status = format!("capturing exact assembled prompt for agent {agent}…");
         match harnesser_opencode::preview::capture(self.core, &self.profile_id, agent) {
             Ok(prompt) => {

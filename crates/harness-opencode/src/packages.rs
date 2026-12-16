@@ -26,9 +26,12 @@ fn cache_root() -> PathBuf {
 
 /// Newest installed copy of a package, matched by its package name.
 pub fn find(name: &str) -> Option<Package> {
-    let root = cache_root();
+    find_in(&cache_root(), name)
+}
+
+fn find_in(root: &Path, name: &str) -> Option<Package> {
     let mut best: Option<(std::time::SystemTime, Package)> = None;
-    for entry in std::fs::read_dir(&root).ok()?.flatten() {
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
         let versions = entry.path();
         let Ok(installs) = std::fs::read_dir(&versions) else {
             continue;
@@ -404,12 +407,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_superpowers() {
-        let package = find("superpowers");
-        println!(
-            "package: {:?}",
-            package.as_ref().map(|p| (&p.dir, &p.version, &p.source))
-        );
-        assert!(package.is_some());
+    fn finds_newest_package_copy_with_injection_source() {
+        let base = std::env::temp_dir().join(format!(
+            "harnesser-packages-test-{}-{}",
+            std::process::id(),
+            harnesser_core::util::now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let install = base.join("git-superpowers/1/node_modules/superpowers");
+        std::fs::create_dir_all(install.join(".opencode/plugins")).unwrap();
+        std::fs::write(install.join("package.json"), r#"{"version":"7.0.2"}"#).unwrap();
+        std::fs::write(
+            install.join(".opencode/plugins/superpowers.js"),
+            "export default {}\n",
+        )
+        .unwrap();
+        let package = find_in(&base, "superpowers").unwrap();
+        assert_eq!(package.version, "7.0.2");
+        assert_eq!(package.dir, install);
+        assert!(package.source.is_some());
+
+        let scoped = base.join("git-foo/1/node_modules/@scope/bar");
+        std::fs::create_dir_all(&scoped).unwrap();
+        std::fs::write(scoped.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
+        let package = find_in(&base, "bar").unwrap();
+        assert_eq!(package.version, "1.2.3");
+        assert_eq!(package.dir, scoped);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

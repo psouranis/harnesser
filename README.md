@@ -43,7 +43,8 @@ Workspace pages run across the top (`assets`, `settings`, `overlay`, `rules`,
 `prompt`), profiles live in the left sidebar with measured context sizes, and
 asset items sit beside a details pane.
 
-- `Tab` / `Shift-Tab` or `1-9` switch profile · `←→` switch asset section
+- `Tab` / `Shift-Tab` switch page · `p` / `P` or `1-9` switch profile
+- `←→` switch asset section (or page outside assets)
 - `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
 - `v` view injected prompt, source, or the exact assembled prompt for an agent
 - `e` edit plugin code or item source

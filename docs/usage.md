@@ -224,9 +224,15 @@ sidebar with measured context sizes. The selected item or page is shown in
 the main pane with a detail column; the footer shows page-specific keys,
 status, run state, and warnings.
 
+Page navigation works anywhere outside a form: `Tab` / `Shift-Tab` cycle
+`assets`, `settings`, `overlay`, `rules`, and `prompt`; `←→` also cycles pages
+on non-asset pages; `Esc` returns to assets. Click the top page tabs or the
+profile sidebar with the mouse, and use the mouse wheel to scroll the active
+list. Profile switching uses `p` / `P`, `1-9`, or a click in the sidebar.
+
 Assets page (the default):
 
-- `Tab` / `Shift-Tab` or `1-9` switch profiles; `p` / `P` cycle profiles.
+- `p` / `P` or `1-9` switch profiles; `Tab` / `Shift-Tab` cycle pages.
 - `←→` switch asset sections; `↑↓` choose an item; `Space` or `Enter` toggles it.
 - `/` filters all items; `:` opens the command palette.
 - `n` creates a profile (copying its overlay too), `r` renames the current one,

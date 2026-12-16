@@ -1035,9 +1035,11 @@ impl<'a> App<'a> {
     }
 
     fn go_page(&mut self, page: Page) {
+        self.install_form = None;
         self.mode = match page {
             Page::Assets => Mode::Normal,
             Page::Settings => {
+                self.agent_setting_id = None;
                 self.setting_cursor = 0;
                 self.setting_top = 0;
                 Mode::Settings
@@ -1061,6 +1063,24 @@ impl<'a> App<'a> {
                 Mode::Harness
             }
         };
+    }
+
+    fn cycle_page(&mut self, forward: bool) {
+        let pages = [
+            Page::Assets,
+            Page::Settings,
+            Page::Overlay,
+            Page::Rules,
+            Page::Prompt,
+        ];
+        let current = self.active_page();
+        let index = pages.iter().position(|page| *page == current).unwrap_or(0);
+        let next = if forward {
+            (index + 1) % pages.len()
+        } else {
+            (index + pages.len() - 1) % pages.len()
+        };
+        self.go_page(pages[next]);
     }
 
     fn refresh_sizes(&mut self) {
@@ -1959,6 +1979,31 @@ impl<'a> App<'a> {
     }
 
     fn handle(&mut self, code: KeyCode) -> Result<Action> {
+        if matches!(
+            self.mode,
+            Mode::Normal
+                | Mode::Settings
+                | Mode::AgentSettings
+                | Mode::Overlay
+                | Mode::Permissions
+                | Mode::Harness
+        ) {
+            match code {
+                KeyCode::Tab => {
+                    self.cycle_page(true);
+                    return Ok(Action::None);
+                }
+                KeyCode::BackTab => {
+                    self.cycle_page(false);
+                    return Ok(Action::None);
+                }
+                KeyCode::Left | KeyCode::Right if self.mode != Mode::Normal => {
+                    self.cycle_page(code == KeyCode::Right);
+                    return Ok(Action::None);
+                }
+                _ => {}
+            }
+        }
         match self.mode {
             Mode::Overlay => {
                 let len = self.overlay_entries.len();
@@ -2854,20 +2899,6 @@ impl<'a> App<'a> {
                 self.toggle();
                 Ok(Action::None)
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                // Tab toggles profiles.
-                if !self.profiles.is_empty() {
-                    let next = if code == KeyCode::Tab {
-                        (self.profile_cursor + 1) % self.profiles.len()
-                    } else {
-                        (self.profile_cursor + self.profiles.len() - 1) % self.profiles.len()
-                    };
-                    if let Err(err) = self.switch_profile_to(next) {
-                        self.status = err.to_string();
-                    }
-                }
-                Ok(Action::None)
-            }
             KeyCode::Right | KeyCode::Left => {
                 // Arrows switch sections, skipping empty ones so focus never
                 // lands on a blank pane.
@@ -3532,7 +3563,7 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             )),
             Mode::Permissions => Line::from(Span::styled(
-                "↑↓ move   space cycle   a add   e edit   x delete/clear   r reset all   s save   esc close",
+                "↑↓ move   space cycle   a add   e edit   x delete/clear   r reset   s save   Tab/←→ pages   esc",
                 Style::default().fg(t.muted),
             )),
             Mode::PermissionForm => Line::from(Span::styled(
@@ -3540,11 +3571,11 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             )),
             Mode::Settings => Line::from(Span::styled(
-                "↑↓ move   Enter/e edit   a add   x inherit   s save   Esc close",
+                "↑↓ move   Enter/e edit   a add   x inherit   s save   Tab/←→ pages   Esc",
                 Style::default().fg(t.muted),
             )),
             Mode::AgentSettings => Line::from(Span::styled(
-                "↑↓ move   Enter/e edit   a add   x inherit   s save   Esc close",
+                "↑↓ move   Enter/e edit   a add   x inherit   s save   Tab/←→ pages   Esc",
                 Style::default().fg(t.muted),
             )),
             Mode::SettingForm | Mode::AgentSettingsForm => Line::from(Span::styled(
@@ -3552,11 +3583,11 @@ impl<'a> App<'a> {
                 Style::default().fg(t.muted),
             )),
             Mode::Harness => Line::from(Span::styled(
-                "↑↓ move   Enter/e open   v view   V verify live   Esc assets",
+                "↑↓ move   Enter/e open   v view   V verify live   Tab/←→ pages   Esc",
                 Style::default().fg(t.muted),
             )),
             Mode::Overlay => Line::from(Span::styled(
-                "↑↓ move   Enter/v view   e edit   u update   x remove   I install   Esc assets",
+                "↑↓ move   Enter/v view   e edit   u update   x remove   I install   Tab/←→ pages   Esc",
                 Style::default().fg(t.muted),
             )),
             Mode::InstallOverlay => Line::from(Span::styled(
@@ -3672,10 +3703,11 @@ impl<'a> App<'a> {
                 "keys",
                 vec![
                     "quick start".to_string(),
-                    "1. Tab / Shift-Tab toggle profiles; 1-9 jump straight; the left".to_string(),
-                    "   sidebar is clickable and shows each profile's context size.".to_string(),
-                    "2. Top tabs switch pages: assets, settings, overlay, rules, prompt."
+                    "1. Tab / Shift-Tab cycle workspace pages: assets, settings, overlay,"
                         .to_string(),
+                    "   rules, prompt. Page tabs and the profile sidebar are clickable."
+                        .to_string(),
+                    "2. p / P or 1-9 switch profiles; ←→ cycles pages outside assets.".to_string(),
                     "3. On assets, ←→ switch sections; ↑↓ choose an item; Space toggles."
                         .to_string(),
                     "4. Press o for profile overlays and I to install an asset into this profile."
@@ -3685,8 +3717,8 @@ impl<'a> App<'a> {
                     "".to_string(),
                     "keys".to_string(),
                     "1-9 / p / P     switch profile (sidebar clickable)".to_string(),
-                    "Tab / Shift-Tab toggle profile".to_string(),
-                    "←→              switch section (all · agents · commands · …)".to_string(),
+                    "Tab / Shift-Tab cycle workspace pages".to_string(),
+                    "←→              switch asset section (or page outside assets)".to_string(),
                     "Space / Enter   toggle selected".to_string(),
                     "e               edit plugin code / item source in $EDITOR".to_string(),
                     "v               view injected prompt (plugin), source, or agent prompt"
@@ -3951,21 +3983,82 @@ impl<'a> App<'a> {
             }
             return Ok(Action::None);
         }
-        if self.mode == Mode::Harness {
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                && mouse.column >= self.harness_area.x
-                && mouse.column < self.harness_area.x + self.harness_area.width
-                && mouse.row >= self.harness_area.y
-                && mouse.row < self.harness_area.y + self.harness_area.height
-            {
-                for (row, entry) in &self.harness_rows {
-                    if *row == mouse.row {
-                        if let Some(index) = entry {
-                            self.harness_cursor = *index;
+        if matches!(
+            self.mode,
+            Mode::Settings | Mode::AgentSettings | Mode::Permissions
+        ) {
+            let down = match mouse.kind {
+                MouseEventKind::ScrollDown => Some(true),
+                MouseEventKind::ScrollUp => Some(false),
+                _ => None,
+            };
+            if let Some(down) = down {
+                match self.mode {
+                    Mode::Settings => {
+                        let len = self.setting_rows().len();
+                        if down {
+                            if self.setting_cursor + 1 < len {
+                                self.setting_cursor += 1;
+                            }
+                        } else {
+                            self.setting_cursor = self.setting_cursor.saturating_sub(1);
                         }
-                        break;
+                    }
+                    Mode::AgentSettings => {
+                        if let Some(agent) = self.agent_setting_id.clone() {
+                            let len = self.agent_setting_rows(&agent).len();
+                            if down {
+                                if self.agent_setting_cursor + 1 < len {
+                                    self.agent_setting_cursor += 1;
+                                }
+                            } else {
+                                self.agent_setting_cursor =
+                                    self.agent_setting_cursor.saturating_sub(1);
+                            }
+                        }
+                    }
+                    Mode::Permissions => {
+                        let len = self.permission_rows().len();
+                        if down {
+                            if self.permission_cursor + 1 < len {
+                                self.permission_cursor += 1;
+                            }
+                        } else {
+                            self.permission_cursor = self.permission_cursor.saturating_sub(1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(Action::None);
+        }
+        if self.mode == Mode::Harness {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    let len = self.harness_entries().len();
+                    if self.harness_cursor + 1 < len {
+                        self.harness_cursor += 1;
                     }
                 }
+                MouseEventKind::ScrollUp => {
+                    self.harness_cursor = self.harness_cursor.saturating_sub(1);
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if mouse.column >= self.harness_area.x
+                        && mouse.column < self.harness_area.x + self.harness_area.width
+                        && mouse.row >= self.harness_area.y
+                        && mouse.row < self.harness_area.y + self.harness_area.height =>
+                {
+                    for (row, entry) in &self.harness_rows {
+                        if *row == mouse.row {
+                            if let Some(index) = entry {
+                                self.harness_cursor = *index;
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
             return Ok(Action::None);
         }
@@ -6727,15 +6820,65 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_profiles() {
+    fn tab_cycles_workspace_pages_without_switching_profiles() {
         let (core, temp) = core();
         core.save_profile("other", &Profile::default()).unwrap();
         let mut app = App::new(&core).unwrap();
         assert_eq!(app.profile_id, "default");
+        assert_eq!(app.mode, Mode::Normal);
         app.handle(KeyCode::Tab).unwrap();
-        assert_eq!(app.profile_id, "other");
+        assert_eq!(app.mode, Mode::Settings);
+        app.handle(KeyCode::Down).unwrap();
+        assert_eq!(app.setting_cursor, 1);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Overlay);
+        app.handle(KeyCode::Right).unwrap();
+        assert_eq!(app.mode, Mode::Permissions);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Harness);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
         app.handle(KeyCode::BackTab).unwrap();
+        assert_eq!(app.mode, Mode::Harness);
+        app.handle(KeyCode::Right).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Settings);
+        app.handle(KeyCode::Right).unwrap();
+        assert_eq!(app.mode, Mode::Overlay);
+        app.handle(KeyCode::Left).unwrap();
+        assert_eq!(app.mode, Mode::Settings);
+        app.handle(KeyCode::BackTab).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.profile_id, "default");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn wheel_scrolls_settings_and_permissions_pages() {
+        let (core, temp) = core();
+        let mut app = browser(&core);
+        app.handle(KeyCode::Char('S')).unwrap();
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 50,
+            row: 10,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+        .unwrap();
+        assert_eq!(app.setting_cursor, 1);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Overlay);
+        app.handle(KeyCode::Tab).unwrap();
+        assert_eq!(app.mode, Mode::Permissions);
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 50,
+            row: 10,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+        .unwrap();
+        assert_eq!(app.permission_cursor, 1);
         let _ = std::fs::remove_dir_all(&temp);
     }
     #[test]

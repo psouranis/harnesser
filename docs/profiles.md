@@ -34,6 +34,12 @@ default on. Unknown ids stay in the file so an asset that returns stays off;
 
 `harness` defaults to `opencode`.
 
+Local plugin ids are portable names (their plugin directory or file name),
+not absolute catalog paths. Profiles that still list an old absolute plugin
+path under `disabled.plugins` keep working; harn matches the legacy path to
+the current plugin item. Overlay assets listed under `disabled` are disabled
+for that profile like catalog assets.
+
 ## Permissions
 
 OpenCode V2 permissions are ordered rules; the last matching rule wins. Add
@@ -148,6 +154,76 @@ profile copy. The probe aborts the request before any provider call, so no
 model runs, and shows the exact system parts plus tool definitions with
 model/provider metadata.
 
+## Profile overlays
+
+Each profile can have a private overlay under `~/.harnesser/profiles/<id>/`:
+
+```text
+manifest.json          tracked entries, sources, versions, hashes
+plugins/<name>/        profile-local plugin code
+agents/<id>.md         add or shadow an agent
+commands/<id>.md       add or shadow a command
+skills/<id>/           add or shadow a skill
+AGENTS.md              profile instructions (replaces catalog copy)
+mcp.json               profile-local MCP server definitions
+opencode.json(c)       partial config patch merged over catalog config
+cli.json, tui.json     partial UI config patches
+```
+
+Overlay entries resolve after the global catalog and before the typed profile
+JSON fields. An overlay asset with the same kind and id as a catalog asset
+shadows the catalog asset for that profile only. Overlay-only assets are
+visible only in that profile and are never copied to another profile.
+
+Install into one profile:
+
+```sh
+harn install plugin ./plugins/caveman --profile minimal
+harn install plugin github:owner/repo#main --profile minimal --name repo
+harn install agent coder --profile minimal --from-catalog
+harn install agent ./reviewer.md --profile minimal --name reviewer
+harn install command ./check.md --profile minimal
+harn install skill ./my-skill --profile minimal
+harn install instructions ./AGENTS.md --profile minimal
+harn install mcp demo --profile minimal --from ./server.json
+harn install config opencode.jsonc ./patch.jsonc --profile minimal
+```
+
+`--from-catalog` copies a catalog asset into the overlay so it can be
+customized for one profile. `--replace` overwrites an existing overlay entry;
+it is also required when a named asset would shadow a catalog asset unless
+`--from-catalog` is used. Instructions and config patches layer by design and
+do not need `--replace` on first install. Git/npm plugin specs are fetched with
+the same mechanism as catalog plugins; origin, original spec, version, and
+content hash are recorded in `manifest.json`.
+
+Inspect and maintain overlays:
+
+```sh
+harn overlay list --profile minimal
+harn overlay path --profile minimal
+harn update --profile minimal
+harn update --profile minimal plugin caveman
+harn remove plugin caveman --profile minimal --yes
+harn remove instructions --profile minimal --yes
+```
+
+Config patch merge rules:
+
+- Objects merge recursively.
+- `plugins` and `plugin` arrays combine and deduplicate by resolved plugin
+  name.
+- `permissions` and `policies` arrays append overlay entries after catalog
+  entries; harn-managed hard denies still apply afterwards.
+- Other arrays replace the catalog value.
+- `mcp.json` servers merge into `mcp.servers`.
+- Overlay `AGENTS.md` replaces the catalog `AGENTS.md` copy for that profile.
+
+Profile clone copies the overlay, rename moves the profile JSON, sidecar
+extras, overlay, and generated directory together, and delete moves the
+overlay into the removed backup. `harn doctor` validates manifests, missing
+overlay files, unrecorded files, config patches, and plugin/MCP JSON.
+
 ## How a profile is applied
 
 - Agents and commands are removed by omitting their copied files from the
@@ -158,6 +234,11 @@ model/provider metadata.
 - Plugin entries filtered out by the profile are also removed from the
   generated `plugin` / `plugins` arrays, so a relative spec cannot point at a
   file the profile does not include.
+- Profile-overlay plugins are copied into the generated `plugins/` directory
+  and injected into that profile's generated config; overlay agents, commands,
+  and skills replace or add to catalog copies.
+- Overlay config patches are merged into the generated `opencode.json`,
+  `cli.json`, and `tui.json`; overlay `mcp.json` merges into `mcp.servers`.
 - Profile `permissions` are written to `overrides.json` after the shared
   config rules; deny `policies` remain hard denies.
 
@@ -204,6 +285,7 @@ with a one-line catalog description (bodies and resources untouched); the
 
 ```
 profiles/<id>.json              portable profile
+~/.harnesser/profiles/<id>/     profile-local overlay + manifest.json
 ~/.harnesser/opencode/<id>/
   opencode.json                 filtered shared settings
   cli.json, tui.json            terminal settings
@@ -231,7 +313,8 @@ catalog update`.
 
 ## Removing installed assets
 
-Profiles only disable. To remove an installed plugin or MCP server, use:
+Profiles can disable any catalog asset. Remove a catalog plugin or MCP server
+with:
 
 ```sh
 harn remove plugin <id> --yes
@@ -242,4 +325,21 @@ The adapter moves local plugin files or symlinks into
 `~/.local/state/harnesser/removed/<timestamp>-<kind>-<id>/assets/`, backs up
 the edited config under `config/`, and writes `manifest.json`. Package plugins
 and MCP entries are removed from the machine-local `opencode.jsonc`; shared
-symlinked configs are refused. Nothing is permanently deleted.
+symlinked configs are refused.
+
+To remove only a profile overlay entry, add `--profile <id>`:
+
+```sh
+harn remove plugin <id> --profile minimal --yes
+harn remove agent <id> --profile minimal --yes
+harn remove command <id> --profile minimal --yes
+harn remove skill <id> --profile minimal --yes
+harn remove mcp <id> --profile minimal --yes
+harn remove instructions --profile minimal --yes
+harn remove config opencode.jsonc --profile minimal --yes
+```
+
+Overlay removals move the backing file into a profile-scoped backup under
+`~/.local/state/harnesser/removed/`, update `manifest.json`, clear matching
+disabled state, and leave the global catalog untouched. Nothing is permanently
+deleted.

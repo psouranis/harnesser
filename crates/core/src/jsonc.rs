@@ -1,4 +1,4 @@
-use harnesser_core::error::{Error, Result};
+use crate::error::{Error, Result};
 use std::fs;
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use std::path::Path;
 ///
 /// OpenCode reads `.jsonc`; serde_json does not. This is a lexical filter,
 /// not a parser: serde_json still validates the result.
-pub(crate) fn strip(input: &str) -> String {
+pub fn strip(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut index = 0;

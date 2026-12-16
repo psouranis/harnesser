@@ -30,7 +30,7 @@ Exit code 0 on success, 1 on error.
 | Command | Data |
 |---|---|
 | `harn list --json` | `{ "profiles": [...] }` |
-| `harn inventory --json` | `Inventory` |
+| `harn inventory [--profile <id>] --json` | `Inventory` (catalog or merged with profile overlay) |
 | `harn show <id> --json` | `{ "profile": ..., "running": ... }` |
 | `harn plan <id> --json` | `Plan` |
 | `harn apply <id> --json` | `ApplyReport` |
@@ -44,8 +44,13 @@ Exit code 0 on success, 1 on error.
 | `harn agents <id> set <agent> <key> <value> --json` | `{ "profile": ..., "agents": {...}, "apply": ApplyReport }` |
 | `harn agents <id> reset <agent> [key] --json` | `{ "profile": ..., "agents": {...}, "apply": ApplyReport }` |
 | `harn agent-prompt <profile> <agent> --json` | `AgentPrompt` (system parts + tools) |
+| `harn install <kind> <source> --profile <id> [--name n] [--replace] [--from-catalog] --json` | `OverlayOperationReport` |
+| `harn overlay list --profile <id> --json` | `{ "profile": ..., "overlay_dir": ..., "manifest": ..., "entries": [...] }` |
+| `harn overlay path --profile <id> --json` | `{ "profile": ..., "overlay_dir": ... }` |
+| `harn update --profile <id> [kind] [id] --json` | `{ "profile": ..., "updated": [OverlayOperationReport] }` |
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |
-| `harn doctor [id] --json` | `DoctorReport` |
+| `harn remove <kind> <id> --profile <id> --yes --json` | `OverlayRemovalReport` |
+| `harn doctor [id] --json` | `DoctorReport` (includes profile overlays) |
 
 `apply` additions:
 
@@ -57,6 +62,13 @@ Exit code 0 on success, 1 on error.
 ```
 
 The shorthand form with the six arrays at the top level is also accepted.
+
+Overlay install kinds are `plugin`, `agent`, `command`, `skill`, `mcp`,
+`instructions`, and `config`. For `config`, the kind is followed by the
+config filename and source file (`harn install config opencode.jsonc patch.jsonc
+--profile minimal`). For `mcp`, the server name is positional and the JSON
+definition comes from `--from <json-file>` (or inline JSON). `--name` sets the
+overlay id for named assets.
 
 ## Types
 
@@ -75,12 +87,17 @@ The shorthand form with the six arrays at the top level is also accepted.
       "source": "global",
       "path": "/home/me/.harnesser/catalog/agents/coder.md",
       "policy": null,
-      "detail": "mode subagent · model local/qwen4"
+      "detail": "mode subagent · model local/qwen4",
+      "shadows_catalog": false
     }
   ],
   "warnings": []
 }
 ```
+
+With `--profile`, overlay items use `"source": "profile"` and
+`"shadows_catalog": true` when they replace a catalog or builtin item with
+the same kind and id.
 
 `ApplyReport`
 
@@ -103,6 +120,42 @@ The shorthand form with the six arrays at the top level is also accepted.
   "backup": "/home/me/.local/state/harnesser/removed/1797-plugin-orca",
   "removed": ["/home/me/.config/opencode/plugins/orca"],
   "config_files": ["/home/me/.config/opencode/tui.json"],
+  "warnings": []
+}
+```
+
+`OverlayOperationReport`
+
+```json
+{
+  "profile": "minimal",
+  "kind": "plugin",
+  "id": "caveman",
+  "path": "/home/me/.harnesser/profiles/minimal/plugins/caveman",
+  "manifest": "/home/me/.harnesser/profiles/minimal/manifest.json",
+  "source": "path",
+  "spec": "/home/me/src/caveman",
+  "version": "local",
+  "shadows_catalog": false,
+  "warnings": []
+}
+```
+
+`source` is one of `catalog`, `path`, `git`, `npm`, or `local`. Overlay list
+entries flatten `OverlayEntry` fields (`kind`, `id`, `source`, `spec`,
+`version`, `hash`, `installed_at`, `shadows_catalog`) and add `path` and
+`exists`.
+
+`OverlayRemovalReport`
+
+```json
+{
+  "profile": "minimal",
+  "kind": "plugin",
+  "id": "caveman",
+  "backup": "/home/me/.local/state/harnesser/removed/1797-profile-minimal-plugins-caveman",
+  "removed": ["/home/me/.harnesser/profiles/minimal/plugins/caveman"],
+  "manifest": "/home/me/.harnesser/profiles/minimal/manifest.json",
   "warnings": []
 }
 ```

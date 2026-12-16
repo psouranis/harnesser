@@ -24,7 +24,13 @@ core + harness-opencode + tui  <-  app (harn)
 pub trait Harness: Send + Sync {
     fn id(&self) -> &'static str;
     fn scan(&self, ctx: &ScanContext) -> Result<Inventory>;
-    fn plan(&self, profile: &Profile, inventory: &Inventory, dest: &PathBuf) -> Result<Plan>;
+    fn plan(
+        &self,
+        profile: &Profile,
+        inventory: &Inventory,
+        dest: &Path,
+        overlay_dir: Option<&Path>,
+    ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
 }
@@ -52,6 +58,7 @@ profiles/<id>.json                  repo source (portable)
 ~/.local/state/harnesser/profile-extras/<id>.json
                                     machine-local pins and short_skills
 ~/.harnesser/catalog/               source config, agents, skills, plugins
+~/.harnesser/profiles/<id>/         per-profile overlay + manifest.json
 ~/.harnesser/opencode/<id>/         generated config dir
 ~/.cache/harnesser/plugin-store/<id>/<name>/
                                     pinned plugin copies
@@ -78,3 +85,20 @@ A per-profile lock serializes writers.
 Deny `policies` are still hard denies. Profile `permissions` are ordered
 OpenCode rules appended after the shared configuration; they can override
 shared allow/ask/deny permission rules, while hard deny policies still apply.
+
+## Overlay resolution
+
+`ScanContext` optionally carries a profile overlay directory. The OpenCode
+adapter scans the catalog first, then merges overlay agents, commands, skills,
+plugins, and MCP servers. Overlay entries with the same kind and id replace
+the catalog item and set `shadows_catalog`; `Inventory` items carry `source:
+"profile"` for overlay assets.
+
+`Plan` materializes overlay assets over catalog copies, injects overlay
+plugins into that profile's config only, merges overlay config patches
+(`opencode.json(c)`, `cli.json`, `tui.json`), merges `mcp.json` into
+`mcp.servers`, and substitutes overlay `AGENTS.md` for the catalog copy.
+Profile lifecycle methods in `Core` copy, move, or back up the overlay
+directory with the profile JSON. `harnesser-core` also owns the overlay
+manifest store, validation in `doctor`, and the shared JSONC lexer so the
+overlay layer stays independent of the OpenCode adapter and UI.

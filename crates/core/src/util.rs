@@ -67,3 +67,28 @@ pub fn is_symlink_to(path: &Path, target: &Path) -> bool {
 pub fn pid_alive(pid: u32) -> bool {
     pid > 0 && Path::new("/proc").join(pid.to_string()).exists()
 }
+
+pub fn copy_dir_all(source: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest).map_err(|err| Error::io(format!("create {}", dest.display()), err))?;
+    for entry in
+        fs::read_dir(source).map_err(|err| Error::io(format!("read {}", source.display()), err))?
+    {
+        let entry = entry.map_err(|err| Error::io(format!("read {}", source.display()), err))?;
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|err| Error::io(format!("stat {}", path.display()), err))?;
+        if metadata.file_type().is_symlink() {
+            let link = fs::read_link(&path)
+                .map_err(|err| Error::io(format!("read link {}", path.display()), err))?;
+            std::os::unix::fs::symlink(&link, &target)
+                .map_err(|err| Error::io(format!("link {}", target.display()), err))?;
+        } else if metadata.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else if metadata.is_file() {
+            fs::copy(&path, &target)
+                .map_err(|err| Error::io(format!("copy {}", path.display()), err))?;
+        }
+    }
+    Ok(())
+}

@@ -1,7 +1,7 @@
 use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warning};
 use harnesser_core::ports::{ApplyMode, LaunchRequest};
 use harnesser_core::protocol;
-use harnesser_core::{Core, Error, Result, Roots};
+use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
 use harnesser_opencode::OpenCodeHarness;
 use serde::Serialize;
 use serde_json::Value;
@@ -84,17 +84,49 @@ fn run(raw: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "inventory" => {
-            let inventory = core.inventory()?;
+            let inventory = match flag_value(&rest, "--profile")? {
+                Some(profile) => core.inventory_for(&profile)?,
+                None => core.inventory()?,
+            };
             if json {
                 print_json(&inventory, inventory.warnings.clone())?;
             } else {
                 for kind in ItemKind::ALL {
                     println!("{:<10} {}", kind.label(), inventory.count(kind));
                 }
+                for item in &inventory.items {
+                    let scope = match item.source {
+                        harnesser_core::Source::Profile => {
+                            if item.shadows_catalog {
+                                "profile, shadows catalog"
+                            } else {
+                                "profile"
+                            }
+                        }
+                        harnesser_core::Source::Builtin => "builtin",
+                        harnesser_core::Source::Package => "package",
+                        _ => "catalog",
+                    };
+                    println!(
+                        "  {:<9} {:<28} {:<24} {}",
+                        item.kind.singular(),
+                        item.id,
+                        scope,
+                        item.path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default()
+                    );
+                }
                 for warning in &inventory.warnings {
                     println!("warning {}: {}", warning.code, warning.message);
                 }
-                println!("source {}", inventory.source_dir.display());
+                let source = if let Some(profile) = flag_value(&rest, "--profile")? {
+                    format!("{} (profile {profile})", inventory.source_dir.display())
+                } else {
+                    inventory.source_dir.display().to_string()
+                };
+                println!("source {source}");
             }
             Ok(0)
         }
@@ -244,21 +276,59 @@ fn run(raw: Vec<String>) -> Result<i32> {
             Ok(if report.failed > 0 { 1 } else { 0 })
         }
         "remove" => {
-            let kind = match positional(&rest, 0, "kind")?.as_str() {
-                "plugin" | "plugins" => ItemKind::Plugin,
-                "mcp" | "mcps" => ItemKind::Mcp,
-                other => {
-                    return Err(Error::InvalidInput(format!(
-                        "remove supports plugin and mcp, not {other:?}"
-                    )))
-                }
-            };
-            let id = positional(&rest, 1, "id")?;
+            let profile = flag_value(&rest, "--profile")?;
+            let positional = positional_args(&rest);
+            let kind_text = positional
+                .first()
+                .ok_or_else(|| Error::InvalidInput("missing kind".to_string()))?;
             if !rest.iter().any(|arg| arg == "--yes") {
                 return Err(Error::InvalidInput(
                     "refusing to remove without --yes; a backup is written first".to_string(),
                 ));
             }
+            if let Some(profile) = profile {
+                let kind = OverlayKind::parse(kind_text).ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "remove supports plugin, agent, command, skill, mcp, instructions, config; not {kind_text:?}"
+                    ))
+                })?;
+                let id = match kind {
+                    OverlayKind::Instructions => "AGENTS.md".to_string(),
+                    _ => positional.get(1).cloned().ok_or_else(|| {
+                        Error::InvalidInput(format!("missing {} id or filename", kind.singular()))
+                    })?,
+                };
+                let report = harnesser_opencode::overlay::remove(&core, &profile, kind, &id)?;
+                if json {
+                    print_json(&report, report.warnings.clone())?;
+                } else {
+                    println!(
+                        "removed overlay {} {id} from profile {profile}",
+                        kind.singular()
+                    );
+                    println!("backup {}", report.backup.display());
+                    for path in &report.removed {
+                        println!("  moved {}", path.display());
+                    }
+                    for warning in &report.warnings {
+                        println!("warning {}: {}", warning.code, warning.message);
+                    }
+                }
+                return Ok(0);
+            }
+            let kind = match kind_text.as_str() {
+                "plugin" | "plugins" => ItemKind::Plugin,
+                "mcp" | "mcps" => ItemKind::Mcp,
+                other => {
+                    return Err(Error::InvalidInput(format!(
+                        "remove supports plugin and mcp without --profile, not {other:?}"
+                    )))
+                }
+            };
+            let id = positional
+                .get(1)
+                .cloned()
+                .ok_or_else(|| Error::InvalidInput("missing id".to_string()))?;
             let report = core.remove(kind, &id)?;
             if json {
                 print_json(&report, report.warnings.clone())?;
@@ -277,6 +347,9 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "install" => handle_install(&core, &rest, json),
+        "overlay" => handle_overlay(&core, &rest, json),
+        "update" => handle_update(&core, &rest, json),
         "launch" => {
             let id = positional(&rest, 0, "profile id")?;
             let mut before = Vec::new();
@@ -607,6 +680,280 @@ fn run(raw: Vec<String>) -> Result<i32> {
     }
 }
 
+fn flag_value(args: &[String], flag: &str) -> Result<Option<String>> {
+    let prefix = format!("{flag}=");
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == flag {
+            let Some(value) = args.get(index + 1) else {
+                return Err(Error::InvalidInput(format!("{flag} requires a value")));
+            };
+            if value.starts_with("--") {
+                return Err(Error::InvalidInput(format!("{flag} requires a value")));
+            }
+            return Ok(Some(value.clone()));
+        }
+        if let Some(value) = args[index].strip_prefix(&prefix) {
+            return Ok(Some(value.to_string()));
+        }
+        index += 1;
+    }
+    Ok(None)
+}
+
+fn flag_present(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| arg == flag)
+}
+
+fn positional_args(args: &[String]) -> Vec<String> {
+    const VALUE_FLAGS: &[&str] = &["--profile", "--name", "--from"];
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            break;
+        }
+        if VALUE_FLAGS.contains(&arg.as_str()) {
+            index += 2;
+            continue;
+        }
+        if VALUE_FLAGS
+            .iter()
+            .any(|flag| arg.starts_with(&format!("{flag}=")))
+        {
+            index += 1;
+            continue;
+        }
+        if arg.starts_with("--") {
+            index += 1;
+            continue;
+        }
+        out.push(arg.clone());
+        index += 1;
+    }
+    out
+}
+
+fn handle_install(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let profile = flag_value(rest, "--profile")?
+        .ok_or_else(|| Error::InvalidInput("install requires --profile <id>".to_string()))?;
+    let from_catalog = flag_present(rest, "--from-catalog");
+    let replace = flag_present(rest, "--replace");
+    let name_flag = flag_value(rest, "--name")?;
+    let positional = positional_args(rest);
+    let kind_text = positional
+        .first()
+        .ok_or_else(|| Error::InvalidInput("missing kind to install".to_string()))?;
+    let kind = OverlayKind::parse(kind_text).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "install supports plugin, agent, command, skill, mcp, instructions, config; not {kind_text:?}"
+        ))
+    })?;
+    let report = match kind {
+        OverlayKind::Config => {
+            let config_name = name_flag
+                .clone()
+                .or_else(|| positional.get(1).cloned())
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "install config needs one of opencode.json, opencode.jsonc, cli.json, tui.json"
+                            .to_string(),
+                    )
+                })?;
+            let source = if from_catalog {
+                config_name.clone()
+            } else {
+                positional.get(2).cloned().ok_or_else(|| {
+                    Error::InvalidInput(format!("install config {config_name} needs a source file"))
+                })?
+            };
+            harnesser_opencode::overlay::install(
+                core,
+                &profile,
+                kind,
+                &source,
+                Some(&config_name),
+                replace,
+                from_catalog,
+            )?
+        }
+        OverlayKind::Mcp => {
+            let id = name_flag
+                .clone()
+                .or_else(|| positional.get(1).cloned())
+                .ok_or_else(|| {
+                    Error::InvalidInput("install mcp needs a server name".to_string())
+                })?;
+            let source = flag_value(rest, "--from")?
+                .or_else(|| positional.get(2).cloned())
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "install mcp needs --from <json-file> or inline JSON".to_string(),
+                    )
+                })?;
+            harnesser_opencode::overlay::install_mcp(core, &profile, &id, &source, replace)?
+        }
+        OverlayKind::Instructions => {
+            let source = if from_catalog {
+                String::new()
+            } else {
+                positional.get(1).cloned().ok_or_else(|| {
+                    Error::InvalidInput("install instructions needs a source file".to_string())
+                })?
+            };
+            harnesser_opencode::overlay::install(
+                core,
+                &profile,
+                kind,
+                &source,
+                None,
+                replace,
+                from_catalog,
+            )?
+        }
+        _ => {
+            let source = positional.get(1).cloned().ok_or_else(|| {
+                Error::InvalidInput(format!("install {} needs a source", kind.singular()))
+            })?;
+            harnesser_opencode::overlay::install(
+                core,
+                &profile,
+                kind,
+                &source,
+                name_flag.as_deref(),
+                replace,
+                from_catalog,
+            )?
+        }
+    };
+    if json {
+        print_json(&report, report.warnings.clone())?;
+    } else {
+        println!(
+            "installed overlay {} {} in profile {profile}",
+            report.kind.singular(),
+            report.id
+        );
+        println!("source {} {}", report.source.label(), report.spec);
+        if report.shadows_catalog {
+            println!("scope profile (shadows catalog)");
+        } else {
+            println!("scope profile");
+        }
+        println!("path {}", report.path.display());
+        for warning in &report.warnings {
+            println!("warning {}: {}", warning.code, warning.message);
+        }
+    }
+    Ok(0)
+}
+
+fn handle_overlay(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let positional = positional_args(rest);
+    let sub = positional.first().map(String::as_str).unwrap_or("list");
+    let profile = flag_value(rest, "--profile")?
+        .ok_or_else(|| Error::InvalidInput("overlay requires --profile <id>".to_string()))?;
+    let overlay_dir = core.roots().overlay_dir(&profile);
+    let manifest = core.overlay_store().manifest_path(&profile);
+    match sub {
+        "list" => {
+            let entries = harnesser_opencode::overlay::list(core, &profile)?;
+            if json {
+                print_json(
+                    &serde_json::json!({
+                        "profile": profile,
+                        "overlay_dir": overlay_dir,
+                        "manifest": manifest,
+                        "entries": entries,
+                    }),
+                    vec![],
+                )?;
+            } else if entries.is_empty() {
+                println!("no overlay entries for profile {profile}");
+                println!("overlay dir {}", overlay_dir.display());
+            } else {
+                for item in &entries {
+                    let entry = &item.entry;
+                    let shadow = if entry.shadows_catalog {
+                        " shadows catalog"
+                    } else {
+                        ""
+                    };
+                    let missing = if item.exists { "" } else { " [missing]" };
+                    println!(
+                        "{:<12} {:<24} {:<8} {}{}{}",
+                        entry.kind.singular(),
+                        entry.id,
+                        entry.source.label(),
+                        entry.spec,
+                        shadow,
+                        missing
+                    );
+                }
+            }
+            Ok(0)
+        }
+        "path" => {
+            if json {
+                print_json(
+                    &serde_json::json!({ "profile": profile, "overlay_dir": overlay_dir }),
+                    vec![],
+                )?;
+            } else {
+                println!("{}", overlay_dir.display());
+            }
+            Ok(0)
+        }
+        other => Err(Error::InvalidInput(format!(
+            "overlay expects list or path, not {other:?}"
+        ))),
+    }
+}
+
+fn handle_update(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let profile = flag_value(rest, "--profile")?.ok_or_else(|| {
+        Error::InvalidInput(
+            "update requires --profile <id>; use `harn catalog update` for catalog plugins"
+                .to_string(),
+        )
+    })?;
+    let positional = positional_args(rest);
+    if positional.len() > 2 {
+        return Err(Error::InvalidInput(
+            "update accepts [kind] [id] after --profile".to_string(),
+        ));
+    }
+    let kind = match positional.first() {
+        Some(raw) => Some(OverlayKind::parse(raw).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "unknown overlay kind {raw:?}; use plugin, agent, command, skill, mcp, instructions, config"
+            ))
+        })?),
+        None => None,
+    };
+    let id = positional.get(1).map(String::as_str);
+    let updated = harnesser_opencode::overlay::update(core, &profile, kind, id)?;
+    if json {
+        print_json(
+            &serde_json::json!({ "profile": profile, "updated": updated }),
+            vec![],
+        )?;
+    } else if updated.is_empty() {
+        println!("no matching overlay entries to update in profile {profile}");
+    } else {
+        for report in &updated {
+            println!(
+                "updated {} {} in profile {profile} ({})",
+                report.kind.singular(),
+                report.id,
+                report.version
+            );
+        }
+    }
+    Ok(0)
+}
+
 fn parse_disabled(input: &str) -> Result<Disabled> {
     let value: Value = serde_json::from_str(input)?;
     let disabled = value.get("disabled").cloned().unwrap_or(value);
@@ -715,7 +1062,7 @@ fn catalog_add_plugin(catalog: &Path, source: &str) -> Result<String> {
         write_catalog_manifest(catalog, &name, source)?;
         return Ok(name);
     }
-    let (name, fetched) = fetch_plugin(source)?;
+    let (name, fetched) = harnesser_opencode::sources::fetch_plugin(source)?;
     let dest = plugins.join(&name);
     if dest.exists() {
         remove_path(&dest)?;
@@ -725,157 +1072,6 @@ fn catalog_add_plugin(catalog: &Path, source: &str) -> Result<String> {
     let _ = fs::remove_dir_all(&fetched);
     write_catalog_manifest(catalog, &name, source)?;
     Ok(name)
-}
-
-fn fetch_plugin(source: &str) -> Result<(String, PathBuf)> {
-    let stamp = harnesser_core::util::now_unix();
-    let temp = std::env::temp_dir().join(format!("harn-catalog-{}-{stamp}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp);
-    if let Some(spec) = git_spec(source) {
-        let dest = temp.join(&spec.name);
-        fs::create_dir_all(&temp)
-            .map_err(|err| Error::io(format!("create {}", temp.display()), err))?;
-        let mut cmd = std::process::Command::new("git");
-        cmd.arg("clone").arg("--quiet").arg("--depth").arg("1");
-        if let Some(branch) = &spec.branch {
-            cmd.arg("--branch").arg(branch);
-        }
-        cmd.arg(&spec.url).arg(&dest);
-        let output = cmd
-            .output()
-            .map_err(|err| Error::io("run git clone", err))?;
-        if !output.status.success() {
-            let _ = fs::remove_dir_all(&dest);
-            let mut retry = std::process::Command::new("git");
-            retry.arg("clone").arg("--quiet").arg(&spec.url).arg(&dest);
-            let out = retry
-                .output()
-                .map_err(|err| Error::io("run git clone", err))?;
-            if !out.status.success() {
-                return Err(Error::InvalidInput(format!(
-                    "git clone failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-            }
-            if let Some(branch) = &spec.branch {
-                let checkout = std::process::Command::new("git")
-                    .args(["-C", &dest.to_string_lossy(), "checkout", branch])
-                    .output()
-                    .map_err(|err| Error::io("run git checkout", err))?;
-                if !checkout.status.success() {
-                    return Err(Error::InvalidInput(format!(
-                        "git checkout failed: {}",
-                        String::from_utf8_lossy(&checkout.stderr).trim()
-                    )));
-                }
-            }
-        }
-        let _ = fs::remove_dir_all(dest.join(".git"));
-        return Ok((spec.name, dest));
-    }
-    let package = source.split('@').next().unwrap_or(source);
-    let name = if let Some(rest) = source.strip_prefix('@') {
-        format!("@{}", rest.split('@').next().unwrap_or(rest))
-    } else {
-        package.to_string()
-    };
-    fs::create_dir_all(&temp)
-        .map_err(|err| Error::io(format!("create {}", temp.display()), err))?;
-    let output = std::process::Command::new("npm")
-        .args(["pack", "--silent", "--pack-destination"])
-        .arg(&temp)
-        .arg(source)
-        .output()
-        .map_err(|err| Error::io("run npm pack", err))?;
-    if !output.status.success() {
-        return Err(Error::InvalidInput(format!(
-            "npm pack failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let tgz = fs::read_dir(&temp)
-        .map_err(|err| Error::io(format!("read {}", temp.display()), err))?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("tgz"))
-        .ok_or_else(|| Error::InvalidInput("npm pack produced no tarball".to_string()))?;
-    let output = std::process::Command::new("tar")
-        .args(["-xzf"])
-        .arg(&tgz)
-        .arg("-C")
-        .arg(&temp)
-        .output()
-        .map_err(|err| Error::io("run tar", err))?;
-    if !output.status.success() {
-        return Err(Error::InvalidInput(format!(
-            "tar failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let extracted = temp.join("package");
-    if !extracted.is_dir() {
-        return Err(Error::InvalidInput(
-            "npm package had no package/ directory".to_string(),
-        ));
-    }
-    let dir_name = name.rsplit('/').next().unwrap_or("plugin").to_string();
-    let renamed = temp.join(&dir_name);
-    if renamed != extracted {
-        fs::rename(&extracted, &renamed)
-            .map_err(|err| Error::io("rename unpacked package", err))?;
-    }
-    Ok((dir_name, renamed))
-}
-
-struct GitPluginSpec {
-    name: String,
-    url: String,
-    branch: Option<String>,
-}
-
-fn git_spec(source: &str) -> Option<GitPluginSpec> {
-    let (prefix_name, rest) = if let Some((name, rest)) = source.split_once("@git+") {
-        (Some(name.to_string()), format!("git+{rest}"))
-    } else {
-        (None, source.to_string())
-    };
-    let (clean, branch) = match rest.split_once('#') {
-        Some((left, right)) => (left.to_string(), Some(right.to_string())),
-        None => (rest.clone(), None),
-    };
-    if let Some(repo) = clean.strip_prefix("github:") {
-        let name = repo
-            .rsplit('/')
-            .next()
-            .unwrap_or(repo)
-            .trim_end_matches(".git")
-            .to_string();
-        return Some(GitPluginSpec {
-            name: prefix_name.unwrap_or(name),
-            url: format!("https://github.com/{repo}.git"),
-            branch,
-        });
-    }
-    let url = clean.strip_prefix("git+").unwrap_or(&clean).to_string();
-    if url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("git@")
-        || url.starts_with("ssh://")
-    {
-        let name = url
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or("plugin")
-            .trim_end_matches(".git")
-            .to_string();
-        return Some(GitPluginSpec {
-            name: prefix_name.unwrap_or(name),
-            url,
-            branch,
-        });
-    }
-    None
 }
 
 fn write_catalog_manifest(catalog: &Path, name: &str, source: &str) -> Result<()> {
@@ -1127,14 +1323,21 @@ usage:
   harn                              open the TUI
   harn tui                          open the TUI
   harn list                         list profiles
-  harn inventory                    list agents, commands, skills, plugins, MCP, tools
+  harn inventory [--profile <id>]   list catalog or merged profile inventory
   harn show <id>                    show a profile
-  harn plan <id>                    show the generated links
+  harn plan <id>                    show the generated files
   harn apply <id> [--live] [--stdin-json]
   harn catalog [path]               show the OpenCode source catalog
   harn catalog import [dir]         copy a config dir (default ~/.config/opencode) into the catalog
   harn catalog add plugin <path|spec>   vendor a local, git or npm plugin into the catalog
   harn catalog update [name]        re-fetch recorded catalog plugins
+  harn install <kind> <source> --profile <id> [--name <name>] [--replace] [--from-catalog]
+                                    install plugin, agent, command, skill, instructions or config
+                                    into one profile's overlay (mcp: <name> --from <json-file>)
+  harn overlay list --profile <id>  list profile overlay entries and sources
+  harn overlay path --profile <id>  print the profile overlay directory
+  harn update --profile <id> [kind] [id]
+                                    refresh path/git/npm/catalog overlay entries
   harn permissions <id> [--json]    show profile permission rules
   harn permissions <id> set <action> <allow|ask|deny> [resource]
   harn permissions <id> reset [action [resource]]
@@ -1153,7 +1356,8 @@ usage:
   harn eval run <suite> [--profile id] [--model model] [--repeat n] [--auto] [--sandbox]
   harn eval compare <run-dir>...   compare report.json files
   harn remove <plugin|mcp> <id> --yes
-  harn doctor [id]                  check profiles and state
+  harn remove <kind> <id> --profile <id> --yes   remove a profile overlay entry
+  harn doctor [id]                  check profiles, overlays, and state
   harn protocol                     print the protocol version
   harn version
 

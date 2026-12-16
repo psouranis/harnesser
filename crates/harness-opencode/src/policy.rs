@@ -61,14 +61,19 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
     }
 
     for id in &disabled.plugins {
-        let item = inventory.find(ItemKind::Plugin, id);
+        let item = find_plugin_item(inventory, id);
         if item.is_none() {
             warnings.push(unknown(ItemKind::Plugin, id));
         }
         let mut resources = plugin_resources(id);
-        if let Some(raw) = item.and_then(|item| item.detail.as_deref()) {
-            if let Some(raw) = raw.strip_prefix("package plugin: ") {
-                resources.extend(plugin_resources_from_spec(raw));
+        if let Some(item) = item {
+            if item.id != *id {
+                resources.extend(plugin_resources(&item.id));
+            }
+            if let Some(raw) = item.detail.as_deref() {
+                if let Some(raw) = raw.strip_prefix("package plugin: ") {
+                    resources.extend(plugin_resources_from_spec(raw));
+                }
             }
         }
         resources.sort();
@@ -134,6 +139,23 @@ pub fn build(profile: &Profile, inventory: &Inventory) -> (Value, Vec<Warning>) 
         root.insert("permissions".to_string(), Value::Array(permissions));
     }
     (Value::Object(root), warnings)
+}
+
+fn find_plugin_item<'a>(
+    inventory: &'a Inventory,
+    disabled_id: &str,
+) -> Option<&'a harnesser_core::domain::Item> {
+    if let Some(item) = inventory.find(ItemKind::Plugin, disabled_id) {
+        return Some(item);
+    }
+    inventory.of_kind(ItemKind::Plugin).find(|item| {
+        item.path.as_ref().is_some_and(|path| {
+            path.display().to_string() == disabled_id
+                || std::fs::canonicalize(path)
+                    .map(|canonical| canonical.display().to_string() == disabled_id)
+                    .unwrap_or(false)
+        })
+    })
 }
 
 fn add_policy(policies: &mut BTreeMap<(String, String), Value>, action: &str, resource: &str) {
@@ -206,6 +228,7 @@ mod tests {
                     path: None,
                     policy: None,
                     detail: None,
+                    shadows_catalog: false,
                 },
                 Item {
                     id: "shell".into(),
@@ -216,6 +239,7 @@ mod tests {
                     path: None,
                     policy: Some("shell:*".into()),
                     detail: None,
+                    shadows_catalog: false,
                 },
             ],
             warnings: vec![],

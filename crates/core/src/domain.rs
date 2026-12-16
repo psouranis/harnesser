@@ -66,6 +66,8 @@ pub enum Source {
     Project,
     Package,
     Builtin,
+    /// Asset from this profile's private overlay directory.
+    Profile,
 }
 
 /// Permission effect for an OpenCode permission rule.
@@ -366,6 +368,48 @@ impl Profile {
             .filter(|rule| rule.action == action && rule.resource != "*")
             .count()
     }
+
+    /// Whether an inventory item is disabled in this profile. Local plugins
+    /// used to be identified by absolute paths; keep those profiles working.
+    pub fn item_disabled(&self, item: &Item) -> bool {
+        if self.disabled.is_disabled(item.kind, &item.id) {
+            return true;
+        }
+        if item.kind == ItemKind::Plugin {
+            if let Some(path) = &item.path {
+                let raw = path.display().to_string();
+                if self.disabled.plugins.contains(&raw) {
+                    return true;
+                }
+                if let Ok(canonical) = std::fs::canonicalize(path) {
+                    if self
+                        .disabled
+                        .plugins
+                        .contains(&canonical.display().to_string())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Toggle an inventory item, clearing legacy path aliases when enabling.
+    pub fn set_item_disabled(&mut self, item: &Item, disabled: bool) {
+        if !disabled && item.kind == ItemKind::Plugin {
+            if let Some(path) = &item.path {
+                let raw = path.display().to_string();
+                self.disabled.plugins.remove(&raw);
+                if let Ok(canonical) = std::fs::canonicalize(path) {
+                    self.disabled
+                        .plugins
+                        .remove(&canonical.display().to_string());
+                }
+            }
+        }
+        self.disabled.set(item.kind, &item.id, disabled);
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -391,6 +435,10 @@ pub struct Item {
     pub policy: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    /// True when this profile-overlay asset replaces a catalog/builtin asset
+    /// with the same kind and id.
+    #[serde(default)]
+    pub shadows_catalog: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

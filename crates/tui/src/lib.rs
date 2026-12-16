@@ -11,7 +11,7 @@ use harnesser_core::domain::{
     KNOWN_PERMISSION_ACTIONS,
 };
 use harnesser_core::ports::ApplyMode;
-use harnesser_core::{Core, Error, Result};
+use harnesser_core::{Core, Error, OverlayKind, Result};
 use harnesser_opencode::prompt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -61,6 +61,46 @@ enum Mode {
     SettingForm,
     AgentSettings,
     AgentSettingsForm,
+    Overlay,
+    InstallOverlay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Assets,
+    Settings,
+    Overlay,
+    Rules,
+    Prompt,
+}
+
+const PAGES: &[(Page, &str)] = &[
+    (Page::Assets, "assets"),
+    (Page::Settings, "settings"),
+    (Page::Overlay, "overlay"),
+    (Page::Rules, "rules"),
+    (Page::Prompt, "prompt"),
+];
+
+const INSTALL_KINDS: &[OverlayKind] = &[
+    OverlayKind::Plugin,
+    OverlayKind::Agent,
+    OverlayKind::Command,
+    OverlayKind::Skill,
+    OverlayKind::Mcp,
+    OverlayKind::Instructions,
+    OverlayKind::Config,
+];
+
+#[derive(Clone)]
+struct InstallForm {
+    kind: usize,
+    source: String,
+    name: String,
+    replace: bool,
+    field: usize,
+    return_to: Mode,
+    error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -216,6 +256,8 @@ enum PaletteAction {
     Warnings,
     Harness,
     Permissions,
+    Overlay,
+    InstallOverlay,
     Help,
     Quit,
 }
@@ -238,6 +280,8 @@ impl PaletteAction {
             Self::Warnings => "Show warnings",
             Self::Harness => "Harness files and instructions",
             Self::Permissions => "Permissions (profile rules)",
+            Self::Overlay => "Profile overlay entries",
+            Self::InstallOverlay => "Install asset into this profile",
             Self::Help => "How to use",
             Self::Quit => "Quit",
         }
@@ -261,9 +305,24 @@ enum Action {
 
 #[derive(Clone, Copy, Default)]
 struct LayoutRects {
+    pages: Rect,
     tabs: Rect,
     list: Rect,
     actions: Rect,
+}
+
+#[derive(Clone)]
+struct OverlayListView {
+    kind: OverlayKind,
+    id: String,
+    source: String,
+    spec: String,
+    path: PathBuf,
+    exists: bool,
+    shadows_catalog: bool,
+    version: String,
+    hash: String,
+    installed_at: u64,
 }
 
 #[allow(dead_code)]
@@ -299,6 +358,15 @@ struct App<'a> {
     agent_setting_top: usize,
     json_form: Option<JsonForm>,
     tab_hits: Vec<(u16, u16, usize)>,
+    page_hits: Vec<(u16, u16, Page)>,
+    overlay_entries: Vec<OverlayListView>,
+    overlay_cursor: usize,
+    overlay_top: usize,
+    overlay_area: Rect,
+    overlay_rows: Vec<(u16, usize)>,
+    install_form: Option<InstallForm>,
+    pending_overlay_remove: Option<(OverlayKind, String)>,
+    pending_remove_return: Mode,
     dirty: bool,
     quit_armed: bool,
     status: String,
@@ -718,13 +786,49 @@ fn plugin_code_file(item: &harnesser_core::domain::Item) -> Option<PathBuf> {
     None
 }
 
+fn overlay_edit_path(entry: &OverlayListView) -> Option<PathBuf> {
+    if entry.path.is_file() {
+        return Some(entry.path.clone());
+    }
+    if entry.kind == OverlayKind::Skill {
+        let skill = entry.path.join("SKILL.md");
+        if skill.is_file() {
+            return Some(skill);
+        }
+    }
+    if entry.kind == OverlayKind::Plugin {
+        for name in [
+            "plugin.js",
+            "index.js",
+            "index.ts",
+            "index.mjs",
+            "server.js",
+        ] {
+            let path = entry.path.join(name);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    source_files(&entry.path).into_iter().next()
+}
+
+fn lookup_json_path(value: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    let mut current = value;
+    for part in key.split('.') {
+        current = current.get(part)?;
+    }
+    Some(current.clone())
+}
+
 fn source_label(source: Source) -> &'static str {
     match source {
-        Source::Global => "user config",
+        Source::Global => "catalog",
         Source::Compatibility => "compat",
         Source::Project => "project",
         Source::Package => "package",
         Source::Builtin => "builtin",
+        Source::Profile => "profile",
     }
 }
 
@@ -818,7 +922,7 @@ impl<'a> App<'a> {
         };
         let profile_id = first.id.clone();
         let profile = core.profile(&profile_id)?;
-        let inventory = core.inventory()?;
+        let inventory = core.inventory_for(&profile_id)?;
         let theme = theme::load(&core.roots().config_dir);
         let mut app = Self {
             core,
@@ -852,6 +956,15 @@ impl<'a> App<'a> {
             agent_setting_top: 0,
             json_form: None,
             tab_hits: Vec::new(),
+            page_hits: Vec::new(),
+            overlay_entries: Vec::new(),
+            overlay_cursor: 0,
+            overlay_top: 0,
+            overlay_area: Rect::default(),
+            overlay_rows: Vec::new(),
+            install_form: None,
+            pending_overlay_remove: None,
+            pending_remove_return: Mode::Normal,
             dirty: false,
             quit_armed: false,
             status: String::new(),
@@ -879,11 +992,75 @@ impl<'a> App<'a> {
         };
         app.refresh_sizes();
         app.refresh_plugin_injects();
+        app.refresh_overlay();
         let count = app.items().len();
         if count > 0 {
             app.selected = 0;
         }
         Ok(app)
+    }
+
+    fn refresh_overlay(&mut self) {
+        self.overlay_entries = harnesser_opencode::overlay::list(self.core, &self.profile_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| OverlayListView {
+                kind: item.entry.kind,
+                id: item.entry.id,
+                source: item.entry.source.label().to_string(),
+                spec: item.entry.spec,
+                path: item.path,
+                exists: item.exists,
+                shadows_catalog: item.entry.shadows_catalog,
+                version: item.entry.version,
+                hash: item.entry.hash,
+                installed_at: item.entry.installed_at,
+            })
+            .collect();
+        if self.overlay_cursor >= self.overlay_entries.len() {
+            self.overlay_cursor = self.overlay_entries.len().saturating_sub(1);
+        }
+    }
+
+    fn active_page(&self) -> Page {
+        match self.mode {
+            Mode::Settings | Mode::SettingForm | Mode::AgentSettings | Mode::AgentSettingsForm => {
+                Page::Settings
+            }
+            Mode::Overlay | Mode::InstallOverlay => Page::Overlay,
+            Mode::Permissions | Mode::PermissionForm => Page::Rules,
+            Mode::Harness => Page::Prompt,
+            _ => Page::Assets,
+        }
+    }
+
+    fn go_page(&mut self, page: Page) {
+        self.mode = match page {
+            Page::Assets => Mode::Normal,
+            Page::Settings => {
+                self.setting_cursor = 0;
+                self.setting_top = 0;
+                Mode::Settings
+            }
+            Page::Overlay => {
+                self.refresh_overlay();
+                self.overlay_cursor = self
+                    .overlay_cursor
+                    .min(self.overlay_entries.len().saturating_sub(1));
+                self.overlay_top = 0;
+                Mode::Overlay
+            }
+            Page::Rules => {
+                self.permission_cursor = 0;
+                self.permission_top = 0;
+                Mode::Permissions
+            }
+            Page::Prompt => {
+                self.harness_cursor = 0;
+                self.harness_top = 0;
+                Mode::Harness
+            }
+        };
     }
 
     fn refresh_sizes(&mut self) {
@@ -924,11 +1101,12 @@ impl<'a> App<'a> {
         if let Ok(profile) = self.core.profile(&self.profile_id) {
             self.profile = profile;
         }
-        if let Ok(inventory) = self.core.inventory() {
+        if let Ok(inventory) = self.core.inventory_for(&self.profile_id) {
             self.inventory = inventory;
         }
         self.refresh_sizes();
         self.refresh_plugin_injects();
+        self.refresh_overlay();
         self.selected = 0;
         self.dirty = false;
     }
@@ -1040,8 +1218,8 @@ impl<'a> App<'a> {
         let Some(item) = self.selected_item().cloned() else {
             return;
         };
-        let disabled = self.profile.disabled.is_disabled(item.kind, &item.id);
-        self.profile.disabled.set(item.kind, &item.id, !disabled);
+        let disabled = self.profile.item_disabled(&item);
+        self.profile.set_item_disabled(&item, !disabled);
         self.dirty = true;
         self.status = format!(
             "{} {}",
@@ -1054,6 +1232,244 @@ impl<'a> App<'a> {
         let disk = self.core.profile(&self.profile_id)?;
         self.profile.plugins = disk.plugins;
         Ok(())
+    }
+
+    fn apply_overlay_change(&mut self) -> Result<()> {
+        if self.dirty {
+            self.save()?;
+        }
+        let mode = if self.core.running_for(&self.profile_id)?.is_some() {
+            ApplyMode::Live
+        } else {
+            ApplyMode::Full
+        };
+        self.core.apply(&self.profile_id, None, mode)?;
+        self.reload();
+        Ok(())
+    }
+
+    fn open_install_form(&mut self, return_to: Mode) {
+        self.install_form = Some(InstallForm {
+            kind: 0,
+            source: String::new(),
+            name: String::new(),
+            replace: false,
+            field: 0,
+            return_to,
+            error: None,
+        });
+        self.mode = Mode::InstallOverlay;
+    }
+
+    fn submit_install_form(&mut self) {
+        let Some(form) = self.install_form.clone() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        let kind = INSTALL_KINDS[form.kind.min(INSTALL_KINDS.len() - 1)];
+        let source = form.source.trim().to_string();
+        let name = form.name.trim().to_string();
+        let fail = |this: &mut Self, form: &InstallForm, message: String| {
+            if let Some(current) = this.install_form.as_mut() {
+                current.error = Some(message.clone());
+            }
+            this.status = message;
+            let _ = form;
+        };
+        if source.is_empty() {
+            fail(
+                self,
+                &form,
+                match kind {
+                    OverlayKind::Config => {
+                        "config install needs a source file and a config filename".to_string()
+                    }
+                    OverlayKind::Mcp => {
+                        "MCP install needs a name and a JSON file (or inline JSON)".to_string()
+                    }
+                    _ => format!("{} install needs a source path or spec", kind.singular()),
+                },
+            );
+            return;
+        }
+        if matches!(kind, OverlayKind::Config | OverlayKind::Mcp) && name.is_empty() {
+            fail(
+                self,
+                &form,
+                match kind {
+                    OverlayKind::Config => {
+                        "config filename required: opencode.json, opencode.jsonc, cli.json or tui.json"
+                            .to_string()
+                    }
+                    _ => "MCP server name required".to_string(),
+                },
+            );
+            return;
+        }
+        if self.dirty {
+            if let Err(err) = self.save() {
+                fail(self, &form, err.to_string());
+                return;
+            }
+        }
+        let result = match kind {
+            OverlayKind::Config => harnesser_opencode::overlay::install(
+                self.core,
+                &self.profile_id,
+                kind,
+                &source,
+                Some(&name),
+                form.replace,
+                false,
+            ),
+            OverlayKind::Mcp => harnesser_opencode::overlay::install_mcp(
+                self.core,
+                &self.profile_id,
+                &name,
+                &source,
+                form.replace,
+            ),
+            OverlayKind::Instructions => harnesser_opencode::overlay::install(
+                self.core,
+                &self.profile_id,
+                kind,
+                &source,
+                None,
+                form.replace,
+                false,
+            ),
+            _ => {
+                let name = if name.is_empty() {
+                    None
+                } else {
+                    Some(name.as_str())
+                };
+                harnesser_opencode::overlay::install(
+                    self.core,
+                    &self.profile_id,
+                    kind,
+                    &source,
+                    name,
+                    form.replace,
+                    false,
+                )
+            }
+        };
+        match result {
+            Ok(report) => {
+                self.install_form = None;
+                let applied = self.apply_overlay_change();
+                self.refresh_overlay();
+                self.overlay_cursor = self
+                    .overlay_entries
+                    .iter()
+                    .position(|item| item.kind == report.kind && item.id == report.id)
+                    .unwrap_or(0);
+                self.mode = Mode::Overlay;
+                match applied {
+                    Ok(()) => {
+                        self.status = format!(
+                            "installed overlay {} {} in profile {}",
+                            report.kind.singular(),
+                            report.id,
+                            self.profile_id
+                        );
+                    }
+                    Err(err) => self.status = err.to_string(),
+                }
+            }
+            Err(err) => {
+                fail(self, &form, err.to_string());
+            }
+        }
+    }
+
+    fn open_overlay_source(&mut self) {
+        let Some(entry) = self.overlay_entries.get(self.overlay_cursor).cloned() else {
+            return;
+        };
+        if !entry.exists {
+            self.status = format!(
+                "overlay {} {} is missing at {}",
+                entry.kind.singular(),
+                entry.id,
+                entry.path.display()
+            );
+            return;
+        }
+        let files = if entry.path.is_file() {
+            vec![entry.path.clone()]
+        } else {
+            source_files(&entry.path)
+        };
+        if files.is_empty() {
+            self.status = format!("no readable source at {}", entry.path.display());
+            return;
+        }
+        let mut view = SourceView {
+            title: format!("{} · {}", entry.kind.singular(), entry.id),
+            files,
+            index: 0,
+            lines: Vec::new(),
+            scroll: 0,
+            note: Some(format!(
+                "profile {} overlay · source {} · {}",
+                self.profile_id, entry.source, entry.spec
+            )),
+            text: None,
+        };
+        view.load();
+        self.source = Some(view);
+        self.mode = Mode::Source;
+    }
+
+    fn catalog_setting_value(&self, key: &str) -> Option<serde_json::Value> {
+        let root = self.core.roots().opencode_config_dir.clone();
+        let mut found = None;
+        for name in ["opencode.json", "opencode.jsonc"] {
+            let path = root.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(document) = harnesser_core::jsonc::read_jsonc(&path) {
+                if let Some(value) = lookup_json_path(&document, key) {
+                    found = Some(value);
+                }
+            }
+        }
+        found
+    }
+
+    fn request_remove_selected(&mut self) {
+        let Some(item) = self.selected_item().cloned() else {
+            return;
+        };
+        if item.source == Source::Profile {
+            let kind = match item.kind {
+                ItemKind::Agent => Some(OverlayKind::Agent),
+                ItemKind::Command => Some(OverlayKind::Command),
+                ItemKind::Skill => Some(OverlayKind::Skill),
+                ItemKind::Plugin => Some(OverlayKind::Plugin),
+                ItemKind::Mcp => Some(OverlayKind::Mcp),
+                ItemKind::Tool => None,
+            };
+            if let Some(kind) = kind {
+                self.pending_overlay_remove = Some((kind, item.id));
+                self.pending_remove = None;
+                self.pending_remove_return = Mode::Normal;
+                self.mode = Mode::ConfirmRemove;
+            }
+            return;
+        }
+        if matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp) {
+            self.pending_remove = Some((item.kind, item.id));
+            self.pending_overlay_remove = None;
+            self.pending_remove_return = Mode::Normal;
+            self.mode = Mode::ConfirmRemove;
+        } else {
+            self.status = "only plugins and MCP servers can be removed; disable others per profile"
+                .to_string();
+        }
     }
 
     fn permission_rows(&self) -> Vec<PermissionRow> {
@@ -1527,18 +1943,164 @@ impl<'a> App<'a> {
             return Ok(());
         };
         self.profile = self.core.profile(&summary.id)?;
+        self.inventory = self.core.inventory_for(&summary.id)?;
         self.profile_id = summary.id.clone();
         self.profile_cursor = index;
         self.dirty = false;
         self.selected = 0;
         self.list_offset = 0;
         self.filter.clear();
+        self.overlay_cursor = 0;
+        self.overlay_top = 0;
+        self.refresh_plugin_injects();
+        self.refresh_overlay();
         self.status.clear();
         Ok(())
     }
 
     fn handle(&mut self, code: KeyCode) -> Result<Action> {
         match self.mode {
+            Mode::Overlay => {
+                let len = self.overlay_entries.len();
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.overlay_cursor = self.overlay_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if self.overlay_cursor + 1 < len {
+                            self.overlay_cursor += 1;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('v') => self.open_overlay_source(),
+                    KeyCode::Char('e') => {
+                        if let Some(entry) = self.overlay_entries.get(self.overlay_cursor).cloned()
+                        {
+                            match overlay_edit_path(&entry) {
+                                Some(path) => return Ok(Action::Edit(path)),
+                                None => {
+                                    self.status = format!(
+                                        "no editable file for overlay {} {}",
+                                        entry.kind.singular(),
+                                        entry.id
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('u') => {
+                        if let Some(entry) = self.overlay_entries.get(self.overlay_cursor).cloned()
+                        {
+                            match harnesser_opencode::overlay::update(
+                                self.core,
+                                &self.profile_id,
+                                Some(entry.kind),
+                                Some(&entry.id),
+                            ) {
+                                Ok(updated) if !updated.is_empty() => {
+                                    match self.apply_overlay_change() {
+                                        Ok(()) => {
+                                            self.refresh_overlay();
+                                            self.overlay_cursor = self
+                                                .overlay_entries
+                                                .iter()
+                                                .position(|item| {
+                                                    item.kind == entry.kind && item.id == entry.id
+                                                })
+                                                .unwrap_or(0);
+                                            self.status = format!(
+                                                "updated overlay {} {}",
+                                                entry.kind.singular(),
+                                                entry.id
+                                            );
+                                        }
+                                        Err(err) => self.status = err.to_string(),
+                                    }
+                                }
+                                Ok(_) => {
+                                    self.status = format!(
+                                        "overlay {} {} has no refreshable source",
+                                        entry.kind.singular(),
+                                        entry.id
+                                    )
+                                }
+                                Err(err) => self.status = err.to_string(),
+                            }
+                        }
+                    }
+                    KeyCode::Char('x') => {
+                        if let Some(entry) = self.overlay_entries.get(self.overlay_cursor).cloned()
+                        {
+                            self.pending_overlay_remove = Some((entry.kind, entry.id));
+                            self.pending_remove = None;
+                            self.pending_remove_return = Mode::Overlay;
+                            self.mode = Mode::ConfirmRemove;
+                        }
+                    }
+                    KeyCode::Char('I') => self.open_install_form(Mode::Overlay),
+                    KeyCode::Char('s') => match self.apply_overlay_change() {
+                        Ok(()) => self.status = "profile applied".to_string(),
+                        Err(err) => self.status = err.to_string(),
+                    },
+                    KeyCode::Char('?') => self.mode = Mode::Help,
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
+            Mode::InstallOverlay => {
+                let Some(form) = self.install_form.as_mut() else {
+                    self.mode = Mode::Normal;
+                    return Ok(Action::None);
+                };
+                match code {
+                    KeyCode::Esc => {
+                        let return_to = form.return_to;
+                        self.install_form = None;
+                        self.mode = return_to;
+                    }
+                    KeyCode::Enter => self.submit_install_form(),
+                    KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') => {
+                        form.field = (form.field + 1) % 4;
+                    }
+                    KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') => {
+                        form.field = (form.field + 3) % 4;
+                    }
+                    KeyCode::Left => match form.field {
+                        0 => {
+                            form.kind = (form.kind + INSTALL_KINDS.len() - 1) % INSTALL_KINDS.len();
+                        }
+                        3 => form.replace = !form.replace,
+                        _ => {}
+                    },
+                    KeyCode::Right => match form.field {
+                        0 => form.kind = (form.kind + 1) % INSTALL_KINDS.len(),
+                        3 => form.replace = !form.replace,
+                        _ => {}
+                    },
+                    KeyCode::Backspace => match form.field {
+                        1 => {
+                            form.source.pop();
+                        }
+                        2 => {
+                            form.name.pop();
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char(' ') if form.field == 0 => {
+                        form.kind = (form.kind + 1) % INSTALL_KINDS.len();
+                    }
+                    KeyCode::Char(' ') if form.field == 3 => {
+                        form.replace = !form.replace;
+                    }
+                    KeyCode::Char(ch) if !ch.is_control() => match form.field {
+                        1 => form.source.push(ch),
+                        2 => form.name.push(ch),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                return Ok(Action::None);
+            }
             Mode::NewProfile => {
                 match code {
                     KeyCode::Esc => self.mode = Mode::Normal,
@@ -1908,7 +2470,8 @@ impl<'a> App<'a> {
                     KeyCode::Char('y') => self.remove_pending(),
                     KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => {
                         self.pending_remove = None;
-                        self.mode = Mode::Normal;
+                        self.pending_overlay_remove = None;
+                        self.mode = self.pending_remove_return;
                         self.status = "removal cancelled".to_string();
                     }
                     _ => {}
@@ -2078,8 +2641,15 @@ impl<'a> App<'a> {
                 Ok(Action::None)
             }
             KeyCode::Char('H') => {
-                self.mode = Mode::Harness;
-                self.harness_cursor = 0;
+                self.go_page(Page::Prompt);
+                Ok(Action::None)
+            }
+            KeyCode::Char('o') => {
+                self.go_page(Page::Overlay);
+                Ok(Action::None)
+            }
+            KeyCode::Char('I') => {
+                self.open_install_form(Mode::Normal);
                 Ok(Action::None)
             }
             KeyCode::Char('S') => {
@@ -2273,16 +2843,7 @@ impl<'a> App<'a> {
                 Ok(Action::None)
             }
             KeyCode::Char('x') => {
-                if let Some(item) = self.selected_item() {
-                    if matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp) {
-                        self.pending_remove = Some((item.kind, item.id.clone()));
-                        self.mode = Mode::ConfirmRemove;
-                    } else {
-                        self.status =
-                            "only plugins and MCP servers can be removed; disable others per profile"
-                                .to_string();
-                    }
-                }
+                self.request_remove_selected();
                 Ok(Action::None)
             }
             KeyCode::Char('d') => {
@@ -2386,71 +2947,25 @@ impl<'a> App<'a> {
             ])
             .split(area);
 
-        // r0 — one quiet header row: brand and sections.
-        let sections: Vec<(String, usize, bool)> = std::iter::once((
-            "all".to_string(),
-            self.inventory.items.len(),
-            self.category == 0,
-        ))
-        .chain(ItemKind::ALL.iter().enumerate().map(|(index, kind)| {
-            (
-                kind.label().to_lowercase(),
-                self.inventory.count(*kind),
-                self.category == index + 1,
-            )
-        }))
-        .collect();
+        // r0 - workspace header: brand and page tabs.
         let version = env!("CARGO_PKG_VERSION");
-        let brand_full = format!(" harn {version}  │ ");
-        let brand_min = " harn  │ ".to_string();
-        let sections_with_counts: usize = sections
-            .iter()
-            .map(|(label, count, _)| label.chars().count() + count.to_string().chars().count() + 3)
-            .sum::<usize>()
-            + sections.len().saturating_sub(1);
-        let sections_compact: usize = sections
-            .iter()
-            .map(|(label, _, _)| label.chars().count() + 2)
-            .sum::<usize>()
-            + sections.len().saturating_sub(1);
-        let lead = v[0].width as usize;
-        let (brand, with_counts) = if brand_full.chars().count() + sections_with_counts <= lead {
-            (brand_full, true)
-        } else if brand_full.chars().count() + sections_compact <= lead {
-            (brand_full, false)
-        } else if brand_min.chars().count() + sections_with_counts <= lead {
-            (brand_min, true)
-        } else {
-            (brand_min, false)
-        };
-        let with_version = brand.contains(version);
-        let mut header = vec![Span::styled(
-            " harn",
-            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-        )];
-        if with_version {
-            header.push(Span::styled(
-                format!(" {version}"),
-                Style::default().fg(t.muted),
-            ));
-        }
-        header.push(Span::styled("  │ ", Style::default().fg(t.border)));
-        self.layout.tabs = v[0];
-        self.tab_hits.clear();
-        let mut tab_x = v[0].x + brand.chars().count() as u16;
-        for (index, (label, count, active)) in sections.into_iter().enumerate() {
-            if index > 0 {
-                header.push(Span::styled("│", Style::default().fg(t.border)));
-                tab_x += 1;
-            }
-            let text = if with_counts {
-                format!(" {label} {count} ")
-            } else {
-                format!(" {label} ")
-            };
+        let active_page = self.active_page();
+        let mut header = vec![
+            Span::styled(
+                " harn",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {version}"), Style::default().fg(t.muted)),
+            Span::styled("  │ ", Style::default().fg(t.border)),
+        ];
+        self.layout.pages = v[0];
+        self.page_hits.clear();
+        let mut page_x = v[0].x + format!(" harn {version}  │ ").chars().count() as u16;
+        for (page, label) in PAGES {
+            let text = format!(" {label} ");
             let width = text.chars().count() as u16;
-            self.tab_hits.push((tab_x, tab_x + width, index));
-            if active {
+            self.page_hits.push((page_x, page_x + width, *page));
+            if *page == active_page {
                 header.push(Span::styled(
                     text,
                     Style::default()
@@ -2459,23 +2974,16 @@ impl<'a> App<'a> {
                         .add_modifier(Modifier::BOLD),
                 ));
             } else {
-                let dim = count == 0;
-                header.push(Span::styled(
-                    format!(" {label} "),
-                    Style::default().fg(if dim { t.border } else { t.muted }),
-                ));
-                if with_counts {
-                    header.push(Span::styled(
-                        format!("{count} "),
-                        Style::default().fg(if dim { t.border } else { t.muted }),
-                    ));
-                }
+                header.push(Span::styled(text, Style::default().fg(t.muted)));
             }
-            tab_x += width;
+            page_x += width;
         }
         frame.render_widget(Paragraph::new(Line::from(header)), v[0]);
 
-        // r1 — the search row appears only while a query is open.
+        // r1 - context bar: asset section tabs, filter input, or page breadcrumb.
+        self.layout.tabs = v[1];
+        self.kind_tabs = v[1];
+        self.tab_hits.clear();
         if self.mode == Mode::Filter || !self.filter.is_empty() {
             let items_now = self.items();
             frame.render_widget(
@@ -2499,6 +3007,103 @@ impl<'a> App<'a> {
                     ),
                 ]))
                 .alignment(ratatui::layout::Alignment::Right),
+                v[1],
+            );
+        } else if active_page == Page::Assets {
+            let sections: Vec<(String, usize, bool)> = std::iter::once((
+                "all".to_string(),
+                self.inventory.items.len(),
+                self.category == 0,
+            ))
+            .chain(ItemKind::ALL.iter().enumerate().map(|(index, kind)| {
+                (
+                    kind.label().to_lowercase(),
+                    self.inventory.count(*kind),
+                    self.category == index + 1,
+                )
+            }))
+            .collect();
+            let with_counts_total: usize = sections
+                .iter()
+                .map(|(label, count, _)| {
+                    label.chars().count() + count.to_string().chars().count() + 3
+                })
+                .sum::<usize>()
+                + sections.len().saturating_sub(1);
+            let with_counts = with_counts_total <= (v[1].width as usize).saturating_sub(1);
+            let mut line = Vec::new();
+            let mut tab_x = v[1].x + 1;
+            for (index, (label, count, active)) in sections.into_iter().enumerate() {
+                if index > 0 {
+                    line.push(Span::styled("│", Style::default().fg(t.border)));
+                    tab_x += 1;
+                }
+                let text = if with_counts {
+                    format!(" {label} {count} ")
+                } else {
+                    format!(" {label} ")
+                };
+                let width = text.chars().count() as u16;
+                self.tab_hits.push((tab_x, tab_x + width, index));
+                if active {
+                    line.push(Span::styled(
+                        text,
+                        Style::default()
+                            .fg(t.bg)
+                            .bg(t.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                } else {
+                    let dim = count == 0;
+                    line.push(Span::styled(
+                        format!(" {label} "),
+                        Style::default().fg(if dim { t.border } else { t.muted }),
+                    ));
+                    if with_counts {
+                        line.push(Span::styled(
+                            format!("{count} "),
+                            Style::default().fg(if dim { t.border } else { t.muted }),
+                        ));
+                    }
+                }
+                tab_x += width;
+            }
+            frame.render_widget(Paragraph::new(Line::from(line)), v[1]);
+        } else {
+            let crumb = match active_page {
+                Page::Settings => match self.mode {
+                    Mode::AgentSettings | Mode::AgentSettingsForm => format!(
+                        " profile {} · settings · agent {}",
+                        self.profile_id,
+                        self.agent_setting_id.clone().unwrap_or_default()
+                    ),
+                    _ => format!(
+                        " profile {} · settings overrides · {} custom keys",
+                        self.profile_id,
+                        self.profile.settings.len()
+                    ),
+                },
+                Page::Overlay => format!(
+                    " profile {} · overlay · {} entries",
+                    self.profile_id,
+                    self.overlay_entries.len()
+                ),
+                Page::Rules => format!(
+                    " profile {} · permissions · {} rules",
+                    self.profile_id,
+                    self.profile.permissions.len()
+                ),
+                Page::Prompt => format!(
+                    " profile {} · harness, config and prompt assembly",
+                    self.profile_id
+                ),
+                Page::Assets => String::new(),
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    crumb,
+                    Style::default().fg(t.muted),
+                ))),
                 v[1],
             );
         }
@@ -2575,284 +3180,331 @@ impl<'a> App<'a> {
             columns[0],
         );
         let frame_rect = columns[1];
-        let inner = Rect {
-            x: frame_rect.x + 2,
-            y: frame_rect.y + 1,
-            width: frame_rect.width.saturating_sub(4),
-            height: frame_rect.height.saturating_sub(2),
-        };
-        let wide = inner.width >= 84;
-        let [left, right] = if wide {
-            Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                .spacing(2)
-                .areas(inner)
+        let page_mode = matches!(
+            self.mode,
+            Mode::Overlay
+                | Mode::Permissions
+                | Mode::PermissionForm
+                | Mode::Settings
+                | Mode::SettingForm
+                | Mode::AgentSettings
+                | Mode::AgentSettingsForm
+                | Mode::Harness
+        );
+        if page_mode {
+            match self.mode {
+                Mode::Overlay => self.render_overlay(frame, frame_rect),
+                Mode::Permissions | Mode::PermissionForm => {
+                    self.render_permissions(frame, frame_rect)
+                }
+                Mode::Settings | Mode::SettingForm => {
+                    self.render_settings(frame, frame_rect, false)
+                }
+                Mode::AgentSettings | Mode::AgentSettingsForm => {
+                    self.render_settings(frame, frame_rect, true)
+                }
+                Mode::Harness => self.render_harness(frame, frame_rect),
+                _ => {}
+            }
         } else {
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(8), Constraint::Min(6)])
-                .split(inner);
-            [rows[0], rows[1]]
-        };
-        // hairline corners around the body, status-style.
-        for (dx, dy, mark) in [
-            (0, 0, "┌─"),
-            (inner.width.saturating_sub(2), 0, "─┐"),
-            (0, inner.height.saturating_sub(1), "└─"),
-            (
-                inner.width.saturating_sub(2),
-                inner.height.saturating_sub(1),
-                "─┘",
-            ),
-        ] {
-            frame.render_widget(
-                Paragraph::new(Span::styled(mark, Style::default().fg(t.border))),
-                Rect {
-                    x: inner.x + dx,
-                    y: inner.y + dy,
-                    width: 2,
-                    height: 1,
-                },
-            );
-        }
+            let inner = Rect {
+                x: frame_rect.x + 2,
+                y: frame_rect.y + 1,
+                width: frame_rect.width.saturating_sub(4),
+                height: frame_rect.height.saturating_sub(2),
+            };
+            let wide = inner.width >= 84;
+            let [left, right] = if wide {
+                Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .spacing(2)
+                    .areas(inner)
+            } else {
+                let rows = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Min(8), Constraint::Min(6)])
+                    .split(inner);
+                [rows[0], rows[1]]
+            };
+            // hairline corners around the body, status-style.
+            for (dx, dy, mark) in [
+                (0, 0, "┌─"),
+                (inner.width.saturating_sub(2), 0, "─┐"),
+                (0, inner.height.saturating_sub(1), "└─"),
+                (
+                    inner.width.saturating_sub(2),
+                    inner.height.saturating_sub(1),
+                    "─┘",
+                ),
+            ] {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(mark, Style::default().fg(t.border))),
+                    Rect {
+                        x: inner.x + dx,
+                        y: inner.y + dy,
+                        width: 2,
+                        height: 1,
+                    },
+                );
+            }
 
-        // grouped rows: one heading per kind, entries selectable, status anatomy.
-        let items = self.items();
-        let mut rows = self.body_rows_vec();
-        if rows.is_empty() {
-            rows.push(BodyRow::Head {
-                kind: ItemKind::Agent,
-                count: 0,
-                label: None,
-            });
-        }
-        let sel_row = rows
-            .iter()
-            .position(|row| matches!(row, BodyRow::Item(index) if *index == self.selected))
-            .unwrap_or(0);
-        let mut list_items: Vec<ratatui::widgets::ListItem> = Vec::new();
-        let name_w = items
-            .iter()
-            .map(|item| item.name.chars().count())
-            .max()
-            .unwrap_or(10)
-            .min(24);
-        for row in rows.iter() {
-            match row {
-                BodyRow::Gap => {
-                    list_items.push(ratatui::widgets::ListItem::new(Line::from("")));
-                }
-                BodyRow::Head { kind, count, label } => {
-                    let title = format!(
-                        "// {} ",
-                        label.clone().unwrap_or_else(|| kind.label().to_lowercase())
-                    );
-                    let rest = (left.width as usize)
-                        .saturating_sub(title.chars().count() + count.to_string().len() + 3);
-                    list_items.push(ratatui::widgets::ListItem::new(Line::from(vec![
-                        Span::styled(
-                            title,
-                            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled("─".repeat(rest), Style::default().fg(t.border)),
-                        Span::styled(format!(" {count}"), Style::default().fg(t.muted)),
-                    ])));
-                }
-                BodyRow::Item(index) => {
-                    let item = items[*index];
-                    let on = *index == self.selected;
-                    let disabled = self.profile.disabled.is_disabled(item.kind, &item.id);
-                    let mark = if on {
-                        Span::styled("▍", Style::default().fg(t.accent))
-                    } else {
-                        Span::raw(" ")
-                    };
-                    let name: String = if item.name.chars().count() > name_w {
-                        item.name.chars().take(name_w - 1).chain(['…']).collect()
-                    } else {
-                        format!(
-                            "{}{}",
-                            item.name,
-                            " ".repeat(name_w - item.name.chars().count())
-                        )
-                    };
-                    list_items.push(
-                        ratatui::widgets::ListItem::new(Line::from(vec![
-                            mark,
+            // grouped rows: one heading per kind, entries selectable, status anatomy.
+            let items = self.items();
+            let mut rows = self.body_rows_vec();
+            if rows.is_empty() {
+                rows.push(BodyRow::Head {
+                    kind: ItemKind::Agent,
+                    count: 0,
+                    label: None,
+                });
+            }
+            let sel_row = rows
+                .iter()
+                .position(|row| matches!(row, BodyRow::Item(index) if *index == self.selected))
+                .unwrap_or(0);
+            let mut list_items: Vec<ratatui::widgets::ListItem> = Vec::new();
+            let name_w = items
+                .iter()
+                .map(|item| item.name.chars().count())
+                .max()
+                .unwrap_or(10)
+                .min(24);
+            for row in rows.iter() {
+                match row {
+                    BodyRow::Gap => {
+                        list_items.push(ratatui::widgets::ListItem::new(Line::from("")));
+                    }
+                    BodyRow::Head { kind, count, label } => {
+                        let title = format!(
+                            "// {} ",
+                            label.clone().unwrap_or_else(|| kind.label().to_lowercase())
+                        );
+                        let rest = (left.width as usize)
+                            .saturating_sub(title.chars().count() + count.to_string().len() + 3);
+                        list_items.push(ratatui::widgets::ListItem::new(Line::from(vec![
                             Span::styled(
-                                if disabled { "○ " } else { "● " },
-                                Style::default()
-                                    .fg(if disabled { t.danger } else { t.accent })
-                                    .add_modifier(Modifier::BOLD),
+                                title,
+                                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(
-                                name,
-                                Style::default()
-                                    .fg(if on {
-                                        t.text
-                                    } else if disabled {
-                                        t.danger
-                                    } else {
-                                        t.muted
-                                    })
-                                    .add_modifier(if on {
-                                        Modifier::BOLD
-                                    } else {
-                                        Modifier::empty()
-                                    }),
-                            ),
-                            Span::styled(
-                                format!("  {}", source_label(item.source)),
-                                Style::default().fg(t.border),
-                            ),
-                            Span::styled(
-                                if disabled { "  [off]" } else { "  [on]" },
-                                Style::default()
-                                    .fg(if disabled { t.danger } else { t.accent })
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                        ]))
-                        .style(if on {
-                            Style::default().bg(t.panel)
+                            Span::styled("─".repeat(rest), Style::default().fg(t.border)),
+                            Span::styled(format!(" {count}"), Style::default().fg(t.muted)),
+                        ])));
+                    }
+                    BodyRow::Item(index) => {
+                        let item = items[*index];
+                        let on = *index == self.selected;
+                        let disabled = self.profile.item_disabled(item);
+                        let mark = if on {
+                            Span::styled("▍", Style::default().fg(t.accent))
                         } else {
-                            Style::default()
-                        }),
-                    );
+                            Span::raw(" ")
+                        };
+                        let name: String = if item.name.chars().count() > name_w {
+                            item.name.chars().take(name_w - 1).chain(['…']).collect()
+                        } else {
+                            format!(
+                                "{}{}",
+                                item.name,
+                                " ".repeat(name_w - item.name.chars().count())
+                            )
+                        };
+                        list_items.push(
+                            ratatui::widgets::ListItem::new(Line::from(vec![
+                                mark,
+                                Span::styled(
+                                    if disabled { "○ " } else { "● " },
+                                    Style::default()
+                                        .fg(if disabled { t.danger } else { t.accent })
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    name,
+                                    Style::default()
+                                        .fg(if on {
+                                            t.text
+                                        } else if disabled {
+                                            t.danger
+                                        } else {
+                                            t.muted
+                                        })
+                                        .add_modifier(if on {
+                                            Modifier::BOLD
+                                        } else {
+                                            Modifier::empty()
+                                        }),
+                                ),
+                                Span::styled(
+                                    if item.source == Source::Profile && item.shadows_catalog {
+                                        "  profile·shadows".to_string()
+                                    } else if item.source == Source::Profile {
+                                        "  ◆ profile".to_string()
+                                    } else {
+                                        format!("  {}", source_label(item.source))
+                                    },
+                                    Style::default().fg(t.border),
+                                ),
+                                Span::styled(
+                                    if disabled { "  [off]" } else { "  [on]" },
+                                    Style::default()
+                                        .fg(if disabled { t.danger } else { t.accent })
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                            ]))
+                            .style(if on {
+                                Style::default().bg(t.panel)
+                            } else {
+                                Style::default()
+                            }),
+                        );
+                    }
                 }
             }
-        }
-        let mut state = ratatui::widgets::ListState::default();
-        if !list_items.is_empty() {
-            state.select(Some(sel_row));
-        }
-        frame.render_stateful_widget(
-            List::new(list_items).style(Style::default().bg(t.bg)),
-            left,
-            &mut state,
-        );
-        self.layout.list = left;
-        self.list_top = left.y;
+            let mut state = ratatui::widgets::ListState::default();
+            if !list_items.is_empty() {
+                state.select(Some(sel_row));
+            }
+            frame.render_stateful_widget(
+                List::new(list_items).style(Style::default().bg(t.bg)),
+                left,
+                &mut state,
+            );
+            self.layout.list = left;
+            self.list_top = left.y;
 
-        // detail page: one hairline edge, no box.
-        let mut detail = vec![Line::from(Span::styled(
-            "// details",
-            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-        ))];
-        if let Some(item) = self.selected_item() {
-            let disabled = self.profile.disabled.is_disabled(item.kind, &item.id);
-            detail.push(Line::from(""));
-            detail.push(Line::from(Span::styled(
-                item.name.clone(),
-                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-            )));
-            detail.push(Line::from(vec![
-                Span::styled(
-                    format!("{} · {}  ", item.kind.singular(), source_label(item.source)),
-                    Style::default().fg(t.muted),
-                ),
-                Span::styled(
-                    if disabled { " disabled " } else { " enabled " },
-                    Style::default()
-                        .fg(t.bg)
-                        .bg(if disabled { t.danger } else { t.accent })
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
-            detail.push(Line::from(Span::styled(
-                "────────────────",
-                Style::default().fg(t.border),
-            )));
-            detail.push(Line::from(""));
-            detail.push(Line::from(vec![
-                Span::styled("path     ", Style::default().fg(t.muted)),
-                Span::styled(
-                    match (&item.path, item.source) {
-                        (Some(path), _) => path.display().to_string(),
-                        (None, Source::Builtin) => {
-                            "compiled into OpenCode — press v for its schema".to_string()
-                        }
-                        (None, _) => "not recorded".to_string(),
-                    },
-                    Style::default().fg(t.text),
-                ),
-            ]));
-            if item.kind == ItemKind::Plugin {
-                let injects = self.plugin_injects.get(&item.id).copied().unwrap_or(false);
+            // detail page: one hairline edge, no box.
+            let mut detail = vec![Line::from(Span::styled(
+                "// details",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ))];
+            if let Some(item) = self.selected_item() {
+                let disabled = self.profile.item_disabled(item);
+                detail.push(Line::from(""));
+                detail.push(Line::from(Span::styled(
+                    item.name.clone(),
+                    Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+                )));
                 detail.push(Line::from(vec![
-                    Span::styled("injects  ", Style::default().fg(t.muted)),
                     Span::styled(
-                        if injects {
-                            "instructions into the prompt".to_string()
-                        } else {
-                            "nothing — infrastructure plugin; no prompt to view".to_string()
+                        format!("{} · {}  ", item.kind.singular(), source_label(item.source)),
+                        Style::default().fg(t.muted),
+                    ),
+                    Span::styled(
+                        if disabled { " disabled " } else { " enabled " },
+                        Style::default()
+                            .fg(t.bg)
+                            .bg(if disabled { t.danger } else { t.accent })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                detail.push(Line::from(Span::styled(
+                    "────────────────",
+                    Style::default().fg(t.border),
+                )));
+                detail.push(Line::from(""));
+                detail.push(Line::from(vec![
+                    Span::styled("path     ", Style::default().fg(t.muted)),
+                    Span::styled(
+                        match (&item.path, item.source) {
+                            (Some(path), _) => path.display().to_string(),
+                            (None, Source::Builtin) => {
+                                "compiled into OpenCode — press v for its schema".to_string()
+                            }
+                            (None, _) => "not recorded".to_string(),
                         },
                         Style::default().fg(t.text),
                     ),
                 ]));
-                let pin = self
-                    .profile
-                    .plugins
-                    .iter()
-                    .find(|pin| pin.name == item.name);
-                detail.push(Line::from(vec![
-                    Span::styled("pinned   ", Style::default().fg(t.muted)),
-                    Span::styled(
-                        pin.map(|pin| format!("{} ({})", pin.version, pin.dir.display()))
-                            .unwrap_or_else(|| "no · follows installed version".to_string()),
+                if item.source == Source::Profile {
+                    detail.push(Line::from(vec![
+                        Span::styled("scope    ", Style::default().fg(t.muted)),
+                        Span::styled(
+                            if item.shadows_catalog {
+                                "profile overlay (shadows catalog)".to_string()
+                            } else {
+                                "profile overlay only".to_string()
+                            },
+                            Style::default().fg(t.text),
+                        ),
+                    ]));
+                }
+                if item.kind == ItemKind::Plugin {
+                    let injects = self.plugin_injects.get(&item.id).copied().unwrap_or(false);
+                    detail.push(Line::from(vec![
+                        Span::styled("injects  ", Style::default().fg(t.muted)),
+                        Span::styled(
+                            if injects {
+                                "instructions into the prompt".to_string()
+                            } else {
+                                "nothing — infrastructure plugin; no prompt to view".to_string()
+                            },
+                            Style::default().fg(t.text),
+                        ),
+                    ]));
+                    let pin = self
+                        .profile
+                        .plugins
+                        .iter()
+                        .find(|pin| pin.name == item.name);
+                    detail.push(Line::from(vec![
+                        Span::styled("pinned   ", Style::default().fg(t.muted)),
+                        Span::styled(
+                            pin.map(|pin| format!("{} ({})", pin.version, pin.dir.display()))
+                                .unwrap_or_else(|| "no · follows installed version".to_string()),
+                            Style::default().fg(t.text),
+                        ),
+                    ]));
+                }
+                if let Some(policy) = &item.policy {
+                    detail.push(Line::from(vec![
+                        Span::styled("policy   ", Style::default().fg(t.muted)),
+                        Span::styled(policy.clone(), Style::default().fg(t.text)),
+                    ]));
+                }
+                if let Some(info) = &item.detail {
+                    detail.push(Line::from(vec![
+                        Span::styled("detail   ", Style::default().fg(t.muted)),
+                        Span::styled(info.clone(), Style::default().fg(t.text)),
+                    ]));
+                }
+                if !item.description.is_empty() {
+                    detail.push(Line::from(""));
+                    detail.push(Line::from(Span::styled(
+                        item.description.clone(),
                         Style::default().fg(t.text),
-                    ),
-                ]));
-            }
-            if let Some(policy) = &item.policy {
-                detail.push(Line::from(vec![
-                    Span::styled("policy   ", Style::default().fg(t.muted)),
-                    Span::styled(policy.clone(), Style::default().fg(t.text)),
-                ]));
-            }
-            if let Some(info) = &item.detail {
-                detail.push(Line::from(vec![
-                    Span::styled("detail   ", Style::default().fg(t.muted)),
-                    Span::styled(info.clone(), Style::default().fg(t.text)),
-                ]));
-            }
-            if !item.description.is_empty() {
+                    )));
+                }
+            } else {
                 detail.push(Line::from(""));
                 detail.push(Line::from(Span::styled(
-                    item.description.clone(),
-                    Style::default().fg(t.text),
+                    "choose an item; / searches everything",
+                    Style::default().fg(t.muted),
                 )));
             }
-        } else {
-            detail.push(Line::from(""));
-            detail.push(Line::from(Span::styled(
-                "choose an item; / searches everything",
-                Style::default().fg(t.muted),
-            )));
-        }
-        if wide {
-            let inner = right.width.saturating_sub(3) as usize;
-            let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
-            frame.render_widget(
-                Paragraph::new(wrapped).block(
-                    Block::default()
-                        .borders(Borders::LEFT)
-                        .border_style(Style::default().fg(t.border))
-                        .padding(Padding::new(2, 0, 0, 0)),
-                ),
-                right,
-            );
-        } else {
-            let inner = right.width.saturating_sub(1) as usize;
-            let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
-            frame.render_widget(
-                Paragraph::new(wrapped).block(
-                    Block::default()
-                        .borders(Borders::TOP)
-                        .border_style(Style::default().fg(t.border)),
-                ),
-                right,
-            );
+            if wide {
+                let inner = right.width.saturating_sub(3) as usize;
+                let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
+                frame.render_widget(
+                    Paragraph::new(wrapped).block(
+                        Block::default()
+                            .borders(Borders::LEFT)
+                            .border_style(Style::default().fg(t.border))
+                            .padding(Padding::new(2, 0, 0, 0)),
+                    ),
+                    right,
+                );
+            } else {
+                let inner = right.width.saturating_sub(1) as usize;
+                let wrapped = wrap_lines(&detail, inner, right.height.saturating_sub(1) as usize);
+                frame.render_widget(
+                    Paragraph::new(wrapped).block(
+                        Block::default()
+                            .borders(Borders::TOP)
+                            .border_style(Style::default().fg(t.border)),
+                    ),
+                    right,
+                );
+            }
         }
 
         // footer: one hint row, then status left and run state right.
@@ -2897,6 +3549,18 @@ impl<'a> App<'a> {
             )),
             Mode::SettingForm | Mode::AgentSettingsForm => Line::from(Span::styled(
                 "Tab/↑↓ field   type JSON or bare text   Enter save   Esc cancel",
+                Style::default().fg(t.muted),
+            )),
+            Mode::Harness => Line::from(Span::styled(
+                "↑↓ move   Enter/e open   v view   V verify live   Esc assets",
+                Style::default().fg(t.muted),
+            )),
+            Mode::Overlay => Line::from(Span::styled(
+                "↑↓ move   Enter/v view   e edit   u update   x remove   I install   Esc assets",
+                Style::default().fg(t.muted),
+            )),
+            Mode::InstallOverlay => Line::from(Span::styled(
+                "Tab/↑↓ field   ←→/space kind or replace   type source/name   Enter install   Esc cancel",
                 Style::default().fg(t.muted),
             )),
             _ => {
@@ -3010,11 +3674,14 @@ impl<'a> App<'a> {
                     "quick start".to_string(),
                     "1. Tab / Shift-Tab toggle profiles; 1-9 jump straight; the left".to_string(),
                     "   sidebar is clickable and shows each profile's context size.".to_string(),
-                    "2. ←→ switch sections (all, agents, commands, …); the section".to_string(),
-                    "   chips are clickable.".to_string(),
-                    "3. ↑↓ choose an item; Space or Enter toggles it.".to_string(),
-                    "4. Press l to launch OpenCode with this profile.".to_string(),
-                    "5. Press : for profile, theme, doctor, remove, bulk actions.".to_string(),
+                    "2. Top tabs switch pages: assets, settings, overlay, rules, prompt."
+                        .to_string(),
+                    "3. On assets, ←→ switch sections; ↑↓ choose an item; Space toggles."
+                        .to_string(),
+                    "4. Press o for profile overlays and I to install an asset into this profile."
+                        .to_string(),
+                    "5. Press l to launch OpenCode with this profile; : opens the palette."
+                        .to_string(),
                     "".to_string(),
                     "keys".to_string(),
                     "1-9 / p / P     switch profile (sidebar clickable)".to_string(),
@@ -3032,7 +3699,12 @@ impl<'a> App<'a> {
                     "V (harness)     verify full assembly with one live session".to_string(),
                     "s               save and generate".to_string(),
                     "l               save, launch, return".to_string(),
-                    "x               remove plugin or MCP (confirm)".to_string(),
+                    "o               profile overlay entries (install/edit/update/remove)"
+                        .to_string(),
+                    "I               install plugin/agent/command/skill/mcp/instructions/config"
+                        .to_string(),
+                    "x               remove profile overlay asset or catalog plugin/MCP"
+                        .to_string(),
                     "d               doctor".to_string(),
                     "w               warnings".to_string(),
                     "H               harness config, prompt assembly, verify".to_string(),
@@ -3104,12 +3776,12 @@ impl<'a> App<'a> {
                 }
                 self.render_modal(frame, "commands", rows);
             }
-            Mode::Harness => self.render_harness(frame),
-            Mode::Permissions => self.render_permissions(frame),
+            Mode::Overlay | Mode::Harness => {}
+            Mode::Permissions => {}
             Mode::PermissionForm => self.render_permission_form(frame),
-            Mode::Settings => self.render_settings(frame, false),
-            Mode::AgentSettings => self.render_settings(frame, true),
+            Mode::Settings | Mode::AgentSettings => {}
             Mode::SettingForm | Mode::AgentSettingsForm => self.render_setting_form(frame),
+            Mode::InstallOverlay => self.render_install_overlay_modal(frame),
             Mode::NewProfile => self.render_new_profile_modal(frame),
             Mode::RenameProfile => self.render_modal(
                 frame,
@@ -3154,18 +3826,31 @@ impl<'a> App<'a> {
                 ],
             ),
             Mode::ConfirmRemove => {
-                let lines = self
-                    .pending_remove
-                    .as_ref()
-                    .map(|(kind, id)| {
-                        vec![
-                            format!("Remove {} {id}?", kind.singular()),
-                            "A backup is written under ~/.local/state/harnesser/removed."
-                                .to_string(),
-                            "y confirms · n or Esc cancels".to_string(),
-                        ]
-                    })
-                    .unwrap_or_else(|| vec!["nothing selected".to_string()]);
+                let lines = if let Some((kind, id)) = &self.pending_overlay_remove {
+                    vec![
+                        format!(
+                            "Remove profile overlay {} {id} from {}?",
+                            kind.singular(),
+                            self.profile_id
+                        ),
+                        "Only this profile's overlay copy is removed; the catalog is untouched."
+                            .to_string(),
+                        "A backup is written under ~/.local/state/harnesser/removed.".to_string(),
+                        "y confirms · n or Esc cancels".to_string(),
+                    ]
+                } else {
+                    self.pending_remove
+                        .as_ref()
+                        .map(|(kind, id)| {
+                            vec![
+                                format!("Remove {} {id} from the catalog?", kind.singular()),
+                                "A backup is written under ~/.local/state/harnesser/removed."
+                                    .to_string(),
+                                "y confirms · n or Esc cancels".to_string(),
+                            ]
+                        })
+                        .unwrap_or_else(|| vec!["nothing selected".to_string()])
+                };
                 self.render_modal(frame, "remove", lines);
             }
             Mode::Filter | Mode::Normal => {}
@@ -3179,7 +3864,10 @@ impl<'a> App<'a> {
             ActionButton::View => self.selected_item().is_some(),
             ActionButton::Remove => self
                 .selected_item()
-                .map(|item| matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp))
+                .map(|item| {
+                    item.source == Source::Profile
+                        || matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp)
+                })
                 .unwrap_or(false),
         }
     }
@@ -3211,6 +3899,55 @@ impl<'a> App<'a> {
                     }
                     _ => {}
                 }
+            }
+            return Ok(Action::None);
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && mouse.row == self.layout.pages.y
+        {
+            if let Some((_, _, page)) = self
+                .page_hits
+                .iter()
+                .find(|(start, end, _)| mouse.column >= *start && mouse.column < *end)
+                .copied()
+            {
+                self.go_page(page);
+                return Ok(Action::None);
+            }
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && mouse.column >= self.sidebar_rect.x
+            && mouse.column < self.sidebar_rect.x + self.sidebar_rect.width
+        {
+            if let Some((_, index)) = self.sidebar_rows.iter().find(|(row, _)| *row == mouse.row) {
+                if let Err(err) = self.switch_profile_to(*index) {
+                    self.status = err.to_string();
+                }
+                return Ok(Action::None);
+            }
+        }
+        if self.mode == Mode::Overlay {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    if self.overlay_cursor + 1 < self.overlay_entries.len() {
+                        self.overlay_cursor += 1;
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    self.overlay_cursor = self.overlay_cursor.saturating_sub(1);
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if mouse.column >= self.overlay_area.x
+                        && mouse.column < self.overlay_area.x + self.overlay_area.width
+                        && mouse.row >= self.overlay_area.y
+                        && mouse.row < self.overlay_area.y + self.overlay_area.height =>
+                {
+                    if let Some((_, index)) =
+                        self.overlay_rows.iter().find(|(row, _)| *row == mouse.row)
+                    {
+                        self.overlay_cursor = *index;
+                    }
+                }
+                _ => {}
             }
             return Ok(Action::None);
         }
@@ -3357,10 +4094,7 @@ impl<'a> App<'a> {
                 Ok(Action::None)
             }
             ActionButton::Remove => {
-                if let Some(item) = self.selected_item() {
-                    self.pending_remove = Some((item.kind, item.id.clone()));
-                    self.mode = Mode::ConfirmRemove;
-                }
+                self.request_remove_selected();
                 Ok(Action::None)
             }
         }
@@ -3390,7 +4124,10 @@ impl<'a> App<'a> {
         ]);
         if self
             .selected_item()
-            .map(|item| matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp))
+            .map(|item| {
+                item.source == Source::Profile
+                    || matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp)
+            })
             .unwrap_or(false)
         {
             actions.push(PaletteAction::Remove);
@@ -3404,6 +4141,8 @@ impl<'a> App<'a> {
         }
         actions.push(PaletteAction::Harness);
         actions.push(PaletteAction::Permissions);
+        actions.push(PaletteAction::Overlay);
+        actions.push(PaletteAction::InstallOverlay);
         actions.extend([PaletteAction::Help, PaletteAction::Quit]);
         let filter = self.palette_filter.to_lowercase();
         actions
@@ -3449,14 +4188,7 @@ impl<'a> App<'a> {
                     .position(|entry| entry.name == self.theme.name)
                     .unwrap_or(0);
             }
-            PaletteAction::Remove => {
-                if let Some(item) = self.selected_item() {
-                    if matches!(item.kind, ItemKind::Plugin | ItemKind::Mcp) {
-                        self.pending_remove = Some((item.kind, item.id.clone()));
-                        self.mode = Mode::ConfirmRemove;
-                    }
-                }
-            }
+            PaletteAction::Remove => self.request_remove_selected(),
             PaletteAction::EnableAll | PaletteAction::DisableAll => {
                 let kind = self
                     .selected_item()
@@ -3491,6 +4223,13 @@ impl<'a> App<'a> {
                 self.mode = Mode::Permissions;
                 self.permission_cursor = 0;
                 self.permission_top = 0;
+            }
+            PaletteAction::Overlay => {
+                self.mode = Mode::Palette;
+                self.go_page(Page::Overlay);
+            }
+            PaletteAction::InstallOverlay => {
+                self.open_install_form(Mode::Normal);
             }
             PaletteAction::Help => self.mode = Mode::Help,
             PaletteAction::Quit => return Ok(Action::Quit),
@@ -3583,12 +4322,15 @@ impl<'a> App<'a> {
             }
             dir = path.parent().map(Path::to_path_buf);
         }
+        add(
+            "INSTRUCTIONS",
+            "AGENTS.md",
+            "catalog instructions (shared by profiles)",
+            roots.opencode_config_dir.join("AGENTS.md"),
+        );
         for file in ["opencode.json", "opencode.jsonc"] {
             let path = roots.opencode_config_dir.join(file);
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            let Ok(value) = harnesser_core::jsonc::read_jsonc(&path) else {
                 continue;
             };
             if let Some(list) = value
@@ -3617,6 +4359,20 @@ impl<'a> App<'a> {
             ("tui.json", "TUI plugins"),
         ] {
             add("CONFIG", file, note, roots.opencode_config_dir.join(file));
+        }
+        let overlay = roots.overlay_dir(&self.profile_id);
+        if overlay.is_dir() {
+            for (file, note) in [
+                ("manifest.json", "overlay manifest and sources"),
+                ("AGENTS.md", "profile instructions override"),
+                ("opencode.json", "profile config patch"),
+                ("opencode.jsonc", "profile config patch"),
+                ("cli.json", "profile terminal patch"),
+                ("tui.json", "profile TUI patch"),
+                ("mcp.json", "profile MCP servers"),
+            ] {
+                add("OVERLAY", file, note, overlay.join(file));
+            }
         }
         add(
             "PROFILE",
@@ -3655,7 +4411,7 @@ impl<'a> App<'a> {
                     .iter()
                     .filter(|item| item.kind == ItemKind::Skill)
                 {
-                    if self.profile.disabled.is_disabled(ItemKind::Skill, &item.id) {
+                    if self.profile.item_disabled(item) {
                         continue;
                     }
                     lines.push(format!("- {}: {}", item.id, item.description));
@@ -3731,11 +4487,7 @@ impl<'a> App<'a> {
             .iter()
             .filter(|item| item.kind == ItemKind::Plugin)
         {
-            if self
-                .profile
-                .disabled
-                .is_disabled(ItemKind::Plugin, &item.id)
-            {
+            if self.profile.item_disabled(item) {
                 continue;
             }
             if !self.plugin_injects.get(&item.id).copied().unwrap_or(false) {
@@ -3923,11 +4675,7 @@ impl<'a> App<'a> {
             self.status = format!("profile {id} already exists");
             return;
         }
-        let source = self
-            .core
-            .profile(&self.new_source)
-            .unwrap_or_else(|_| Profile::default());
-        if let Err(err) = self.core.save_profile(&id, &source) {
+        if let Err(err) = self.core.clone_profile(&self.new_source, &id) {
             self.status = err.to_string();
             return;
         }
@@ -3987,18 +4735,9 @@ impl<'a> App<'a> {
                 return;
             }
         }
-        let dir = &self.core.roots().profiles_dir;
-        let old_path = dir.join(format!("{old_id}.json"));
-        let new_path = dir.join(format!("{new_id}.json"));
-        if let Err(err) = fs::rename(&old_path, &new_path) {
-            self.status = Error::io(format!("rename {}", old_path.display()), err).to_string();
+        if let Err(err) = self.core.rename_profile(&old_id, &new_id) {
+            self.status = err.to_string();
             return;
-        }
-        // Machine-local extras follow the profile.
-        let extras = self.core.roots().state_dir.join("profile-extras");
-        let old_extra = extras.join(format!("{old_id}.json"));
-        if old_extra.exists() {
-            let _ = fs::rename(&old_extra, extras.join(format!("{new_id}.json")));
         }
         if self.profile_id == old_id {
             self.profile_id = new_id.clone();
@@ -4011,6 +4750,10 @@ impl<'a> App<'a> {
                 .position(|profile| profile.id == self.profile_id)
                 .unwrap_or(0);
         }
+        if let Ok(inventory) = self.core.inventory_for(&self.profile_id) {
+            self.inventory = inventory;
+        }
+        self.refresh_overlay();
         self.mode = Mode::Normal;
         self.status = format!("renamed {old_id} to {new_id}");
     }
@@ -4039,32 +4782,14 @@ impl<'a> App<'a> {
                 return;
             }
         }
-        let dir = &self.core.roots().profiles_dir;
-        let source = dir.join(format!("{id}.json"));
-        let backup_dir = self.core.roots().state_dir.join("removed/profiles");
-        if let Err(err) = fs::create_dir_all(&backup_dir) {
-            self.status = Error::io(format!("create {}", backup_dir.display()), err).to_string();
-            return;
-        }
-        let backup = backup_dir.join(format!("{}-{id}.json", harnesser_core::util::now_unix()));
-        if let Err(err) = fs::rename(&source, &backup) {
-            self.status = Error::io(format!("back up {}", source.display()), err).to_string();
-            return;
-        }
-        let extra = self
-            .core
-            .roots()
-            .state_dir
-            .join(format!("profile-extras/{id}.json"));
-        if extra.exists() {
-            let _ = fs::rename(
-                &extra,
-                backup_dir.join(format!(
-                    "{}-{id}.extras.json",
-                    harnesser_core::util::now_unix()
-                )),
-            );
-        }
+        let backup = match self.core.delete_profile(&id) {
+            Ok(backup) => backup,
+            Err(err) => {
+                self.status = err.to_string();
+                self.mode = Mode::Normal;
+                return;
+            }
+        };
         if let Ok(profiles) = self.core.profiles() {
             self.profiles = profiles;
             self.profile_cursor = 0;
@@ -4346,7 +5071,7 @@ Open H -> AGENTS.md to read and edit that ruleset.",
                     text.push_str(&format!(
                         "{} · builtin tool · {} in this profile\n\n",
                         item.id,
-                        if self.profile.disabled.is_disabled(item.kind, &item.id) {
+                        if self.profile.item_disabled(&item) {
                             "disabled"
                         } else {
                             "enabled"
@@ -4535,6 +5260,25 @@ lives at anomalyco/opencode · {}",
     }
 
     fn remove_pending(&mut self) {
+        let return_to = self.pending_remove_return;
+        if let Some((kind, id)) = self.pending_overlay_remove.take() {
+            match harnesser_opencode::overlay::remove(self.core, &self.profile_id, kind, &id) {
+                Ok(report) => match self.apply_overlay_change() {
+                    Ok(()) => {
+                        self.refresh_overlay();
+                        self.status = format!(
+                            "removed overlay {} {id}; backup {}",
+                            kind.singular(),
+                            report.backup.display()
+                        );
+                    }
+                    Err(err) => self.status = err.to_string(),
+                },
+                Err(err) => self.status = err.to_string(),
+            }
+            self.mode = return_to;
+            return;
+        }
         let Some((kind, id)) = self.pending_remove.take() else {
             self.mode = Mode::Normal;
             return;
@@ -4578,11 +5322,9 @@ lives at anomalyco/opencode · {}",
         rows
     }
 
-    fn render_harness(&mut self, frame: &mut ratatui::Frame<'_>) {
+    fn render_harness(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         let t = self.theme;
-        let area = centered(frame.area(), 90, 80);
         self.harness_area = area;
-        frame.render_widget(Clear, area);
         let entries = self.harness_entries();
         let visual = self.harness_visual(&entries);
         let outer = Block::default()
@@ -4590,7 +5332,7 @@ lives at anomalyco/opencode · {}",
             .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.accent))
-            .style(Style::default().bg(t.panel).fg(t.text));
+            .style(Style::default().bg(t.bg).fg(t.text));
         frame.render_widget(outer, area);
         let body = area.inner(Margin::new(1, 1));
         let vertical = Layout::default()
@@ -4657,7 +5399,7 @@ lives at anomalyco/opencode · {}",
             }
             self.harness_rows.push((y, *entry));
         }
-        let list = Paragraph::new(lines).style(Style::default().bg(t.panel));
+        let list = Paragraph::new(lines).style(Style::default().bg(t.bg));
         frame.render_widget(list, columns[0]);
         let mut detail = Vec::new();
         if let Some(entry) = entries.get(self.harness_cursor) {
@@ -4703,7 +5445,7 @@ lives at anomalyco/opencode · {}",
         frame.render_widget(
             Paragraph::new(detail)
                 .wrap(Wrap { trim: true })
-                .style(Style::default().bg(t.panel)),
+                .style(Style::default().bg(t.bg)),
             columns[1],
         );
         frame.render_widget(
@@ -4711,15 +5453,13 @@ lives at anomalyco/opencode · {}",
                 "↑↓ move · Enter/e open · v view · V verify live · Esc close",
                 Style::default().fg(t.muted),
             ))
-            .style(Style::default().bg(t.panel)),
+            .style(Style::default().bg(t.bg)),
             vertical[1],
         );
     }
 
-    fn render_permissions(&mut self, frame: &mut ratatui::Frame<'_>) {
+    fn render_permissions(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         let t = self.theme;
-        let area = centered(frame.area(), 90, 80);
-        frame.render_widget(Clear, area);
         let rows = self.permission_rows();
         if rows.is_empty() {
             self.permission_cursor = 0;
@@ -4731,21 +5471,23 @@ lives at anomalyco/opencode · {}",
             .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.accent))
-            .style(Style::default().bg(t.panel).fg(t.text));
+            .style(Style::default().bg(t.bg).fg(t.text));
         frame.render_widget(outer, area);
-        let body = area.inner(Margin::new(1, 1));
+        let body = area.inner(Margin::new(2, 1));
         let vertical = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
             .split(body);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(58), Constraint::Min(0)])
+            .constraints([Constraint::Percentage(52), Constraint::Min(0)])
+            .spacing(1)
             .split(vertical[0]);
         let height = columns[0].height as usize;
         if height == 0 {
             return;
         }
+        let left_width = columns[0].width as usize;
         let mut top = self.permission_top.min(rows.len().saturating_sub(height));
         if self.permission_cursor < top {
             top = self.permission_cursor;
@@ -4771,30 +5513,36 @@ lives at anomalyco/opencode · {}",
                         .map(PermissionEffect::label)
                         .unwrap_or("inherited");
                     let specifics = self.profile.permission_custom_count(action);
-                    let action = truncate_chars(action, 28);
                     let extra = if specifics > 0 {
-                        format!("  +{specifics}")
+                        format!(" +{specifics}")
                     } else {
                         String::new()
                     };
+                    let action_w = left_width
+                        .saturating_sub(2 + 1 + effect.chars().count() + extra.chars().count())
+                        .max(6);
+                    let action = truncate_chars(action, action_w);
                     lines.push(Line::from(Span::styled(
-                        format!("{marker}{action:<28} {effect:<9}{extra}"),
+                        format!("{marker}{action:<action_w$} {effect}{extra}"),
                         style,
                     )));
                 }
                 PermissionRow::Rule {
                     resource, effect, ..
                 } => {
-                    let resource = truncate_chars(resource, 24);
+                    let resource_w = left_width
+                        .saturating_sub(4 + 1 + effect.label().chars().count())
+                        .max(6);
+                    let resource = truncate_chars(resource, resource_w);
                     lines.push(Line::from(Span::styled(
-                        format!("  {marker}{resource:<24} {:<9}", effect.label()),
+                        format!("  {marker}{resource:<resource_w$} {}", effect.label()),
                         style,
                     )));
                 }
             }
         }
         frame.render_widget(
-            Paragraph::new(lines).style(Style::default().bg(t.panel)),
+            Paragraph::new(lines).style(Style::default().bg(t.bg)),
             columns[0],
         );
         let mut detail = Vec::new();
@@ -4861,7 +5609,13 @@ lives at anomalyco/opencode · {}",
         frame.render_widget(
             Paragraph::new(detail)
                 .wrap(Wrap { trim: true })
-                .style(Style::default().bg(t.panel)),
+                .block(
+                    Block::default()
+                        .borders(Borders::LEFT)
+                        .border_style(Style::default().fg(t.border))
+                        .padding(Padding::new(1, 0, 0, 0)),
+                )
+                .style(Style::default().bg(t.bg)),
             columns[1],
         );
         frame.render_widget(
@@ -4869,7 +5623,7 @@ lives at anomalyco/opencode · {}",
                 "space cycle · a add rule · e edit · x delete/clear · r reset all · s save · Esc close",
                 Style::default().fg(t.muted),
             ))
-            .style(Style::default().bg(t.panel)),
+            .style(Style::default().bg(t.bg)),
             vertical[1],
         );
     }
@@ -4900,7 +5654,243 @@ lives at anomalyco/opencode · {}",
         self.render_modal(frame, "permission rule", lines);
     }
 
-    fn render_settings(&mut self, frame: &mut ratatui::Frame<'_>, agent_mode: bool) {
+    fn render_overlay(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let t = self.theme;
+        self.overlay_area = area;
+        let entries = self.overlay_entries.clone();
+        if entries.is_empty() {
+            self.overlay_cursor = 0;
+        } else {
+            self.overlay_cursor = self.overlay_cursor.min(entries.len() - 1);
+        }
+        let outer = Block::default()
+            .title(format!(
+                " // overlay · {} · {} entries · ↑ shadows · ! missing ",
+                self.profile_id,
+                entries.len()
+            ))
+            .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(t.accent))
+            .style(Style::default().bg(t.bg).fg(t.text));
+        frame.render_widget(outer, area);
+        let body = area.inner(Margin::new(2, 1));
+        let vertical = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(body);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(48), Constraint::Min(0)])
+            .spacing(1)
+            .split(vertical[0]);
+        let height = columns[0].height as usize;
+        if height == 0 {
+            return;
+        }
+        let left_width = columns[0].width as usize;
+        let mut top = self.overlay_top.min(entries.len().saturating_sub(height));
+        if self.overlay_cursor < top {
+            top = self.overlay_cursor;
+        }
+        if self.overlay_cursor >= top + height {
+            top = self.overlay_cursor + 1 - height;
+        }
+        self.overlay_top = top;
+        let mut lines = Vec::new();
+        self.overlay_rows.clear();
+        if entries.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "no overlay entries for this profile",
+                Style::default().fg(t.muted),
+            )));
+            lines.push(Line::from(Span::styled(
+                "press I to install a plugin, agent, command, skill, MCP server,",
+                Style::default().fg(t.muted),
+            )));
+            lines.push(Line::from(Span::styled(
+                "instructions file, or config patch into this profile only.",
+                Style::default().fg(t.muted),
+            )));
+        }
+        for (index, entry) in entries.iter().enumerate().skip(top).take(height) {
+            let selected = index == self.overlay_cursor;
+            let style = if selected {
+                Style::default().bg(t.accent).fg(t.bg)
+            } else {
+                Style::default().fg(t.text)
+            };
+            let marker = if selected { "▸ " } else { "  " };
+            let kind_label = match entry.kind {
+                OverlayKind::Plugin => "plugin",
+                OverlayKind::Agent => "agent",
+                OverlayKind::Command => "command",
+                OverlayKind::Skill => "skill",
+                OverlayKind::Mcp => "mcp",
+                OverlayKind::Instructions => "rules",
+                OverlayKind::Config => "config",
+            };
+            let kind = truncate_chars(kind_label, 8);
+            let source = truncate_chars(&entry.source, 7);
+            let mut flags = String::new();
+            if entry.shadows_catalog {
+                flags.push('↑');
+            }
+            if !entry.exists {
+                flags.push('!');
+            }
+            let used = 2 + 8 + 1 + 1 + 7 + 1 + flags.chars().count();
+            let id_w = left_width.saturating_sub(used).max(6);
+            let id = truncate_chars(&entry.id, id_w);
+            let row = format!("{marker}{kind:<8} {id:<id_w$} {source:<7} {flags}");
+            let y = columns[0].y + lines.len() as u16;
+            self.overlay_rows.push((y, index));
+            lines.push(Line::from(Span::styled(row, style)));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(t.bg)),
+            columns[0],
+        );
+        let mut detail = Vec::new();
+        if let Some(entry) = entries.get(self.overlay_cursor) {
+            detail.push(Line::from(Span::styled(
+                format!("{} {}", entry.kind.singular(), entry.id),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            )));
+            detail.push(Line::from(Span::styled(
+                format!(
+                    "{} · {} · {}",
+                    entry.kind.label(),
+                    if entry.exists { "present" } else { "MISSING" },
+                    if entry.shadows_catalog {
+                        "shadows catalog"
+                    } else {
+                        "profile-only"
+                    }
+                ),
+                Style::default().fg(t.muted),
+            )));
+            detail.push(Line::default());
+            let mut field = |label: &str, value: String| {
+                detail.push(Line::from(vec![
+                    Span::styled(format!("{label:<10}"), Style::default().fg(t.muted)),
+                    Span::styled(value, Style::default().fg(t.text)),
+                ]));
+            };
+            field("path", entry.path.display().to_string());
+            field("source", entry.source.clone());
+            field("spec", entry.spec.clone());
+            if !entry.version.is_empty() {
+                field("version", entry.version.clone());
+            }
+            if !entry.hash.is_empty() {
+                field("hash", entry.hash.clone());
+            }
+            if entry.installed_at > 0 {
+                field("installed", format!("unix {}", entry.installed_at));
+            }
+            field(
+                "scope",
+                if entry.shadows_catalog {
+                    format!(
+                        "profile {} only; replaces the catalog asset of the same id",
+                        self.profile_id
+                    )
+                } else {
+                    format!("profile {} only", self.profile_id)
+                },
+            );
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                "Overlay entries live in ~/.harnesser/profiles/<id>/ with manifest.json.",
+                Style::default().fg(t.muted),
+            )));
+            detail.push(Line::from(Span::styled(
+                "The catalog remains unchanged for every other profile.",
+                Style::default().fg(t.muted),
+            )));
+        } else {
+            detail.push(Line::from(Span::styled(
+                "Installing into a profile keeps the asset private to that profile.",
+                Style::default().fg(t.muted),
+            )));
+            detail.push(Line::default());
+            detail.push(Line::from(Span::styled(
+                "Use --from-catalog semantics for assets copied from the shared catalog.",
+                Style::default().fg(t.muted),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(detail)
+                .wrap(Wrap { trim: true })
+                .block(
+                    Block::default()
+                        .borders(Borders::LEFT)
+                        .border_style(Style::default().fg(t.border))
+                        .padding(Padding::new(1, 0, 0, 0)),
+                )
+                .style(Style::default().bg(t.bg)),
+            columns[1],
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "↑↓ move · Enter/v view · e edit · u update · I install · x remove · Esc assets",
+                Style::default().fg(t.muted),
+            ))
+            .style(Style::default().bg(t.bg)),
+            vertical[1],
+        );
+    }
+
+    fn render_install_overlay_modal(&self, frame: &mut ratatui::Frame<'_>) {
+        let Some(form) = &self.install_form else {
+            return;
+        };
+        let kind = INSTALL_KINDS[form.kind.min(INSTALL_KINDS.len() - 1)];
+        let cursor = |field: usize| if form.field == field { "█" } else { "" };
+        let mut lines = vec![format!(
+            "profile {} · install into profile overlay only",
+            self.profile_id
+        )];
+        if let Some(error) = &form.error {
+            lines.push(format!("error: {error}"));
+        }
+        lines.push(String::new());
+        lines.push("Kind".to_string());
+        lines.push(format!("‹ {} ›{}", kind.singular(), cursor(0)));
+        lines.push(String::new());
+        lines.push(
+            "Source (path, github:owner/repo#ref, npm spec, inline JSON for mcp)".to_string(),
+        );
+        lines.push(format!("{}{}", form.source, cursor(1)));
+        lines.push(String::new());
+        lines.push(
+            match kind {
+                OverlayKind::Config => {
+                    "Config filename (opencode.json | opencode.jsonc | cli.json | tui.json)"
+                }
+                OverlayKind::Mcp => "MCP server name",
+                OverlayKind::Instructions => "Name (ignored; stored as AGENTS.md)",
+                _ => "Name override (optional)",
+            }
+            .to_string(),
+        );
+        lines.push(format!("{}{}", form.name, cursor(2)));
+        lines.push(String::new());
+        lines.push(format!(
+            "Replace existing / shadow catalog: {}{}",
+            if form.replace { "[x]" } else { "[ ]" },
+            cursor(3)
+        ));
+        lines.push(String::new());
+        lines.push(
+            "Tab/↑↓ field · ←→ change kind/replace · type to edit · Enter install · Esc cancel"
+                .to_string(),
+        );
+        self.render_modal(frame, "install overlay", lines);
+    }
+
+    fn render_settings(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect, agent_mode: bool) {
         let t = self.theme;
         let agent = self.agent_setting_id.clone().unwrap_or_default();
         let rows = if agent_mode {
@@ -4918,8 +5908,6 @@ lives at anomalyco/opencode · {}",
         } else {
             *cursor = (*cursor).min(rows.len() - 1);
         }
-        let area = centered(frame.area(), 90, 80);
-        frame.render_widget(Clear, area);
         let title = if agent_mode {
             format!(" // agent · {} · {} ", agent, self.profile_id)
         } else {
@@ -4930,9 +5918,9 @@ lives at anomalyco/opencode · {}",
             .title_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.accent))
-            .style(Style::default().bg(t.panel).fg(t.text));
+            .style(Style::default().bg(t.bg).fg(t.text));
         frame.render_widget(outer, area);
-        let body = area.inner(Margin::new(1, 1));
+        let body = area.inner(Margin::new(2, 1));
         let vertical = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
@@ -4940,11 +5928,15 @@ lives at anomalyco/opencode · {}",
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(52), Constraint::Min(0)])
+            .spacing(1)
             .split(vertical[0]);
         let height = columns[0].height as usize;
         if height == 0 {
             return;
         }
+        let left_width = columns[0].width as usize;
+        let key_w = 18.min(left_width / 2).max(6);
+        let value_w = left_width.saturating_sub(3 + key_w).max(6);
         let mut top = (*top_field).min(rows.len().saturating_sub(height));
         if *cursor < top {
             top = *cursor;
@@ -4962,20 +5954,20 @@ lives at anomalyco/opencode · {}",
                 Style::default().fg(t.text)
             };
             let marker = if selected { "▸ " } else { "  " };
-            let key = truncate_chars(&row.key, 21);
+            let key = truncate_chars(&row.key, key_w);
             let value = row
                 .value
                 .as_ref()
                 .map(format_json_value)
                 .unwrap_or_else(|| "(inherited)".to_string());
-            let value = truncate_chars(&value, 30);
+            let value = truncate_chars(&value, value_w);
             lines.push(Line::from(Span::styled(
-                format!("{marker}{key:<21} {value}"),
+                format!("{marker}{key:<key_w$} {value}"),
                 style,
             )));
         }
         frame.render_widget(
-            Paragraph::new(lines).style(Style::default().bg(t.panel)),
+            Paragraph::new(lines).style(Style::default().bg(t.bg)),
             columns[0],
         );
         let mut detail = Vec::new();
@@ -5013,6 +6005,70 @@ lives at anomalyco/opencode · {}",
                     Style::default().fg(t.muted),
                 ))),
             }
+            if !agent_mode {
+                let catalog = self.catalog_setting_value(&row.key);
+                let effective = row.value.clone().or_else(|| catalog.clone());
+                detail.push(Line::default());
+                detail.push(Line::from(Span::styled(
+                    "EFFECTIVE VALUE",
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                )));
+                match &effective {
+                    Some(value) => match serde_json::to_string_pretty(value) {
+                        Ok(text) => {
+                            for line in text.lines().take(12) {
+                                detail.push(Line::from(Span::styled(
+                                    line.to_string(),
+                                    Style::default().fg(t.text),
+                                )));
+                            }
+                        }
+                        Err(_) => detail.push(Line::from(Span::styled(
+                            format_json_value(value),
+                            Style::default().fg(t.text),
+                        ))),
+                    },
+                    None => detail.push(Line::from(Span::styled(
+                        "(unset; OpenCode default applies)",
+                        Style::default().fg(t.muted),
+                    ))),
+                }
+                detail.push(Line::default());
+                detail.push(Line::from(Span::styled(
+                    "SOURCE",
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                )));
+                let source = match (&row.value, &catalog) {
+                    (Some(_), _) => "profile override · written to overrides.json",
+                    (None, Some(_)) => "catalog config · inherited",
+                    (None, None) => "OpenCode default · not set in catalog or profile",
+                };
+                detail.push(Line::from(Span::styled(
+                    source.to_string(),
+                    Style::default().fg(t.text),
+                )));
+                let overlay = self.core.roots().overlay_dir(&self.profile_id);
+                let patches: Vec<&str> = ["opencode.json", "opencode.jsonc"]
+                    .into_iter()
+                    .filter(|name| overlay.join(name).is_file())
+                    .collect();
+                if !patches.is_empty() {
+                    detail.push(Line::from(Span::styled(
+                        format!("overlay config patch: {}", patches.join(", ")),
+                        Style::default().fg(t.muted),
+                    )));
+                }
+            } else {
+                detail.push(Line::default());
+                detail.push(Line::from(Span::styled(
+                    "EFFECTIVE AGENT",
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                )));
+                detail.push(Line::from(Span::styled(
+                    "profile agent override merges over the agent definition when applied",
+                    Style::default().fg(t.text),
+                )));
+            }
             detail.push(Line::default());
             detail.push(Line::from(Span::styled(
                 if agent_mode {
@@ -5029,7 +6085,13 @@ lives at anomalyco/opencode · {}",
         frame.render_widget(
             Paragraph::new(detail)
                 .wrap(Wrap { trim: true })
-                .style(Style::default().bg(t.panel)),
+                .block(
+                    Block::default()
+                        .borders(Borders::LEFT)
+                        .border_style(Style::default().fg(t.border))
+                        .padding(Padding::new(1, 0, 0, 0)),
+                )
+                .style(Style::default().bg(t.bg)),
             columns[1],
         );
         let footer = if agent_mode {
@@ -5039,7 +6101,7 @@ lives at anomalyco/opencode · {}",
         };
         frame.render_widget(
             Paragraph::new(Span::styled(footer, Style::default().fg(t.muted)))
-                .style(Style::default().bg(t.panel)),
+                .style(Style::default().bg(t.bg)),
             vertical[1],
         );
     }
@@ -5261,6 +6323,7 @@ mod tests {
                         path: None,
                         policy: None,
                         detail: Some("built-in".into()),
+                        shadows_catalog: false,
                     },
                     Item {
                         id: "plug".into(),
@@ -5271,13 +6334,20 @@ mod tests {
                         path: Some(PathBuf::from("/tmp/harnesser-source-view.ts")),
                         policy: None,
                         detail: None,
+                        shadows_catalog: false,
                     },
                 ],
                 warnings: vec![Warning::new("test", "warning")],
             })
         }
 
-        fn plan(&self, _p: &Profile, _i: &Inventory, dest: &Path) -> Result<Plan> {
+        fn plan(
+            &self,
+            _p: &Profile,
+            _i: &Inventory,
+            dest: &Path,
+            _overlay_dir: Option<&Path>,
+        ) -> Result<Plan> {
             Ok(Plan {
                 profile_id: String::new(),
                 harness: "opencode".into(),
@@ -5855,6 +6925,7 @@ mod tests {
             path: None,
             policy: None,
             detail: None,
+            shadows_catalog: false,
         });
         app.selected = app.items().len() - 1;
         app.open_source();
@@ -5884,6 +6955,7 @@ mod tests {
             path: None,
             policy: Some("shell:*".into()),
             detail: None,
+            shadows_catalog: false,
         });
         app.selected = app.items().len() - 1;
         app.open_source();
@@ -5938,6 +7010,7 @@ mod tests {
             path: Some(plugin.clone()),
             policy: None,
             detail: None,
+            shadows_catalog: false,
         });
         app.refresh_plugin_injects();
         let blocks = app.injected_blocks();
@@ -5959,6 +7032,7 @@ mod tests {
             path: None,
             policy: None,
             detail: None,
+            shadows_catalog: false,
         });
         app.profile.disabled.set(ItemKind::Skill, "pptx", true);
         let mut data = serde_json::json!({
@@ -6430,6 +7504,95 @@ mod tests {
             .map(|row| row.value.is_none())
             .unwrap_or(true));
         assert!(app.profile.agents.get("coder").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn overlay_page_lists_installs_and_removes_with_page_tab_click() {
+        let (core, temp) = core();
+        let rules = temp.join("rules.md");
+        std::fs::write(&rules, "profile rules\n").unwrap();
+        harnesser_opencode::overlay::install(
+            &core,
+            "default",
+            OverlayKind::Instructions,
+            rules.to_str().unwrap(),
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        let agent_source = temp.join("reviewer.md");
+        std::fs::write(
+            &agent_source,
+            "---\nname: Reviewer\ndescription: Reviews\n---\nbody\n",
+        )
+        .unwrap();
+        let mut app = browser(&core);
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let (start, end, _) = app
+            .page_hits
+            .iter()
+            .find(|(_, _, page)| *page == Page::Overlay)
+            .cloned()
+            .unwrap();
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: start + 1,
+            row: app.layout.pages.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+        .unwrap();
+        let _ = end;
+        assert_eq!(app.mode, Mode::Overlay);
+        assert_eq!(app.overlay_entries.len(), 1);
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(content.contains("overlay"));
+        assert!(content.contains("AGENTS.md"));
+        assert!(content.contains("profile-only"));
+
+        app.handle(KeyCode::Char('I')).unwrap();
+        assert_eq!(app.mode, Mode::InstallOverlay);
+        {
+            let form = app.install_form.as_mut().unwrap();
+            form.kind = 1; // agent
+            form.source = agent_source.to_str().unwrap().to_string();
+            form.name = "reviewer".to_string();
+        }
+        app.handle(KeyCode::Enter).unwrap();
+        assert_eq!(app.mode, Mode::Overlay);
+        assert!(app
+            .overlay_entries
+            .iter()
+            .any(|entry| entry.kind == OverlayKind::Agent && entry.id == "reviewer"));
+        assert!(core
+            .roots()
+            .overlay_dir("default")
+            .join("agents/reviewer.md")
+            .is_file());
+
+        let index = app
+            .overlay_entries
+            .iter()
+            .position(|entry| entry.kind == OverlayKind::Agent && entry.id == "reviewer")
+            .unwrap();
+        app.overlay_cursor = index;
+        app.handle(KeyCode::Char('x')).unwrap();
+        assert_eq!(app.mode, Mode::ConfirmRemove);
+        app.handle(KeyCode::Char('y')).unwrap();
+        assert_eq!(app.mode, Mode::Overlay);
+        assert!(!app
+            .overlay_entries
+            .iter()
+            .any(|entry| entry.id == "reviewer"));
         let _ = std::fs::remove_dir_all(&temp);
     }
 }

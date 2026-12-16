@@ -1,5 +1,7 @@
 pub mod domain;
 pub mod error;
+pub mod jsonc;
+pub mod overlay;
 pub mod ports;
 pub mod protocol;
 pub mod roots;
@@ -9,6 +11,10 @@ pub mod util;
 
 pub use domain::*;
 pub use error::{Error, Result};
+pub use overlay::{
+    overlay_entry_path, OverlayEntry, OverlayKind, OverlayManifest, OverlayOperationReport,
+    OverlayOrigin, OverlayRemovalReport, OverlayStore,
+};
 pub use ports::*;
 pub use roots::Roots;
 pub use service::profiles::{validate_id, ProfileStore};
@@ -22,6 +28,7 @@ pub struct Core {
     harness: Box<dyn Harness>,
     store: ProfileStore,
     state: StateStore,
+    overlays: OverlayStore,
 }
 
 impl Core {
@@ -31,16 +38,22 @@ impl Core {
             roots.state_dir.join("profile-extras"),
         );
         let state = StateStore::new(roots.running_dir());
+        let overlays = OverlayStore::new(roots.overlay_root());
         Self {
             roots,
             harness,
             store,
             state,
+            overlays,
         }
     }
 
     pub fn roots(&self) -> &Roots {
         &self.roots
+    }
+
+    pub fn overlay_store(&self) -> &OverlayStore {
+        &self.overlays
     }
 
     pub fn harness_id(&self) -> &'static str {
@@ -51,6 +64,18 @@ impl Core {
         self.harness.scan(&ScanContext {
             home: self.roots.home.clone(),
             config_dir: self.roots.opencode_config_dir.clone(),
+            overlay_dir: None,
+        })
+    }
+
+    /// Inventory merged with the profile's private overlay, if it has one.
+    pub fn inventory_for(&self, id: &str) -> Result<Inventory> {
+        validate_id(id)?;
+        let overlay = self.roots.overlay_dir(id);
+        self.harness.scan(&ScanContext {
+            home: self.roots.home.clone(),
+            config_dir: self.roots.opencode_config_dir.clone(),
+            overlay_dir: Some(overlay),
         })
     }
 
@@ -64,6 +89,89 @@ impl Core {
 
     pub fn save_profile(&self, id: &str, profile: &Profile) -> Result<()> {
         self.store.save(id, profile)
+    }
+
+    /// Create a self-contained copy of a profile, including its overlay.
+    pub fn clone_profile(&self, from: &str, to: &str) -> Result<()> {
+        validate_id(from)?;
+        validate_id(to)?;
+        if self.store.exists(to) {
+            return Err(Error::InvalidInput(format!("profile {to} already exists")));
+        }
+        let profile = self.store.load(from)?;
+        self.store.save(to, &profile)?;
+        let source = self.roots.overlay_dir(from);
+        let dest = self.roots.overlay_dir(to);
+        if source.is_dir() {
+            util::copy_dir_all(&source, &dest)?;
+        }
+        Ok(())
+    }
+
+    /// Rename the profile JSON, sidecar extras, overlay, and generated config
+    /// directory together.
+    pub fn rename_profile(&self, old: &str, new: &str) -> Result<()> {
+        validate_id(old)?;
+        validate_id(new)?;
+        if !self.store.exists(old) {
+            return Err(Error::ProfileNotFound(old.to_string()));
+        }
+        if self.store.exists(new) {
+            return Err(Error::InvalidInput(format!("profile {new} already exists")));
+        }
+        let old_json = self.store.path(old);
+        let new_json = self.store.path(new);
+        std::fs::rename(&old_json, &new_json)
+            .map_err(|err| Error::io(format!("rename {}", old_json.display()), err))?;
+        let extras_dir = self.roots.state_dir.join("profile-extras");
+        let old_extra = extras_dir.join(format!("{old}.json"));
+        if old_extra.exists() {
+            let _ = std::fs::rename(&old_extra, extras_dir.join(format!("{new}.json")));
+        }
+        let old_overlay = self.roots.overlay_dir(old);
+        if old_overlay.is_dir() {
+            let new_overlay = self.roots.overlay_dir(new);
+            std::fs::rename(&old_overlay, &new_overlay)
+                .map_err(|err| Error::io(format!("rename {}", old_overlay.display()), err))?;
+        }
+        let old_generated = self.roots.generated_dir(self.harness.id(), old);
+        let new_generated = self.roots.generated_dir(self.harness.id(), new);
+        if old_generated.is_dir() && !new_generated.exists() {
+            let _ = std::fs::rename(&old_generated, &new_generated);
+        }
+        Ok(())
+    }
+
+    /// Move a profile, its extras, and its overlay to the removed backup.
+    pub fn delete_profile(&self, id: &str) -> Result<PathBuf> {
+        validate_id(id)?;
+        if !self.store.exists(id) {
+            return Err(Error::ProfileNotFound(id.to_string()));
+        }
+        let backup_dir = self.roots.state_dir.join("removed/profiles");
+        std::fs::create_dir_all(&backup_dir)
+            .map_err(|err| Error::io(format!("create {}", backup_dir.display()), err))?;
+        let stamp = util::now_unix();
+        let backup = backup_dir.join(format!("{stamp}-{id}.json"));
+        std::fs::rename(self.store.path(id), &backup)
+            .map_err(|err| Error::io(format!("back up {}", self.store.path(id).display()), err))?;
+        let extras = self
+            .roots
+            .state_dir
+            .join(format!("profile-extras/{id}.json"));
+        if extras.exists() {
+            let _ = std::fs::rename(
+                &extras,
+                backup_dir.join(format!("{stamp}-{id}.extras.json")),
+            );
+        }
+        let overlay = self.roots.overlay_dir(id);
+        if overlay.is_dir() {
+            let dest = backup_dir.join(format!("{stamp}-{id}.overlay"));
+            std::fs::rename(&overlay, &dest)
+                .map_err(|err| Error::io(format!("back up {}", overlay.display()), err))?;
+        }
+        Ok(backup)
     }
 
     pub fn running(&self) -> Result<Vec<RunningState>> {
@@ -85,6 +193,10 @@ impl Core {
 
     pub fn cleanup_stale(&self) -> Result<Vec<String>> {
         self.state.cleanup_stale()
+    }
+
+    pub fn running_states(&self) -> Result<Vec<RunningState>> {
+        self.state.list()
     }
 
     pub fn plan(&self, id: &str, disabled: Option<Disabled>) -> Result<Plan> {
@@ -134,18 +246,12 @@ impl Core {
     }
 
     pub fn doctor(&self, id: Option<&str>) -> Result<DoctorReport> {
-        let inventory = self.inventory()?;
-        Ok(service::doctor::run(
-            &self.store,
-            &self.state,
-            &inventory,
-            id,
-        ))
+        Ok(service::doctor::run(self, id))
     }
 
     pub fn panel(&self, id: &str) -> Result<PanelData> {
         let profile = self.store.load(id)?;
-        let inventory = self.inventory()?;
+        let inventory = self.inventory_for(id)?;
         let running = self.running_for(id)?;
         Ok(PanelData {
             profile,
@@ -260,7 +366,7 @@ impl Core {
                 found: profile.harness,
             });
         }
-        let inventory = self.inventory()?;
+        let inventory = self.inventory_for(id)?;
         let dest = self.roots.generated_dir(self.harness.id(), id);
         if !dest.starts_with(self.roots.generated_root()) {
             return Err(Error::UnsafePath(format!(
@@ -268,7 +374,9 @@ impl Core {
                 dest.display()
             )));
         }
-        let mut plan = self.harness.plan(&profile, &inventory, &dest)?;
+        let overlay = self.roots.overlay_dir(id);
+        let overlay = overlay.is_dir().then_some(overlay.as_path());
+        let mut plan = self.harness.plan(&profile, &inventory, &dest, overlay)?;
         plan.profile_id = id.to_string();
         Ok((profile, inventory, plan))
     }

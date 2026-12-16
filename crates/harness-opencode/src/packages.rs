@@ -163,14 +163,13 @@ pub fn pin_profile(
 ) -> harnesser_core::Result<Vec<String>> {
     let mut profile = core.profile(profile_id)?;
     let store_dir = core.roots().cache_dir.join("plugin-store");
-    let disabled = profile.disabled.plugins.clone();
     let mut pinned = Vec::new();
     let mut messages = Vec::new();
-    for item in core.inventory()?.items {
+    for item in core.inventory_for(profile_id)?.items {
         if item.kind != harnesser_core::domain::ItemKind::Plugin {
             continue;
         }
-        if disabled.contains(&item.id) {
+        if profile.item_disabled(&item) {
             continue;
         }
         if let Some(only) = only {

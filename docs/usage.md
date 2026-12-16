@@ -128,22 +128,106 @@ harn remove mcp <id> --yes
 Removed assets and backups are written under
 `~/.local/state/harnesser/removed/`.
 
+## Profile overlays
+
+The catalog is shared by every profile. A profile can also have a private
+overlay that adds, patches, or shadows assets for that profile only:
+
+```text
+~/.harnesser/profiles/<id>/
+  manifest.json          recorded sources, hashes, and versions
+  plugins/<name>/        profile-local plugin copy
+  agents/<id>.md         add or shadow an agent
+  commands/<id>.md       add or shadow a command
+  skills/<id>/           add or shadow a skill
+  AGENTS.md              replace catalog instructions for this profile
+  mcp.json               profile-local MCP server definitions
+  opencode.json(c)       partial config patch merged over catalog config
+  cli.json, tui.json     partial UI config patches
+```
+
+Install an asset into one profile with `harn install`:
+
+```sh
+harn install plugin ./plugins/caveman --profile minimal
+harn install plugin github:owner/caveman#main --profile minimal --name caveman
+harn install agent coder --profile minimal --from-catalog
+harn install agent ./reviewer.md --profile minimal --name reviewer
+harn install command ./check.md --profile minimal
+harn install skill ./my-skill --profile minimal
+harn install instructions ./AGENTS.md --profile minimal
+harn install mcp demo --profile minimal --from ./mcp-server.json
+harn install config opencode.jsonc ./patch.jsonc --profile minimal
+```
+
+* `--from-catalog` copies a catalog asset (agent, command, skill, plugin, or
+  instructions/config file) into the profile so it can be customized without
+  touching other profiles.
+* `--replace` is required to overwrite an existing overlay entry. Installing a
+  named asset with the same id as a catalog asset also asks for `--replace`
+  unless `--from-catalog` is used.
+* `instructions` and `config` patches layer over the catalog by design, so
+  they do not need `--replace` the first time.
+* A profile-local plugin is copied into the profile overlay and injected only
+  into that profile's generated `plugins` config. Other profiles, including
+  profiles created later, never see it.
+
+Inspect, update, and remove overlay entries:
+
+```sh
+harn overlay list --profile minimal
+harn overlay path --profile minimal
+harn update --profile minimal                 # refresh all recorded sources
+harn update --profile minimal plugin caveman  # one entry
+harn remove plugin caveman --profile minimal --yes
+harn remove mcp demo --profile minimal --yes
+harn remove instructions --profile minimal --yes
+harn remove config opencode.jsonc --profile minimal --yes
+```
+
+Overlay resolution is layered in this order: catalog, profile overlay, typed
+profile JSON fields (`disabled`, `permissions`, `settings`, `agents`), then
+harn-managed deny policies and overrides. An overlay item with the same id as
+a catalog item shadows the catalog copy for that profile only. Asset ids are
+portable names; local catalog plugins use their directory/file name instead
+of absolute paths, and older profiles that disabled plugins by absolute path
+are still recognized.
+
+Config patches merge objects recursively. `plugins`/`plugin` arrays combine
+and deduplicate by resolved name, `permissions` and `policies` arrays append,
+and other arrays replace the catalog value. `mcp.json` merges into
+`mcp.servers`; an overlay `AGENTS.md` replaces the catalog instructions copy.
+Profile clone, rename, and delete carry or back up the overlay directory with
+the profile JSON. `harn doctor` checks overlay manifests, missing files,
+unrecorded assets, config patches, and MCP/plugin JSON.
+
 ## Using the TUI
 
-The main screen shows profiles in the sidebar, capability sections across the
-top, and the selected item with details in the middle. The selected profile's
-context size appears beside its name after it has been measured.
+The TUI is organized into workspace pages instead of stacking every panel in
+one view. The top row has clickable page tabs: `assets`, `settings`, `overlay`,
+`rules`, and `prompt`. A second row holds the asset section tabs, the active
+filter, or the current page breadcrumb. Profiles live in a persistent left
+sidebar with measured context sizes. The selected item or page is shown in
+the main pane with a detail column; the footer shows page-specific keys,
+status, run state, and warnings.
 
-Navigation and profile management:
+Assets page (the default):
 
 - `Tab` / `Shift-Tab` or `1-9` switch profiles; `p` / `P` cycle profiles.
-- `←→` switch sections; `↑↓` choose an item; `Space` or `Enter` toggles it.
+- `←→` switch asset sections; `↑↓` choose an item; `Space` or `Enter` toggles it.
 - `/` filters all items; `:` opens the command palette.
-- `n` creates a profile, `r` renames the current one, `X` deletes it.
+- `n` creates a profile (copying its overlay too), `r` renames the current one,
+  `X` deletes it and backs up its overlay.
 - `s` saves and applies; `l` saves and launches OpenCode, returning when it
   exits.
 - `E` edits the raw profile JSON in `$EDITOR`; `t` changes the TUI theme.
 - `d` runs `harn doctor`; `w` shows catalog warnings; `?` lists all keys.
+- `o` opens the overlay page; `I` opens the install-into-profile form.
+
+Asset items show their scope (`catalog`, `profile`, `package`, `builtin`) and
+overlay shadowing is marked `profile·shadows`. The details pane shows whether
+the asset is enabled, its path, injection status for plugins, and its overlay
+scope.
 
 Items:
 
@@ -151,12 +235,24 @@ Items:
 - `e` edits plugin code or the selected item's source in `$VISUAL`/`$EDITOR`.
 - `v` views a plugin's injected prompt, an item's source, or, on an Agent, the
   exact assembled prompt and tool definitions OpenCode builds for that agent.
-- `x` removes a plugin or MCP server after confirmation.
+- `x` removes a profile-overlay asset from this profile, or removes a catalog
+  plugin/MCP server from the catalog, after confirmation.
+
+Overlay page (`o`):
+
+- `↑↓` choose an overlay entry (plugin, agent, command, skill, MCP,
+  instructions, or config patch).
+- `Enter`/`v` view its file or source; `e` edit the overlay file.
+- `u` refresh the entry from its recorded path, git, npm, or catalog source.
+- `x` remove it from this profile's overlay; the catalog is untouched.
+- `I` opens the install form: choose kind, source path/spec, optional name, and
+  whether to replace an existing entry. Changes apply immediately to the
+  profile.
 
 ### Permissions
 
-Press `a` to open the per-profile permission rules overlay. Each action has a
-wildcard row and its specific resource rules:
+Press `a` or click the `rules` page tab to open the per-profile permission
+rules page. Each action has a wildcard row and its specific resource rules:
 
 - `Space` cycles inherited, ask, deny, and allow.
 - `a` adds a rule; `e` edits it; `x` deletes a rule or clears the action.
@@ -179,13 +275,16 @@ harn permissions lean reset
 
 ### Profile settings and agent overrides
 
-Press `S` to edit OpenCode config overrides for the current profile. Rows
-cover common settings such as `model`, `default_agent`, `update`, `share`,
-`automations`, `shell`, `snapshots`, `warming`, `websearch`, `tool_output`,
-`compaction`, `watcher`, `formatter`, `lsp`, `media`, `timezone`, and
-`references`. `Enter`/`e` edits a JSON value (bare text becomes a string), `a`
-adds a custom key (dot paths such as `tool_output.max_lines` are supported),
-`x` removes the override so it inherits the catalog value, and `s` saves.
+Press `S` or click the `settings` page tab to edit OpenCode config overrides
+for the current profile. Rows cover common settings such as `model`,
+`default_agent`, `update`, `share`, `automations`, `shell`, `snapshots`,
+`warming`, `websearch`, `tool_output`, `compaction`, `watcher`, `formatter`,
+`lsp`, `media`, `timezone`, and `references`. `Enter`/`e` edits a JSON value
+(bare text becomes a string), `a` adds a custom key (dot paths such as
+`tool_output.max_lines` are supported), `x` removes the override so it
+inherits the catalog value, and `s` saves. The detail pane shows the effective
+value and whether it comes from a profile override, catalog config, or
+OpenCode default, and lists active overlay config patches.
 
 Select an Agent and press `c` to edit that agent's per-profile override
 fields, including `model`, `steps`, `mode`, `hidden`, `color`, `description`,
@@ -215,11 +314,13 @@ permission and deny policies, and take effect when the profile is applied.
 
 ### Harness view and prompt assembly
 
-Press `H` for the harness view. It lists built-in prompt entries, instruction
-files, config files (`opencode.json`, `opencode.jsonc`, `cli.json`, `tui.json`),
-and profile files. `Enter`/`e` opens config or profile files in `$EDITOR`;
-`v` previews the assembled prompt; `V` runs a live verification turn with a
-temporary probe plugin and removes the probe afterwards.
+Press `H` or click the `prompt` page tab for the harness view. It lists
+built-in prompt entries, instruction files, catalog config files
+(`opencode.json`, `opencode.jsonc`, `cli.json`, `tui.json`), profile overlay
+files (`manifest.json`, `AGENTS.md`, config patches, `mcp.json`), and profile
+files. `Enter`/`e` opens config or profile files in `$EDITOR`; `v` previews
+the assembled prompt; `V` runs a live verification turn with a temporary probe
+plugin and removes the probe afterwards.
 
 ## Inspecting prompts and contexts
 
@@ -259,12 +360,15 @@ Every command accepts `--json` for the protocol envelope described in
 |---|---|
 | `harn` / `harn tui` | open the terminal UI |
 | `harn list` | list profiles |
-| `harn inventory` | list agents, commands, skills, plugins, MCP servers, tools |
+| `harn inventory [--profile <id>]` | list catalog or merged profile inventory |
 | `harn show <id>` | show one profile |
 | `harn plan <id>` | show the files a profile will materialize |
 | `harn apply <id> [--live] [--stdin-json]` | generate a profile's config directory |
 | `harn launch <id> [dir] [-- args]` | apply and launch OpenCode with a profile |
 | `harn catalog ...` | show/import/update/add catalog plugins |
+| `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
+| `harn overlay list\|path --profile <id>` | inspect a profile overlay |
+| `harn update --profile <id> [kind] [id]` | refresh overlay entries from their sources |
 | `harn permissions <id> ...` | inspect or edit profile permission rules |
 | `harn settings <id> ...` | inspect or edit profile settings overrides |
 | `harn agents <id> ...` | inspect or edit profile agent overrides |
@@ -273,7 +377,8 @@ Every command accepts `--json` for the protocol envelope described in
 | `harn verify <profile>` | run one live turn and check the profile |
 | `harn context <profile>` | measure assembled context tokens |
 | `harn eval run` / `harn eval compare` | run or compare evaluation suites |
-| `harn remove <plugin\|mcp> <id> --yes` | remove an asset into backups |
+| `harn remove <plugin\|mcp> <id> --yes` | remove a catalog asset into backups |
+| `harn remove <kind> <id> --profile <id> --yes` | remove a profile overlay entry into backups |
 | `harn doctor [id]` | check profiles, state, and catalog warnings |
 | `harn protocol` / `harn version` | print protocol version or binary version |
 
@@ -283,6 +388,7 @@ Every command accepts `--json` for the protocol envelope described in
 ~/.config/harnesser/profiles/<id>.json    portable profile definitions
 ~/.config/harnesser/config.json           harn TUI theme/UI config
 ~/.harnesser/catalog/                     OpenCode source catalog for all profiles
+~/.harnesser/profiles/<id>/               per-profile overlay and manifest.json
 ~/.harnesser/opencode/<id>/               generated complete OpenCode config copy
 ~/.local/state/harnesser/profile-extras/  machine-local pins and short_skills
 ~/.local/state/harnesser/context/         saved context measurements
@@ -303,7 +409,10 @@ Environment overrides: `HARNESSER_CONFIG_DIR`, `HARNESSER_PROFILES_DIR`,
 - Missing models or providers: check `opencode auth list` and the provider
   policies in `~/.harnesser/catalog/opencode.json`.
 - Profile does not show expected items: run `harn apply <profile>` after
-  catalog edits; `harn inventory` and `harn plan <profile>` show what is found.
+  catalog or overlay edits; `harn inventory --profile <profile>` and
+  `harn plan <profile>` show what is found. Use `harn overlay list --profile
+  <profile>` and `harn doctor <profile>` to inspect overlay sources and shadowed
+  ids.
 - Agent prompt capture fails: make sure the profile exists and the agent is
   enabled; the capture needs the `opencode` binary on `PATH` but does not call
   a model provider.

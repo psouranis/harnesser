@@ -290,6 +290,7 @@ mod tests {
             path,
             policy: None,
             detail: None,
+            shadows_catalog: false,
         }
     }
 

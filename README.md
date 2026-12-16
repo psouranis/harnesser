@@ -38,16 +38,18 @@ harn launch lean      # launch OpenCode with a profile
 
 See [docs/usage.md](docs/usage.md) for the full usage guide.
 
-Profiles are in the left sidebar with each one's measured context size,
-capability sections run across the top, and items sit beside a details pane.
+Workspace pages run across the top (`assets`, `settings`, `overlay`, `rules`,
+`prompt`), profiles live in the left sidebar with measured context sizes, and
+asset items sit beside a details pane.
 
-- `Tab` / `Shift-Tab` or `1-9` switch profile · `←→` switch section
+- `Tab` / `Shift-Tab` or `1-9` switch profile · `←→` switch asset section
 - `Space` toggle · `/` search · `i` / `u` pin / unpin a plugin
 - `v` view injected prompt, source, or the exact assembled prompt for an agent
 - `e` edit plugin code or item source
 - `a` permissions (add / edit / delete allow / ask / deny rules per action)
-- `S` profile settings overrides · `c` selected agent's profile overrides
-- `l` launch · `s` save · `V` verify the full assembly with one live turn
+- `S` settings overrides · `c` selected agent's profile overrides
+- `o` profile overlay · `I` install an asset into this profile
+- `l` launch · `s` save · `H` then `V` verify the full assembly with one live turn
 - `:` command palette · `?` all keys · `q` quit
 
 Profiles are plain JSON in `profiles/<id>.json`; everything installed is
@@ -75,18 +77,33 @@ Per-profile OpenCode settings and agent overrides live in the same profile
 file (`settings` and `agents`); edit them in the TUI with `S` / `c`, or with
 `harn settings` / `harn agents`. See [docs/profiles.md](docs/profiles.md).
 
+Each profile can also have a private overlay under `~/.harnesser/profiles/<id>/`
+for profile-only plugins, agents, commands, skills, MCP servers, instructions,
+and config patches. Install directly into one profile:
+
+```sh
+harn install plugin <path|git-spec|npm-spec> --profile minimal [--name caveman]
+harn install agent <file|id> --profile minimal [--from-catalog]
+harn overlay list --profile minimal
+harn update --profile minimal
+harn remove plugin <id> --profile minimal --yes
+```
+
+See [docs/usage.md](docs/usage.md) for the full overlay and CLI reference.
+
 A profile never touches OpenCode's global config: its source is the harnesser
 catalog at `~/.harnesser/catalog/` (config files, agents, commands, skills,
-plugins). Each profile materializes a complete copy of its enabled config and
-assets into `~/.harnesser/opencode/<id>/` and launches
+plugins) plus its private overlay. Each profile materializes a complete copy of
+its enabled config and assets into `~/.harnesser/opencode/<id>/` and launches
 `opencode --standalone` against it. Manage the catalog with:
 
 ```sh
 harn catalog import [dir]              # copy a config dir into the catalog
 harn catalog add plugin <path|spec>    # vendor a local, git or npm plugin
 harn catalog update [name]             # re-fetch recorded plugins
-``` Toggles apply live at the next model step; profile switches are
-relaunch + resume.
+```
+
+Toggles apply live at the next model step; profile switches are relaunch + resume.
 
 ### Verify and measure
 

@@ -57,12 +57,180 @@ pub fn scan(ctx: &ScanContext) -> Result<Inventory> {
     scan_mcps(&cfg, &mut inventory);
     scan_tools(&mut inventory);
 
+    if let Some(overlay_dir) = &ctx.overlay_dir {
+        if overlay_dir.is_dir() {
+            merge_overlay(overlay_dir, &mut inventory);
+        }
+    }
+
     inventory.items.sort_by(|left, right| {
         left.kind
             .cmp(&right.kind)
             .then_with(|| left.id.cmp(&right.id))
     });
     Ok(inventory)
+}
+
+fn merge_overlay(overlay_dir: &Path, inventory: &mut Inventory) {
+    let mut files = Vec::new();
+    if let Err(err) = walk_markdown(
+        &overlay_dir.join("agents"),
+        0,
+        &mut files,
+        &mut inventory.warnings,
+    ) {
+        inventory
+            .warnings
+            .push(Warning::new("scan_overlay_agents", err.to_string()));
+    }
+    for (id, path) in files {
+        if let Some(item) = markdown_item(&path, ItemKind::Agent, &id, Source::Profile, inventory) {
+            insert_overlay_item(inventory, item);
+        }
+    }
+
+    let mut files = Vec::new();
+    for dir in ["commands", "command"] {
+        if let Err(err) = walk_markdown(
+            &overlay_dir.join(dir),
+            0,
+            &mut files,
+            &mut inventory.warnings,
+        ) {
+            inventory
+                .warnings
+                .push(Warning::new("scan_overlay_commands", err.to_string()));
+        }
+    }
+    files.sort();
+    files.dedup_by(|left, right| left.0 == right.0);
+    for (id, path) in files {
+        if let Some(item) = markdown_item(&path, ItemKind::Command, &id, Source::Profile, inventory)
+        {
+            insert_overlay_item(inventory, item);
+        }
+    }
+
+    let mut found = Vec::new();
+    if let Err(err) = walk_skills(
+        &overlay_dir.join("skills"),
+        0,
+        &mut found,
+        &mut inventory.warnings,
+    ) {
+        inventory
+            .warnings
+            .push(Warning::new("scan_overlay_skills", err.to_string()));
+    }
+    found.sort();
+    for (id, path) in found {
+        let content_path = if path.is_dir() {
+            path.join("SKILL.md")
+        } else {
+            path.clone()
+        };
+        let metadata = frontmatter::parse(&read_text(&content_path, inventory));
+        insert_overlay_item(
+            inventory,
+            Item {
+                id: id.clone(),
+                kind: ItemKind::Skill,
+                name: metadata.name.clone().unwrap_or_else(|| id.clone()),
+                description: metadata.description.unwrap_or_default(),
+                source: Source::Profile,
+                path: Some(path),
+                policy: Some(id),
+                detail: Some("profile overlay".to_string()),
+                shadows_catalog: false,
+            },
+        );
+    }
+
+    let plugins_dir = overlay_dir.join("plugins");
+    if let Ok(entries) = fs::read_dir(&plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.contains(".before-") {
+                continue;
+            }
+            let is_plugin = path.is_dir()
+                || matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("js" | "ts" | "tsx")
+                );
+            if !is_plugin {
+                continue;
+            }
+            insert_overlay_item(
+                inventory,
+                Item {
+                    id: name.clone(),
+                    kind: ItemKind::Plugin,
+                    name,
+                    description: String::new(),
+                    source: Source::Profile,
+                    path: Some(path),
+                    policy: None,
+                    detail: Some("profile plugin".to_string()),
+                    shadows_catalog: false,
+                },
+            );
+        }
+    }
+
+    let mcp_path = overlay_dir.join("mcp.json");
+    if mcp_path.is_file() {
+        match crate::jsonc::read_jsonc(&mcp_path) {
+            Ok(serde_json::Value::Object(object)) => {
+                let servers = object
+                    .get("servers")
+                    .and_then(serde_json::Value::as_object)
+                    .unwrap_or(&object);
+                for name in servers.keys() {
+                    if name == "timeout" {
+                        continue;
+                    }
+                    insert_overlay_item(
+                        inventory,
+                        Item {
+                            id: name.clone(),
+                            kind: ItemKind::Mcp,
+                            name: name.clone(),
+                            description: String::new(),
+                            source: Source::Profile,
+                            path: Some(mcp_path.clone()),
+                            policy: Some(name.clone()),
+                            detail: Some("profile MCP server".to_string()),
+                            shadows_catalog: false,
+                        },
+                    );
+                }
+            }
+            Ok(_) => inventory.warnings.push(Warning::new(
+                "overlay_mcp_invalid",
+                format!("{} must contain a JSON object", mcp_path.display()),
+            )),
+            Err(err) => inventory.warnings.push(Warning::new(
+                "overlay_mcp_invalid",
+                format!("{}: {err}", mcp_path.display()),
+            )),
+        }
+    }
+}
+
+fn insert_overlay_item(inventory: &mut Inventory, mut item: Item) {
+    let shadowed = inventory
+        .items
+        .iter()
+        .any(|existing| existing.kind == item.kind && existing.id == item.id);
+    if shadowed {
+        inventory
+            .items
+            .retain(|existing| !(existing.kind == item.kind && existing.id == item.id));
+        item.shadows_catalog = true;
+    }
+    inventory.items.push(item);
 }
 
 fn scan_agents(config_dir: &Path, inventory: &mut Inventory) {
@@ -94,6 +262,7 @@ fn scan_agents(config_dir: &Path, inventory: &mut Inventory) {
                 path: None,
                 policy: None,
                 detail: Some("built-in".to_string()),
+                shadows_catalog: false,
             });
         }
     }
@@ -162,32 +331,17 @@ fn scan_skills(
             path: Some(path),
             policy: Some(id),
             detail: None,
+            shadows_catalog: false,
         });
     }
 }
 
 fn scan_plugins(config_dir: &Path, cfg: &config::OpenCodeConfig, inventory: &mut Inventory) {
     let mut seen = BTreeSet::new();
-    for path in &cfg.local_plugins {
-        let id = path.display().to_string();
-        seen.insert(id.clone());
-        inventory.items.push(Item {
-            id,
-            kind: ItemKind::Plugin,
-            name: path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("plugin")
-                .to_string(),
-            description: String::new(),
-            source: Source::Global,
-            path: Some(path.clone()),
-            policy: None,
-            detail: Some("local plugin".to_string()),
-        });
-    }
     for (id, raw) in &cfg.package_plugins {
-        seen.insert(id.clone());
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         inventory.items.push(Item {
             id: id.clone(),
             kind: ItemKind::Plugin,
@@ -197,6 +351,29 @@ fn scan_plugins(config_dir: &Path, cfg: &config::OpenCodeConfig, inventory: &mut
             path: None,
             policy: None,
             detail: Some(format!("package plugin: {raw}")),
+            shadows_catalog: false,
+        });
+    }
+    for path in &cfg.local_plugins {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("plugin")
+            .to_string();
+        let id = name.clone();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        inventory.items.push(Item {
+            id,
+            kind: ItemKind::Plugin,
+            name,
+            description: String::new(),
+            source: Source::Global,
+            path: Some(path.clone()),
+            policy: None,
+            detail: Some("local plugin".to_string()),
+            shadows_catalog: false,
         });
     }
 
@@ -218,20 +395,20 @@ fn scan_plugins(config_dir: &Path, cfg: &config::OpenCodeConfig, inventory: &mut
         if !is_plugin {
             continue;
         }
-        let resolved = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let id = resolved.display().to_string();
-        if seen.insert(id.clone()) {
-            inventory.items.push(Item {
-                id,
-                kind: ItemKind::Plugin,
-                name,
-                description: String::new(),
-                source: Source::Global,
-                path: Some(path),
-                policy: None,
-                detail: Some("discovered plugin".to_string()),
-            });
+        if !seen.insert(name.clone()) {
+            continue;
         }
+        inventory.items.push(Item {
+            id: name.clone(),
+            kind: ItemKind::Plugin,
+            name,
+            description: String::new(),
+            source: Source::Global,
+            path: Some(path),
+            policy: None,
+            detail: Some("discovered plugin".to_string()),
+            shadows_catalog: false,
+        });
     }
 }
 
@@ -246,6 +423,7 @@ fn scan_mcps(cfg: &config::OpenCodeConfig, inventory: &mut Inventory) {
             path: source_path.clone(),
             policy: Some(name.clone()),
             detail: Some("configured server".to_string()),
+            shadows_catalog: false,
         });
     }
 }
@@ -312,6 +490,7 @@ fn scan_tools(inventory: &mut Inventory) {
             path: None,
             policy: Some(policy.to_string()),
             detail: None,
+            shadows_catalog: false,
         });
     }
 }
@@ -348,6 +527,7 @@ fn markdown_item(
         } else {
             Some(details.join(" · "))
         },
+        shadows_catalog: false,
     })
 }
 
@@ -478,6 +658,7 @@ mod tests {
         ScanContext {
             home: home.to_path_buf(),
             config_dir: home.join(".config/opencode"),
+            overlay_dir: None,
         }
     }
 
@@ -532,6 +713,79 @@ mod tests {
             .items
             .iter()
             .any(|item| item.kind == ItemKind::Agent && item.id == "build"));
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn overlay_scans_shadowed_and_profile_only_assets() {
+        let temp = std::env::temp_dir().join(format!(
+            "harnesser-scan-overlay-{}-{}",
+            std::process::id(),
+            harnesser_core::util::now_unix()
+        ));
+        let _ = fs::remove_dir_all(&temp);
+        let config = temp.join("catalog");
+        let overlay = temp.join("overlay");
+        fs::create_dir_all(config.join("agents")).unwrap();
+        fs::create_dir_all(config.join("plugins/caveman")).unwrap();
+        fs::write(config.join("agents/coder.md"), "catalog coder").unwrap();
+        fs::write(config.join("plugins/caveman/index.js"), "catalog plugin").unwrap();
+        fs::write(
+            config.join("opencode.json"),
+            r#"{"mcp":{"servers":{"shared":{"type":"remote"}}}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(overlay.join("agents")).unwrap();
+        fs::create_dir_all(overlay.join("commands")).unwrap();
+        fs::create_dir_all(overlay.join("skills/private")).unwrap();
+        fs::create_dir_all(overlay.join("plugins/caveman")).unwrap();
+        fs::create_dir_all(overlay.join("plugins/extra")).unwrap();
+        fs::write(overlay.join("agents/coder.md"), "profile coder").unwrap();
+        fs::write(overlay.join("agents/reviewer.md"), "profile reviewer").unwrap();
+        fs::write(overlay.join("commands/check.md"), "check").unwrap();
+        fs::write(
+            overlay.join("skills/private/SKILL.md"),
+            "---\nname: Private\ndescription: private skill\n---\nbody",
+        )
+        .unwrap();
+        fs::write(overlay.join("plugins/caveman/index.js"), "profile plugin").unwrap();
+        fs::write(overlay.join("plugins/extra/index.js"), "extra plugin").unwrap();
+        fs::write(
+            overlay.join("mcp.json"),
+            r#"{"shared":{"type":"local"},"extra":{"type":"local"}}"#,
+        )
+        .unwrap();
+        let inventory = scan(&ScanContext {
+            home: temp.clone(),
+            config_dir: config,
+            overlay_dir: Some(overlay),
+        })
+        .unwrap();
+        let coder = inventory.find(ItemKind::Agent, "coder").unwrap();
+        assert_eq!(coder.source, Source::Profile);
+        assert!(coder.shadows_catalog);
+        assert!(coder.path.as_ref().unwrap().ends_with("agents/coder.md"));
+        let reviewer = inventory.find(ItemKind::Agent, "reviewer").unwrap();
+        assert_eq!(reviewer.source, Source::Profile);
+        assert!(!reviewer.shadows_catalog);
+        assert!(inventory
+            .find(ItemKind::Command, "check")
+            .is_some_and(|item| item.source == Source::Profile));
+        assert!(inventory
+            .find(ItemKind::Skill, "private")
+            .is_some_and(|item| item.source == Source::Profile));
+        let caveman = inventory.find(ItemKind::Plugin, "caveman").unwrap();
+        assert_eq!(caveman.source, Source::Profile);
+        assert!(caveman.shadows_catalog);
+        assert!(inventory
+            .find(ItemKind::Plugin, "extra")
+            .is_some_and(|item| item.source == Source::Profile && !item.shadows_catalog));
+        let shared = inventory.find(ItemKind::Mcp, "shared").unwrap();
+        assert_eq!(shared.source, Source::Profile);
+        assert!(shared.shadows_catalog);
+        assert!(inventory
+            .find(ItemKind::Mcp, "extra")
+            .is_some_and(|item| item.source == Source::Profile));
         let _ = fs::remove_dir_all(&temp);
     }
 }

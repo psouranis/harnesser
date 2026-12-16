@@ -3,8 +3,9 @@ mod apply;
 mod config;
 mod frontmatter;
 pub mod implsrc;
-mod jsonc;
+pub(crate) use harnesser_core::jsonc;
 mod launch;
+pub mod overlay;
 pub mod packages;
 mod plan;
 mod policy;
@@ -12,6 +13,7 @@ pub mod preview;
 pub mod prompt;
 mod remove;
 mod scan;
+pub mod sources;
 pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
@@ -32,8 +34,14 @@ impl Harness for OpenCodeHarness {
         scan::scan(ctx)
     }
 
-    fn plan(&self, profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Plan> {
-        plan::build(profile, inventory, dest)
+    fn plan(
+        &self,
+        profile: &Profile,
+        inventory: &Inventory,
+        dest: &Path,
+        overlay_dir: Option<&Path>,
+    ) -> Result<Plan> {
+        plan::build(profile, inventory, dest, overlay_dir)
     }
 
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport> {

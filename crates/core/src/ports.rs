@@ -8,12 +8,20 @@ use std::path::{Path, PathBuf};
 pub struct ScanContext {
     pub home: PathBuf,
     pub config_dir: PathBuf,
+    /// Per-profile overlay directory merged over the catalog when present.
+    pub overlay_dir: Option<PathBuf>,
 }
 
 pub trait Harness: Send + Sync {
     fn id(&self) -> &'static str;
     fn scan(&self, ctx: &ScanContext) -> Result<Inventory>;
-    fn plan(&self, profile: &Profile, inventory: &Inventory, dest: &Path) -> Result<Plan>;
+    fn plan(
+        &self,
+        profile: &Profile,
+        inventory: &Inventory,
+        dest: &Path,
+        overlay_dir: Option<&Path>,
+    ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
     fn remove(

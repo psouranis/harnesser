@@ -105,7 +105,7 @@ pub fn path_hint() -> &'static str {
 /// disabled items and enabled plugin injections.
 pub fn report(core: &Core, profile: &str) -> Result<String> {
     let profile_value = core.profile(profile)?;
-    let inventory = core.inventory()?;
+    let inventory = core.inventory_for(profile)?;
     let parts = capture(core, profile)?;
     let joined = parts.join("\n");
     let mut report = String::new();
@@ -124,10 +124,7 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
         .iter()
         .filter(|item| item.kind == harnesser_core::domain::ItemKind::Skill)
     {
-        if profile_value
-            .disabled
-            .is_disabled(harnesser_core::domain::ItemKind::Skill, &item.id)
-        {
+        if profile_value.item_disabled(item) {
             let ok = !joined.contains(&format!("<id>{}</id>", item.id))
                 && !joined.contains(&format!("- {}:", item.id));
             if !ok {
@@ -145,10 +142,7 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
         .iter()
         .filter(|item| item.kind == harnesser_core::domain::ItemKind::Tool)
     {
-        if profile_value
-            .disabled
-            .is_disabled(harnesser_core::domain::ItemKind::Tool, &item.id)
-        {
+        if profile_value.item_disabled(item) {
             let compact = format!("\"name\":\"{}\"", item.id);
             let spaced = format!("\"name\": \"{}\"", item.id);
             let ok = !joined.contains(&compact) && !joined.contains(&spaced);
@@ -167,10 +161,7 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
         .iter()
         .filter(|item| item.kind == harnesser_core::domain::ItemKind::Mcp)
     {
-        if profile_value
-            .disabled
-            .is_disabled(harnesser_core::domain::ItemKind::Mcp, &item.id)
-        {
+        if profile_value.item_disabled(item) {
             let ok = !mcp_present(&joined, &item.id);
             if !ok {
                 failures += 1;
@@ -187,10 +178,7 @@ pub fn report(core: &Core, profile: &str) -> Result<String> {
         .iter()
         .filter(|item| item.kind == harnesser_core::domain::ItemKind::Plugin)
     {
-        if profile_value
-            .disabled
-            .is_disabled(harnesser_core::domain::ItemKind::Plugin, &item.id)
-        {
+        if profile_value.item_disabled(item) {
             continue;
         }
         let pin = profile_value

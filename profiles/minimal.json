@@ -22,9 +22,9 @@
       "xlsx"
     ],
     "plugins": [
-      "/home/panagiotis/.harnesser/catalog/plugins/caveman",
-      "/home/panagiotis/.harnesser/catalog/plugins/ponytail",
-      "/home/panagiotis/.harnesser/catalog/plugins/superpowers"
+      "caveman",
+      "ponytail",
+      "superpowers"
     ],
     "mcps": [
       "claude-mem"

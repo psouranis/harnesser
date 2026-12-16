@@ -58,6 +58,15 @@ impl Roots {
         self.home.join(".harnesser")
     }
 
+    /// Machine-local per-profile overlay root (`~/.harnesser/profiles/`).
+    pub fn overlay_root(&self) -> PathBuf {
+        self.generated_root().join("profiles")
+    }
+
+    pub fn overlay_dir(&self, profile: &str) -> PathBuf {
+        self.overlay_root().join(profile)
+    }
+
     pub fn generated_dir(&self, harness: &str, profile: &str) -> PathBuf {
         self.generated_root().join(harness).join(profile)
     }
@@ -100,5 +109,17 @@ mod tests {
             roots.opencode_config_dir,
             PathBuf::from("/home/me/.harnesser/catalog")
         );
+    }
+
+    #[test]
+    fn profile_overlays_live_beside_the_generated_configs() {
+        let roots = Roots::for_home("/home/me");
+        assert_eq!(
+            roots.overlay_dir("minimal"),
+            PathBuf::from("/home/me/.harnesser/profiles/minimal")
+        );
+        assert!(roots
+            .overlay_dir("minimal")
+            .starts_with(roots.generated_root()));
     }
 }

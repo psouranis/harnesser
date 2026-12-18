@@ -75,6 +75,7 @@ pub fn measure(core: &harnesser_core::Core, profile: &str) -> Result<Measurement
     command.env("OPENCODE_CONFIG_DIR", &dest);
     command.env("OPENCODE_CONFIG", dest.join("overrides.json"));
     command.env("HARNESSER_PROFILE", profile);
+    command.env(crate::tags::NO_TAG, "1");
     command.env_remove("OPENCODE_CONFIG_CONTENT");
     command.env_remove("OPENCODE_CLI_CONFIG_CONTENT");
     let stdout = File::create(&stdout_path).map_err(|err| Error::io("create stdout", err))?;

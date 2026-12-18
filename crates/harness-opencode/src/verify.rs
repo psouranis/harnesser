@@ -57,6 +57,7 @@ pub fn capture(core: &Core, profile: &str) -> Result<Vec<String>> {
     command.env("OPENCODE_CONFIG_DIR", &dest);
     command.env("OPENCODE_CONFIG", dest.join("overrides.json"));
     command.env("HARNESSER_PROFILE", profile);
+    command.env(crate::tags::NO_TAG, "1");
     command.env("HARNESSER_PROBE_OUT", &out);
     command.env_remove("OPENCODE_CONFIG_CONTENT");
     command.env_remove("OPENCODE_CLI_CONFIG_CONTENT");

@@ -30,6 +30,8 @@ pub trait Harness: Send + Sync {
         item: &Item,
         backup_dir: &std::path::Path,
     ) -> Result<RemovalReport>;
+    /// Adds whatever records which profile a session runs under.
+    fn tag_sessions(&self, _plan: &mut Plan, _profile: &str, _state_dir: &std::path::Path) {}
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

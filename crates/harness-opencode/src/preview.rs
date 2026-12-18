@@ -187,6 +187,7 @@ pub fn capture(core: &Core, profile: &str, agent: &str) -> Result<AgentPrompt> {
             .env("OPENCODE_CONFIG_DIR", &config_dir)
             .env("OPENCODE_CONFIG", config_dir.join("overrides.json"))
             .env("HARNESSER_PROFILE", profile)
+            .env(crate::tags::NO_TAG, "1")
             .env("HARNESSER_PREVIEW_OUT", &out_path)
             .env_remove("OPENCODE_CONFIG_CONTENT")
             .env_remove("OPENCODE_CLI_CONFIG_CONTENT")

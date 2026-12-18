@@ -15,12 +15,13 @@ pub mod prompt;
 mod remove;
 mod scan;
 pub mod sources;
+pub mod tags;
 pub mod usage;
 pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
 use harnesser_core::ports::{
-    ApplyMode, ApplyReport, Harness, LaunchRequest, LaunchSpec, Plan, ScanContext,
+    ApplyMode, ApplyReport, FilePlan, Harness, LaunchRequest, LaunchSpec, Plan, ScanContext,
 };
 use harnesser_core::Result;
 use std::path::Path;
@@ -56,5 +57,13 @@ impl Harness for OpenCodeHarness {
 
     fn remove(&self, config_dir: &Path, item: &Item, backup_dir: &Path) -> Result<RemovalReport> {
         remove::remove(config_dir, item, backup_dir)
+    }
+
+    fn tag_sessions(&self, plan: &mut Plan, profile: &str, state_dir: &Path) {
+        let file = tags::file(state_dir, profile);
+        plan.files.push(FilePlan {
+            path: plan.dest.join("plugins").join(tags::PLUGIN_FILE),
+            contents: tags::plugin(profile, &file).into_bytes(),
+        });
     }
 }

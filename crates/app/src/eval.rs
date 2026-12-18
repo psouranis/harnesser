@@ -487,6 +487,7 @@ fn run_case(
     }
     command.arg(&case.prompt);
     command.envs(&prepared.env);
+    command.env(harnesser_opencode::tags::NO_TAG, "1");
     command.env_remove("OPENCODE_CONFIG_CONTENT");
     command.env_remove("OPENCODE_CLI_CONFIG_CONTENT");
     let stdout = File::create(stdout_path)

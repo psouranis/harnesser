@@ -402,6 +402,8 @@ impl Core {
         let overlay = overlay.is_dir().then_some(overlay.as_path());
         let mut plan = self.harness.plan(&profile, &inventory, &dest, overlay)?;
         plan.profile_id = id.to_string();
+        self.harness
+            .tag_sessions(&mut plan, id, &self.roots.state_dir);
         Ok((profile, inventory, plan))
     }
 }

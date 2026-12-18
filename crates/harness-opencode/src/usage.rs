@@ -2,11 +2,12 @@
 //! Read-only, and only tool names, results, and times leave this module,
 //! except for `recent`, which also returns one redacted line per call.
 
+use crate::tags::Tags;
 use harnesser_core::{redact, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const DAY: u64 = 86_400;
@@ -163,7 +164,88 @@ impl Tally {
 
 type Tallies = BTreeMap<String, Tally>;
 
+/// Everything counted so far for one owner.
+#[derive(Default)]
+struct Acc {
+    tools: Tallies,
+    code_mode: Tallies,
+    skills: Tallies,
+    agents: Tallies,
+    sessions: HashSet<String>,
+    calls: u64,
+}
+
+impl Acc {
+    fn add(&mut self, row: &Row, name: &str, extra: Option<&str>, start: u64, days: usize) {
+        self.calls += 1;
+        self.sessions.insert(row.session.clone());
+        let add = |to: &mut Tallies, name: String, failed: bool, ms: Option<u64>| {
+            to.entry(name)
+                .or_default()
+                .add(row, failed, ms, start, days);
+        };
+        match (name, extra) {
+            ("skill", Some(id)) => add(&mut self.skills, id.to_string(), row.failed, row.ms),
+            ("subagent", Some(id)) => add(&mut self.agents, id.to_string(), row.failed, row.ms),
+            ("execute", Some(list)) => {
+                let list: Vec<Value> = serde_json::from_str(list).unwrap_or_default();
+                for call in list {
+                    if let Some(name) = call.get("tool").and_then(Value::as_str) {
+                        let failed = call.get("status").and_then(Value::as_str) == Some("error");
+                        add(&mut self.code_mode, name.to_string(), failed, None);
+                    }
+                }
+            }
+            _ => {}
+        }
+        add(&mut self.tools, name.to_string(), row.failed, row.ms);
+    }
+
+    fn finish(self, days: u64) -> Usage {
+        let finish = |all: Tallies| {
+            all.into_iter()
+                .map(|(name, tally)| (name, tally.finish()))
+                .collect()
+        };
+        Usage {
+            days,
+            calls: self.calls,
+            sessions: self.sessions.len() as u64,
+            tools: finish(self.tools),
+            code_mode: finish(self.code_mode),
+            skills: finish(self.skills),
+            agents: finish(self.agents),
+        }
+    }
+}
+
+/// One profile's own counts.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ProfileUsage {
+    pub usage: Usage,
+    /// Unix seconds of the profile's first tagged session.
+    pub first_tag: u64,
+    /// Top-level sessions tagged with it inside its window.
+    pub sessions: u64,
+}
+
+/// Counts split by the profile each call ran under.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Owned {
+    pub all: Usage,
+    pub profiles: BTreeMap<String, ProfileUsage>,
+    /// Calls no harn profile was tagged for.
+    pub other: Usage,
+}
+
 pub fn read(database: &Path, days: u64, now: u64) -> Result<Usage> {
+    read_owned(database, days, now, &Tags::default()).map(|owned| owned.all)
+}
+
+/// Like `read`, and also per profile. A call belongs to the profile tagged
+/// on its session most recently before it; a session without a tag yet
+/// belongs to whoever ran its parent session then; anything else is other.
+pub fn read_owned(database: &Path, days: u64, now: u64, tags: &Tags) -> Result<Owned> {
     let open = open(database)?;
     let days = days.clamp(1, 36_500);
     let asked = now.saturating_sub(days * DAY);
@@ -175,6 +257,41 @@ pub fn read(database: &Path, days: u64, now: u64) -> Result<Usage> {
     let start = asked.max(oldest.unwrap_or_default().max(0) as u64 / 1000);
     let days = now.saturating_sub(start).div_ceil(DAY).clamp(1, days);
     let start = now.saturating_sub(days * DAY);
+
+    // Older databases or other layouts may lack parents; then none inherit.
+    let parents: HashMap<String, String> = open
+        .prepare("SELECT id, parent_id FROM session_v2 WHERE parent_id IS NOT NULL")
+        .and_then(|mut query| {
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
+        .unwrap_or_default();
+
+    // Each profile counts from its first tag, or the window start if later.
+    let mut windows: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    for profile in tags.0.values().flatten().map(|(_, id)| id) {
+        if windows.contains_key(profile) {
+            continue;
+        }
+        let first = tags.first(profile).unwrap_or(start);
+        let from = start.max(first);
+        let own_days = now.saturating_sub(from).div_ceil(DAY).clamp(1, days);
+        windows.insert(
+            profile.clone(),
+            (first, now.saturating_sub(own_days * DAY), own_days),
+        );
+    }
+
+    let owner = |session: &str, at: u64| -> Option<String> {
+        let mut session = session;
+        for _ in 0..32 {
+            if let Some(profile) = tags.at(session, at) {
+                return Some(profile.to_string());
+            }
+            session = parents.get(session)?;
+        }
+        None
+    };
 
     let mut query = open
         .prepare(
@@ -194,10 +311,8 @@ pub fn read(database: &Path, days: u64, now: u64) -> Result<Usage> {
         .map_err(failed)?;
     let mut rows = query.query([(start * 1000) as i64]).map_err(failed)?;
 
-    let (mut tools, mut code_mode) = (Tallies::new(), Tallies::new());
-    let (mut skills, mut agents) = (Tallies::new(), Tallies::new());
-    let mut sessions = HashSet::new();
-    let mut calls = 0;
+    let (mut all, mut other) = (Acc::default(), Acc::default());
+    let mut profiles: BTreeMap<String, Acc> = BTreeMap::new();
     while let Some(found) = rows.next().map_err(failed)? {
         // Unexpected types count as missing, so one odd row cannot hide the rest.
         let text = |index: usize| found.get::<_, Option<String>>(index).ok().flatten();
@@ -216,42 +331,50 @@ pub fn read(database: &Path, days: u64, now: u64) -> Result<Usage> {
                 .zip(number(5))
                 .map(|(ran, done)| done.saturating_sub(ran)),
         };
-        calls += 1;
-        sessions.insert(row.session.clone());
-        let add = |to: &mut Tallies, name: String, failed: bool, ms: Option<u64>| {
-            to.entry(name)
-                .or_default()
-                .add(&row, failed, ms, start, days as usize);
-        };
-        match (name.as_str(), text(6)) {
-            ("skill", Some(id)) => add(&mut skills, id, row.failed, row.ms),
-            ("subagent", Some(id)) => add(&mut agents, id, row.failed, row.ms),
-            ("execute", Some(list)) => {
-                let list: Vec<Value> = serde_json::from_str(&list).unwrap_or_default();
-                for call in list {
-                    if let Some(name) = call.get("tool").and_then(Value::as_str) {
-                        let failed = call.get("status").and_then(Value::as_str) == Some("error");
-                        add(&mut code_mode, name.to_string(), failed, None);
-                    }
-                }
+        let extra = text(6);
+        all.add(&row, &name, extra.as_deref(), start, days as usize);
+        match owner(&row.session, row.at) {
+            Some(profile) => {
+                let (_, from, own_days) = windows[&profile];
+                profiles.entry(profile).or_default().add(
+                    &row,
+                    &name,
+                    extra.as_deref(),
+                    from,
+                    own_days as usize,
+                );
             }
-            _ => {}
+            None => other.add(&row, &name, extra.as_deref(), start, days as usize),
         }
-        add(&mut tools, name, row.failed, row.ms);
     }
-    let finish = |all: Tallies| {
-        all.into_iter()
-            .map(|(name, tally)| (name, tally.finish()))
-            .collect()
-    };
-    Ok(Usage {
-        days,
-        calls,
-        sessions: sessions.len() as u64,
-        tools: finish(tools),
-        code_mode: finish(code_mode),
-        skills: finish(skills),
-        agents: finish(agents),
+
+    let profiles = windows
+        .into_iter()
+        .map(|(profile, (first, from, own_days))| {
+            let sessions = tags
+                .0
+                .iter()
+                .filter(|(session, list)| {
+                    !parents.contains_key(*session)
+                        && list.iter().any(|(at, id)| *id == profile && *at >= from)
+                })
+                .count() as u64;
+            let usage = profiles
+                .remove(&profile)
+                .unwrap_or_default()
+                .finish(own_days);
+            let own = ProfileUsage {
+                usage,
+                first_tag: first,
+                sessions,
+            };
+            (profile, own)
+        })
+        .collect();
+    Ok(Owned {
+        all: all.finish(days),
+        profiles,
+        other: other.finish(days),
     })
 }
 
@@ -371,8 +494,8 @@ mod tests {
         let open = Connection::open(&path).unwrap();
         open.execute_batch(
             "CREATE TABLE session_part (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
-             CREATE TABLE session_v2 (id TEXT, title TEXT);
-             INSERT INTO session_v2 VALUES ('a', 'Fix the parser');",
+             CREATE TABLE session_v2 (id TEXT, title TEXT, parent_id TEXT);
+             INSERT INTO session_v2 VALUES ('a', 'Fix the parser', NULL);",
         )
         .unwrap();
         let add = |session: &str, days_ago: u64, data: Value| {
@@ -423,6 +546,76 @@ mod tests {
         add("b", 4, execute);
         add("b", 5, serde_json::json!({ "name": 7, "state": "odd" }));
         path
+    }
+
+    /// Sessions `x` (top), `y` (subagent of `x`), and `z`, with calls at
+    /// known times after `T`.
+    fn owned_database(name: &str) -> (PathBuf, crate::tags::Tags) {
+        const T: u64 = NOW - 5 * DAY;
+        let path = std::env::temp_dir().join(format!("harn-owned-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let open = Connection::open(&path).unwrap();
+        open.execute_batch(
+            "CREATE TABLE session_part (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE session_v2 (id TEXT, title TEXT, parent_id TEXT);
+             INSERT INTO session_v2 VALUES ('x', '', NULL), ('y', '', 'x'), ('z', '', NULL);",
+        )
+        .unwrap();
+        for (session, after, skill) in [
+            ("x", 50, "early"),
+            ("x", 150, "later"),
+            ("y", 60, "child"),
+            ("z", 10, "loose"),
+        ] {
+            let data = serde_json::json!({
+                "name": "skill",
+                "state": { "status": "completed", "input": { "id": skill } },
+            });
+            open.execute(
+                "INSERT INTO session_part VALUES (?1, 'tool', ?2, ?3)",
+                (session, ((T + after) * 1000) as i64, data.to_string()),
+            )
+            .unwrap();
+        }
+        let mut tags = crate::tags::Tags::default();
+        tags.0.insert(
+            "x".into(),
+            vec![(T, "lean".to_string()), (T + 100, "slim".to_string())],
+        );
+        (path, tags)
+    }
+
+    #[test]
+    fn calls_go_to_the_profile_running_at_the_time() {
+        let (path, tags) = owned_database("at");
+        let owned = read_owned(&path, 30, NOW, &tags).unwrap();
+        let lean = &owned.profiles["lean"].usage;
+        let slim = &owned.profiles["slim"].usage;
+        assert!(lean.skills.contains_key("early") && !lean.skills.contains_key("later"));
+        assert!(slim.skills.contains_key("later") && !slim.skills.contains_key("early"));
+        // A subagent belongs to whoever ran its parent at that moment.
+        assert!(lean.skills.contains_key("child"));
+        assert_eq!(owned.other.calls, 1);
+        assert!(owned.other.skills.contains_key("loose"));
+        assert_eq!(owned.all.calls, 4);
+        assert_eq!(
+            owned.all.skills.len(),
+            read(&path, 30, NOW).unwrap().skills.len()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn profile_window_starts_at_its_first_tag() {
+        let (path, tags) = owned_database("window");
+        let owned = read_owned(&path, 30, NOW, &tags).unwrap();
+        let lean = &owned.profiles["lean"];
+        assert_eq!(lean.usage.days, 5);
+        assert_eq!(lean.first_tag, NOW - 5 * DAY);
+        // Only top-level sessions count, and `x` once.
+        assert_eq!(lean.sessions, 1);
+        assert_eq!(owned.profiles["slim"].sessions, 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

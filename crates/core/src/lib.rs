@@ -135,6 +135,11 @@ impl Core {
             measured.join(format!("{old}.json")),
             measured.join(format!("{new}.json")),
         );
+        let tags = self.roots.state_dir.join("sessions");
+        let _ = std::fs::rename(
+            tags.join(format!("{old}.jsonl")),
+            tags.join(format!("{new}.jsonl")),
+        );
         let old_overlay = self.roots.overlay_dir(old);
         if old_overlay.is_dir() {
             let new_overlay = self.roots.overlay_dir(new);
@@ -178,6 +183,10 @@ impl Core {
         let _ = std::fs::rename(
             self.roots.state_dir.join(format!("context/{id}.json")),
             backup_dir.join(format!("{stamp}-{id}.context.json")),
+        );
+        let _ = std::fs::rename(
+            self.roots.state_dir.join(format!("sessions/{id}.jsonl")),
+            backup_dir.join(format!("{stamp}-{id}.sessions.jsonl")),
         );
         let overlay = self.roots.overlay_dir(id);
         if overlay.is_dir() {
@@ -394,5 +403,72 @@ impl Core {
         let mut plan = self.harness.plan(&profile, &inventory, &dest, overlay)?;
         plan.profile_id = id.to_string();
         Ok((profile, inventory, plan))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::*;
+    use std::path::Path;
+
+    struct Nothing;
+
+    impl Harness for Nothing {
+        fn id(&self) -> &'static str {
+            "opencode"
+        }
+        fn scan(&self, _: &ScanContext) -> Result<Inventory> {
+            Ok(Inventory::default())
+        }
+        fn plan(&self, _: &Profile, _: &Inventory, dest: &Path, _: Option<&Path>) -> Result<Plan> {
+            Ok(Plan {
+                profile_id: String::new(),
+                harness: "opencode".into(),
+                dest: dest.to_path_buf(),
+                links: vec![],
+                files: vec![],
+                managed_dirs: vec![],
+                overrides: serde_json::json!({}),
+                warnings: vec![],
+            })
+        }
+        fn apply(&self, _: &Plan, _: ApplyMode) -> Result<ApplyReport> {
+            unreachable!()
+        }
+        fn launch_spec(&self, _: &Plan, _: &LaunchRequest) -> Result<LaunchSpec> {
+            unreachable!()
+        }
+        fn remove(&self, _: &Path, _: &Item, _: &Path) -> Result<RemovalReport> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn session_tags_follow_the_profile() {
+        let home = std::env::temp_dir().join(format!("harn-core-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let core = Core::new(Roots::for_home(&home), Box::new(Nothing));
+        core.save_profile("a", &Profile::default()).unwrap();
+        core.save_profile("keep", &Profile::default()).unwrap();
+        let tags = core.roots().state_dir.join("sessions");
+        std::fs::create_dir_all(&tags).unwrap();
+        std::fs::write(tags.join("a.jsonl"), "{}\n").unwrap();
+        core.rename_profile("a", "b").unwrap();
+        assert!(!tags.join("a.jsonl").exists());
+        assert!(tags.join("b.jsonl").is_file());
+        core.delete_profile("b").unwrap();
+        assert!(!tags.join("b.jsonl").exists());
+        let removed = core.roots().state_dir.join("removed/profiles");
+        let backed_up = std::fs::read_dir(removed).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with("-b.sessions.jsonl")
+        });
+        assert!(backed_up);
+        let plan = core.plan("keep", None).unwrap();
+        assert_eq!(plan.profile_id, "keep");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

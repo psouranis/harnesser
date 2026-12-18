@@ -265,6 +265,33 @@ pub struct Profile {
     /// OpenCode agent config overrides for this profile (`agents.<id>.*`).
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub agents: serde_json::Map<String, serde_json::Value>,
+    /// Pruning alert and the skills it must not count as unused.
+    #[serde(default, skip_serializing_if = "UsagePrefs::is_default")]
+    pub usage: UsagePrefs,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsagePrefs {
+    /// Percent of the prompt that may go to unused things before harn
+    /// warns. `None` means the default; 0 turns the warning off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert_percent: Option<u8>,
+    /// Skills started by hand with `/`, which OpenCode does not record.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub keep: BTreeSet<String>,
+}
+
+impl UsagePrefs {
+    pub const DEFAULT_PERCENT: u8 = 5;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn threshold(&self) -> u8 {
+        self.alert_percent.unwrap_or(Self::DEFAULT_PERCENT)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -290,6 +317,7 @@ impl Default for Profile {
             permissions: Vec::new(),
             settings: serde_json::Map::new(),
             agents: serde_json::Map::new(),
+            usage: UsagePrefs::default(),
         }
     }
 }
@@ -548,6 +576,24 @@ pub struct DoctorReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_without_usage_round_trips_unchanged() {
+        let profile: Profile =
+            serde_json::from_str(r#"{"description":"x","harness":"opencode"}"#).unwrap();
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(!text.contains("usage"), "{text}");
+    }
+
+    #[test]
+    fn usage_prefs_parse_and_default() {
+        let profile: Profile = serde_json::from_str(r#"{"usage":{"keep":["a"]}}"#).unwrap();
+        assert_eq!(profile.usage.threshold(), 5);
+        assert!(profile.usage.keep.contains("a"));
+        let off: Profile = serde_json::from_str(r#"{"usage":{"alert_percent":0}}"#).unwrap();
+        assert_eq!(off.usage.threshold(), 0);
+        assert!(serde_json::from_str::<Profile>(r#"{"usage":{"nope":1}}"#).is_err());
+    }
 
     #[test]
     fn wildcard_rule_keeps_specific_rules_after_it() {

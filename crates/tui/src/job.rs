@@ -4,7 +4,9 @@
 use crate::reader::SourceView;
 use crate::{text, App, Mode};
 use harnesser_core::Core;
-use harnesser_opencode::{context, implsrc, preview, prompt, usage, verify, OpenCodeHarness};
+use harnesser_opencode::{
+    context, implsrc, preview, prompt, prune, usage, verify, OpenCodeHarness,
+};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
@@ -148,9 +150,12 @@ impl App<'_> {
     pub fn start_usage(&mut self) {
         let (send, done) = mpsc::channel();
         let database = usage::database(&self.core.roots().home);
+        let state = self.core.roots().state_dir.clone();
         std::thread::spawn(move || {
             let now = harnesser_core::util::now_unix();
-            let _ = send.send(usage::read(&database, 30, now).map_err(|err| err.to_string()));
+            let tags = harnesser_opencode::tags::load(&state);
+            let found = usage::read_owned(&database, prune::WINDOW_DAYS, now, &tags);
+            let _ = send.send(found.map_err(|err| err.to_string()));
         });
         self.usage_run = Some(done);
     }
@@ -160,10 +165,10 @@ impl App<'_> {
             return;
         };
         match run.try_recv() {
-            Ok(found) => self.usage = Some(found),
+            Ok(found) => self.owned = Some(found),
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.usage = Some(Err("Reading past sessions stopped unexpectedly".to_string()));
+                self.owned = Some(Err("Reading past sessions stopped unexpectedly".to_string()));
             }
         }
         self.usage_run = None;

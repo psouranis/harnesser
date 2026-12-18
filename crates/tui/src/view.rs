@@ -2,6 +2,7 @@
 //! details of the selected row. Everything clickable is recorded in `Hits`.
 
 use crate::logo;
+use crate::model::Scope;
 use crate::model::{
     self, misplaced_command, Row, Section, SettingRow, Values, MCP, SEGMENTS, SKILLS,
 };
@@ -14,6 +15,7 @@ use crate::{App, Focus, Mode, TWEEN};
 use crossterm::event::KeyCode;
 use harnesser_core::domain::{Item, ItemKind, PermissionEffect, Source};
 use harnesser_core::OverlayKind;
+use harnesser_opencode::prune;
 use harnesser_opencode::usage::{self, Count};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -223,6 +225,13 @@ fn end_gap(w: usize) -> usize {
 /// Columns from the right edge to the end of the use count, if it fits.
 fn used_column(w: usize) -> Option<usize> {
     (w >= 50).then(|| w.saturating_sub(48).clamp(6, 16) + 10)
+}
+
+fn days(count: u64) -> String {
+    match count {
+        1 => "1 day".to_string(),
+        count => format!("{count} days"),
+    }
 }
 
 fn used_text(kind: ItemKind, count: &Count, days: u64) -> String {
@@ -474,18 +483,46 @@ impl App<'_> {
                     &cut(&text, right.saturating_sub(x + 2)),
                     ink(color),
                 );
-            } else if let Some((id, most)) =
-                heaviest.filter(|(id, most)| **id != self.profile_id && *most > weight.total())
-            {
-                let share = weight.total() as f64 / most as f64;
-                let saved = (100.0 - share * 100.0).round();
-                let text = format!("{saved}% lighter than {id}");
-                x = pen.put(
-                    x + 2,
-                    y,
-                    &cut(&text, right.saturating_sub(x + 2)),
-                    ink(p.allow),
-                );
+            } else {
+                // A pruning warning matters more than a comparison.
+                let prune = self.prune_now();
+                let note = match &prune {
+                    Some(prune) if prune.fires() => Some((
+                        format!(
+                            "{} unused in {}. U prunes",
+                            prune.percent(),
+                            days(prune.days)
+                        ),
+                        p.warn,
+                    )),
+                    Some(prune) if !prune.ready => Some((
+                        format!(
+                            "collecting, {} of {} days",
+                            prune.collected_days.min(prune::READY_DAYS),
+                            prune::READY_DAYS
+                        ),
+                        p.muted,
+                    )),
+                    _ => None,
+                };
+                let lighter = heaviest
+                    .filter(|(id, most)| **id != self.profile_id && *most > weight.total())
+                    .map(|(id, most)| {
+                        let share = weight.total() as f64 / most as f64;
+                        let saved = (100.0 - share * 100.0).round();
+                        (format!("{saved}% lighter than {id}"), p.allow)
+                    });
+                let warns = prune.as_ref().is_some_and(|prune| prune.fires());
+                let notes: Vec<(String, Color)> = if warns {
+                    note.into_iter().collect()
+                } else {
+                    lighter.into_iter().chain(note).collect()
+                };
+                for (text, color) in notes {
+                    if x + 2 + width(&text) < right {
+                        x = pen.put(x + 2, y, &text, ink(color));
+                    }
+                }
             }
             action = "remeasure";
             let when = self
@@ -675,8 +712,15 @@ impl App<'_> {
             (None, Section::Settings) => (changed(self.profile.settings.len()), "from"),
             (None, Section::Overlay) => (format!("assets only {} has", self.profile_id), ""),
             (None, Section::Prompt) => ("what the model reads".to_string(), "tokens"),
-            (None, Section::Usage) => match &self.usage {
-                Some(Ok(usage)) => (format!("last {} days", usage.days), "calls"),
+            (None, Section::Usage) => match self.shown() {
+                Some(usage) => {
+                    let whose = match self.scope {
+                        Scope::Profile => "this profile",
+                        Scope::All => "all profiles",
+                        Scope::Other => "no profile",
+                    };
+                    (format!("{whose}, {}", days(usage.days)), "calls")
+                }
                 _ => (String::new(), ""),
             },
             (None, section) => {
@@ -704,7 +748,12 @@ impl App<'_> {
             Some(gap) => gap + 8,
             None => right.len() + 2,
         };
-        if at + 2 + width(&note) + reserve <= end {
+        // A long note drops what follows its first comma before it drops out.
+        let short = note.split(", ").next().unwrap_or_default().to_string();
+        if let Some(note) = [note, short]
+            .into_iter()
+            .find(|note| at + 2 + width(note) + reserve <= end)
+        {
             pen.put(at + 2, y, &note, ink(p.muted));
         }
         pen.put_right(end - 1, y, right, ink(p.muted));
@@ -866,10 +915,14 @@ impl App<'_> {
         let room = area.w.saturating_sub(2);
         if self.section != Section::Overlay {
             let text = match self.section {
-                Section::Usage => match &self.usage {
-                    Some(Err(err)) => err.clone(),
-                    Some(Ok(_)) => "No tool calls yet.".to_string(),
-                    None => "Reading past sessions.".to_string(),
+                Section::Usage => match (&self.owned, self.shown()) {
+                    (Some(Err(err)), _) => err.clone(),
+                    (Some(Ok(_)), Some(_)) => "No tool calls yet.".to_string(),
+                    (Some(Ok(_)), None) => format!(
+                        "Nothing counted for {} yet. Sessions started with it count from now on. A shows all profiles.",
+                        self.profile_id
+                    ),
+                    (None, _) => "Reading past sessions.".to_string(),
                 },
                 Section::Prompt => {
                     "Nothing measured yet. Press m to run one live turn.".to_string()
@@ -1201,7 +1254,7 @@ impl App<'_> {
     }
 
     fn usage_ready(&self) -> bool {
-        matches!(self.usage, Some(Ok(_)))
+        self.own().is_some()
     }
 
     fn about_use(
@@ -1215,12 +1268,17 @@ impl App<'_> {
         let p = pen.p;
         page.title(pen, name);
         let what = match kind {
-            usage::Kind::Tool => "Tool, counted across all profiles",
+            usage::Kind::Tool => "Tool",
             usage::Kind::CodeMode => "Called from JavaScript in Code Mode",
             usage::Kind::Skill => "Skill, loaded by an agent",
             usage::Kind::Agent => "Agent, started by another agent",
         };
-        page.text(pen, what, p.muted);
+        let whose = match self.scope {
+            Scope::Profile => format!("in {}", self.profile_id),
+            Scope::All => "across all profiles".to_string(),
+            Scope::Other => "outside harn profiles".to_string(),
+        };
+        page.text(pen, &format!("{what}, {whose}"), p.muted);
         page.gap();
         let now = harnesser_core::util::now_unix();
         page.pair(pen, "Calls", &thousands(count.calls), p.text);
@@ -1411,8 +1469,11 @@ impl App<'_> {
             }
             page.gap();
         }
-        if let (Some(count), Some(Ok(usage))) = (self.used(item), &self.usage) {
-            page.text(pen, &used_text(item.kind, &count, usage.days), p.text);
+        if self.profile.usage.keep.contains(&item.id) {
+            page.text(pen, "Kept: not counted as unused.", p.muted);
+            page.gap();
+        } else if let (Some(count), Some(own)) = (self.used(item), self.own()) {
+            page.text(pen, &used_text(item.kind, &count, own.usage.days), p.text);
             if item.kind == ItemKind::Skill && count.calls == 0 {
                 page.text(pen, "Starting it yourself with / is not recorded.", p.muted);
             }

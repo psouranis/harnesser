@@ -29,6 +29,16 @@ pub struct Prune {
 }
 
 impl Prune {
+    /// The share as people read it: one decimal while it is small, so 2.2%
+    /// over a 2% limit does not read as "2%".
+    pub fn percent(&self) -> String {
+        if self.share < 10.0 {
+            format!("{:.1}%", self.share)
+        } else {
+            format!("{:.0}%", self.share)
+        }
+    }
+
     pub fn fires(&self) -> bool {
         self.ready && self.threshold > 0 && self.share > f64::from(self.threshold)
     }
@@ -183,6 +193,7 @@ mod tests {
         assert_eq!(result.items.len(), 1);
         assert_eq!(result.items[0].0.id, "heavy");
         assert!((9.0..11.0).contains(&result.share), "{}", result.share);
+        assert!(result.percent().ends_with('%'));
         assert_eq!(result.days, 12);
         assert!(result.fires());
     }

@@ -561,10 +561,7 @@ impl App<'_> {
                 );
             }
             Mode::Trim => {
-                let days = match &self.usage {
-                    Some(Ok(usage)) => usage.days,
-                    _ => 0,
-                };
+                let days = self.own().map_or(0, |own| own.usage.days);
                 let count = self.trim.len();
                 let f = self.frame(pen, 72, count + 10, &format!("Not used in {days} days"));
                 let height = f.h.saturating_sub(6);
@@ -730,6 +727,8 @@ impl App<'_> {
                 "Everywhere",
                 &[
                     ("U", "turn off unused"),
+                    ("K", "keep a skill you start with /"),
+                    ("A", "usage: this, all, other"),
                     ("I", "install into profile"),
                     ("d", "check for problems"),
                     ("t", "theme"),

@@ -6,7 +6,7 @@ use harnesser_core::ports::{
     ApplyReport, Change, Harness, LaunchRequest, LaunchSpec, Plan, ReloadHint, ScanContext,
 };
 use harnesser_core::Roots;
-use harnesser_opencode::usage::Count;
+use harnesser_opencode::usage::{Count, Owned, ProfileUsage, Usage};
 use ratatui::backend::TestBackend;
 use std::collections::BTreeMap;
 
@@ -226,7 +226,7 @@ fn random_keys_and_clicks_never_break_the_screen() {
         (seed % below as u64) as usize
     };
     // Left out: keys that start OpenCode or download something.
-    let keys = "jkhgGpP123 /:?tsacixuIoSHnrXdEelqfU[]\\\"{.*-";
+    let keys = "jkhgGpP123 /:?tsacixuIoSHnrXdEelqfUAK[]\\\"{.*-";
     let special = [
         KeyCode::Up,
         KeyCode::Down,
@@ -945,7 +945,7 @@ fn count(calls: u64, failed: u64) -> Count {
     }
 }
 
-fn with_usage(app: &mut App) {
+fn sample_usage() -> Usage {
     let mut usage = Usage {
         days: 20,
         calls: 120,
@@ -956,7 +956,126 @@ fn with_usage(app: &mut App) {
     usage.code_mode.insert("memory.search".into(), count(7, 0));
     usage.skills.insert("Small".into(), count(4, 0));
     usage.agents.insert("coder".into(), count(2, 0));
-    app.usage = Some(Ok(usage));
+    usage
+}
+
+/// `alpha` has its own history: `days_ago` since its first tag.
+fn owned_for(profile: &str, usage: Usage, days_ago: u64, sessions: u64) -> Owned {
+    let mut owned = Owned {
+        all: sample_usage(),
+        ..Default::default()
+    };
+    owned.other = sample_usage();
+    owned.profiles.insert(
+        profile.into(),
+        ProfileUsage {
+            usage,
+            first_tag: harnesser_core::util::now_unix() - days_ago * 86_400,
+            sessions,
+        },
+    );
+    owned
+}
+
+fn with_usage(app: &mut App) {
+    app.owned = Some(Ok(owned_for("alpha", sample_usage(), 20, 12)));
+}
+
+#[test]
+fn used_counts_belong_to_the_open_profile() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    let mut beta = Usage::default();
+    beta.skills.insert("big".into(), count(9, 0));
+    let mut owned = owned_for("beta", beta, 20, 12);
+    owned.profiles.insert(
+        "alpha".into(),
+        ProfileUsage {
+            usage: Usage {
+                days: 20,
+                ..Default::default()
+            },
+            first_tag: harnesser_core::util::now_unix() - 20 * 86_400,
+            sessions: 12,
+        },
+    );
+    app.owned = Some(Ok(owned));
+    let big = app.inventory.find(ItemKind::Skill, "big").unwrap().clone();
+    assert_eq!(app.used(&big).unwrap().calls, 0);
+    app.switch_profile(1);
+    let big = app.inventory.find(ItemKind::Skill, "big").unwrap().clone();
+    assert_eq!(app.used(&big).unwrap().calls, 9);
+    // A profile with no tags shows no counts at all.
+    app.owned = Some(Ok(owned_for("gamma", sample_usage(), 20, 12)));
+    assert!(app.used(&big).is_none());
+    assert!(!screen(&mut app).contains(" used "));
+    app.go(Section::Usage);
+    let text = screen(&mut app);
+    assert!(text.contains("Nothing counted for beta yet"), "{text}");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn usage_section_switches_scope_with_a() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    with_usage(&mut app);
+    app.go(Section::Usage);
+    assert!(screen(&mut app).contains("this profile, 20 days"));
+    press(&mut app, "A");
+    assert!(screen(&mut app).contains("all profiles, 20 days"));
+    press(&mut app, "A");
+    let text = screen(&mut app);
+    assert!(
+        text.contains("no profile") && text.contains("outside harn profiles"),
+        "{text}"
+    );
+    press(&mut app, "A");
+    assert!(screen(&mut app).contains("this profile"));
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn header_warns_when_the_profile_should_be_pruned() {
+    let (core, temp) = core();
+    measure(&core, "alpha", 2000);
+    let mut app = App::new(&core).unwrap();
+    with_usage(&mut app);
+    let text = screen(&mut app);
+    assert!(text.contains("U prunes"), "{text}");
+    app.owned = Some(Ok(owned_for("alpha", sample_usage(), 3, 12)));
+    let text = screen(&mut app);
+    assert!(
+        text.contains("collecting, 3 of 7 days") && !text.contains("U prunes"),
+        "{text}"
+    );
+    app.owned = Some(Ok(owned_for("beta", sample_usage(), 20, 12)));
+    let text = screen(&mut app);
+    assert!(
+        !text.contains("collecting") && !text.contains("U prunes"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn k_keeps_a_skill_and_u_skips_it() {
+    let (core, temp) = core();
+    let mut app = App::new(&core).unwrap();
+    with_usage(&mut app);
+    app.select_key("big");
+    press(&mut app, "K");
+    assert!(app.profile.usage.keep.contains("big"));
+    assert_eq!(app.changes("alpha"), 1);
+    assert!(screen(&mut app).contains("Kept: not counted as unused."));
+    press(&mut app, "U");
+    assert!(app.trim.iter().all(|row| row.item.id != "big"));
+    press(&mut app, "\x1bs");
+    assert!(core.profile("alpha").unwrap().usage.keep.contains("big"));
+    app.go(Section::Tools);
+    press(&mut app, "K");
+    assert!(app.profile.usage.keep.contains("big") && app.profile.usage.keep.len() == 1);
+    let _ = std::fs::remove_dir_all(&temp);
 }
 
 #[test]
@@ -968,7 +1087,7 @@ fn usage_sits_next_to_cost_and_shows_failures() {
     assert!(screen(&mut app).contains("Reading past sessions."));
     with_usage(&mut app);
     let text = screen(&mut app);
-    assert!(text.contains("last 20 days"), "{text}");
+    assert!(text.contains("this profile, 20 days"), "{text}");
     assert!(
         text.contains("20%") && text.contains("20 (20.0%)"),
         "{text}"
@@ -989,7 +1108,7 @@ fn usage_sits_next_to_cost_and_shows_failures() {
     assert!(screen(&mut app).contains("No agent loaded it in 20 days."));
     app.go(Section::Mcp);
     assert!(screen(&mut app).contains("Called 7 times"));
-    app.usage = Some(Err("no OpenCode sessions at /x".into()));
+    app.owned = Some(Err("no OpenCode sessions at /x".into()));
     app.go(Section::Usage);
     assert!(screen(&mut app).contains("no OpenCode sessions at /x"));
     for (cols, lines) in [(200, 60), (108, 30), (80, 24), (50, 16)] {

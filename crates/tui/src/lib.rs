@@ -27,7 +27,7 @@ use harnesser_core::ports::ApplyMode;
 use harnesser_core::{folders, Core, Error, OverlayKind, Result};
 use harnesser_opencode::context::{self, Measurement};
 use harnesser_opencode::overlay::{self, OverlayListItem};
-use harnesser_opencode::usage::Usage;
+use harnesser_opencode::usage::Owned;
 use job::{CloneRun, Job};
 use model::{Row, Section, SettingRow, Values, Weight};
 use ratatui::backend::CrosstermBackend;
@@ -158,8 +158,10 @@ struct App<'a> {
     /// Where harn runs, for the folder's own profile.
     folder: PathBuf,
     /// What agents used lately. Read in the background.
-    usage: Option<std::result::Result<Usage, String>>,
-    usage_run: Option<mpsc::Receiver<std::result::Result<Usage, String>>>,
+    owned: Option<std::result::Result<Owned, String>>,
+    usage_run: Option<mpsc::Receiver<std::result::Result<Owned, String>>>,
+    /// Whose calls the Usage section shows.
+    scope: model::Scope,
     trim: Vec<TrimRow>,
     trim_cursor: usize,
     profiles: Vec<ProfileSummary>,
@@ -333,8 +335,9 @@ impl<'a> App<'a> {
         let mut app = Self {
             core,
             folder,
-            usage: None,
+            owned: None,
             usage_run: None,
+            scope: model::Scope::Profile,
             trim: Vec::new(),
             trim_cursor: 0,
             profile: core.profile(&profile_id)?,
@@ -1298,13 +1301,19 @@ impl<'a> App<'a> {
 
     /// `U`: offers to turn off what no agent used.
     fn open_trim(&mut self) {
-        let days = match &self.usage {
-            Some(Ok(usage)) => usage.days,
-            Some(Err(err)) => {
+        let days = match (&self.owned, self.own()) {
+            (_, Some(own)) => own.usage.days,
+            (Some(Err(err)), _) => {
                 let err = err.clone();
                 return self.fail(err);
             }
-            None => return self.say("Still reading past sessions. Try again in a moment"),
+            (Some(Ok(_)), None) => {
+                let id = &self.profile_id;
+                return self.say(format!(
+                    "Nothing counted for {id} yet. Sessions started with it count from now on"
+                ));
+            }
+            (None, None) => return self.say("Still reading past sessions. Try again in a moment"),
         };
         let mut rows: Vec<TrimRow> = self
             .inventory
@@ -1316,6 +1325,7 @@ impl<'a> App<'a> {
                     ItemKind::Skill | ItemKind::Mcp | ItemKind::Plugin
                 ) && item.source != Source::Builtin
                     && !self.profile.item_disabled(item)
+                    && !self.profile.usage.keep.contains(&item.id)
                     && self.used(item).is_some_and(|count| count.calls == 0)
             })
             .map(|item| TrimRow {
@@ -1334,6 +1344,20 @@ impl<'a> App<'a> {
         self.trim = rows;
         self.trim_cursor = 0;
         self.mode = Mode::Trim;
+    }
+
+    /// `K`: keeps a skill out of the unused count, or puts it back.
+    fn toggle_keep(&mut self) {
+        let Some(Row::Item(item)) = self.selected() else {
+            return;
+        };
+        if item.kind != ItemKind::Skill {
+            return self.say("Only skills can be kept; the others are counted when called");
+        }
+        let keep = &mut self.profile.usage.keep;
+        if !keep.remove(&item.id) {
+            keep.insert(item.id.clone());
+        }
     }
 
     fn apply_trim(&mut self) {

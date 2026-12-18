@@ -187,6 +187,10 @@ impl App<'_> {
             }
             KeyCode::Char('f') => self.toggle_folder(),
             KeyCode::Char('U') => self.open_trim(),
+            KeyCode::Char('K') => self.toggle_keep(),
+            KeyCode::Char('A') if self.section == Section::Usage => {
+                self.scope = self.scope.next();
+            }
             KeyCode::Char('o') => self.go(Section::Overlay),
             KeyCode::Char('S') => self.go(Section::Settings),
             KeyCode::Char('H') => self.go(Section::Prompt),

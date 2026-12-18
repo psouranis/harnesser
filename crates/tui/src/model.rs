@@ -4,6 +4,8 @@ use crate::text;
 use crate::App;
 use harnesser_core::domain::{Inventory, Item, ItemKind, PermissionEffect, Profile, Source};
 use harnesser_opencode::estimate::{self, PluginSkills};
+use harnesser_opencode::prune;
+use harnesser_opencode::usage::ProfileUsage;
 use harnesser_opencode::usage::{self, Count};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -97,6 +99,25 @@ impl Section {
 pub use harnesser_opencode::estimate::{
     segment_of, split, Weight, HARNESS, INSTRUCTIONS, MCP, OTHER, SKILLS,
 };
+
+/// Whose calls the Usage section shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    Profile,
+    All,
+    /// Sessions no harn profile tagged.
+    Other,
+}
+
+impl Scope {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Profile => Self::All,
+            Self::All => Self::Other,
+            Self::Other => Self::Profile,
+        }
+    }
+}
 
 pub const SEGMENTS: [&str; 5] = [
     "harness",
@@ -414,13 +435,45 @@ impl App<'_> {
 
     /// How much agents used an item. `None` when that cannot be known; zero
     /// calls means it was available to count and nothing used it.
+    /// The open profile's own counts, once it has tagged sessions.
+    pub fn own(&self) -> Option<&ProfileUsage> {
+        let owned = self.owned.as_ref()?.as_ref().ok()?;
+        owned.profiles.get(&self.profile_id)
+    }
+
+    /// What the Usage section shows.
+    pub fn shown(&self) -> Option<&usage::Usage> {
+        let owned = self.owned.as_ref()?.as_ref().ok()?;
+        match self.scope {
+            Scope::Profile => self.own().map(|own| &own.usage),
+            Scope::All => Some(&owned.all),
+            Scope::Other => Some(&owned.other),
+        }
+    }
+
     pub fn used(&self, item: &Item) -> Option<Count> {
-        let usage = self.usage.as_ref()?.as_ref().ok()?;
-        estimate::calls(item, usage, &self.inventory, &self.plugin_skills)
+        let own = self.own()?;
+        estimate::calls(item, &own.usage, &self.inventory, &self.plugin_skills)
+    }
+
+    /// The pruning alert for the open profile, with its unsaved changes.
+    pub fn prune_now(&self) -> Option<prune::Prune> {
+        let own = self.own()?;
+        let total = self.weigh(&self.profile_id)?.total();
+        let now = harnesser_core::util::now_unix();
+        Some(prune::prune(
+            &self.profile,
+            &self.inventory,
+            &self.plugin_skills,
+            self.mcp_weight,
+            total,
+            own,
+            now,
+        ))
     }
 
     fn usage_rows(&self) -> Vec<Row> {
-        let Some(Ok(usage)) = &self.usage else {
+        let Some(usage) = self.shown() else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -716,6 +769,12 @@ impl App<'_> {
             + differing(&rules(now), &rules(saved))
             + differing(&now.settings, &saved.settings)
             + differing(&now.agents, &saved.agents)
+            + now
+                .usage
+                .keep
+                .symmetric_difference(&saved.usage.keep)
+                .count()
+            + usize::from(now.usage.alert_percent != saved.usage.alert_percent)
     }
 }
 

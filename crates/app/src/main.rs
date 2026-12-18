@@ -399,8 +399,8 @@ fn run(raw: Vec<String>) -> Result<i32> {
             {
                 if alert.fires() {
                     eprintln!(
-                        "harn: {:.0}% of {id}'s prompt goes to things not used in {}. Open harn and press U.",
-                        alert.share,
+                        "harn: {} of {id}'s prompt goes to things not used in {}. Open harn and press U.",
+                        alert.percent(),
                         plural_days(alert.days)
                     );
                 }
@@ -1221,8 +1221,8 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         }
         let _ = writeln!(
             out,
-            "{:.0}% of the prompt (~{} tokens) goes to things not used in {}; alert above {}%.",
-            alert.share,
+            "{} of the prompt (~{} tokens) goes to things not used in {}; alert above {}%.",
+            alert.percent(),
             alert.tokens,
             plural_days(alert.days),
             alert.threshold

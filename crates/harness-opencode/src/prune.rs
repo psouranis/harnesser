@@ -29,14 +29,10 @@ pub struct Prune {
 }
 
 impl Prune {
-    /// The share as people read it: one decimal while it is small, so 2.2%
-    /// over a 2% limit does not read as "2%".
+    /// The share with one decimal, so 10.4% over a 10% limit does not read
+    /// as "10%".
     pub fn percent(&self) -> String {
-        if self.share < 10.0 {
-            format!("{:.1}%", self.share)
-        } else {
-            format!("{:.0}%", self.share)
-        }
+        format!("{:.1}%", self.share)
     }
 
     pub fn fires(&self) -> bool {
@@ -196,6 +192,17 @@ mod tests {
         assert!(result.percent().ends_with('%'));
         assert_eq!(result.days, 12);
         assert!(result.fires());
+    }
+
+    #[test]
+    fn the_shown_share_is_above_the_limit_when_it_fires() {
+        let mut profile = Profile::default();
+        profile.usage.alert_percent = Some(10);
+        // ~10.3%: the heavy skill is unused, the total a little under 10x it.
+        let mut result = judge(&profile, &own(12, 20));
+        result.share = 10.4;
+        assert!(result.fires());
+        assert_eq!(result.percent(), "10.4%");
     }
 
     #[test]

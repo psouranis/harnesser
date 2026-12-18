@@ -30,20 +30,28 @@ const PROFILE = {profile}
 const FILE = {file}
 const seen = new Set()
 
+// Writes in the background, so a slow disk never holds up a session. A
+// failed write is tried again on the session's next step.
+async function write(id) {{
+  const line = JSON.stringify({{ session: id, profile: PROFILE, at: Math.floor(Date.now() / 1000) }})
+  await fs.promises.mkdir(path.dirname(FILE), {{ recursive: true }})
+  await fs.promises.appendFile(FILE, line + '\n')
+}}
+
 export default {{
   id: 'harnesser-session-tag',
   async setup(ctx) {{
-    if (process.env.{NO_TAG}) return
-    await ctx.session.hook('context', (event) => {{
-      try {{
-        const id = event?.sessionID
-        if (!id || seen.has(id)) return
-        seen.add(id)
-        fs.mkdirSync(path.dirname(FILE), {{ recursive: true }})
-        const line = JSON.stringify({{ session: id, profile: PROFILE, at: Math.floor(Date.now() / 1000) }})
-        fs.appendFileSync(FILE, line + '\n')
-      }} catch {{}}
-    }})
+    try {{
+      if (process.env.{NO_TAG}) return
+      await ctx.session.hook('context', (event) => {{
+        try {{
+          const id = event?.sessionID
+          if (!id || seen.has(id)) return
+          seen.add(id)
+          write(id).catch(() => seen.delete(id))
+        }} catch {{}}
+      }})
+    }} catch {{}}
   }},
 }}
 "#
@@ -99,11 +107,12 @@ pub fn load(state_dir: &Path) -> Tags {
         let Some(profile) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(&path) else {
+        // Bytes, so one torn line cannot hide the rest of the file.
+        let Ok(bytes) = fs::read(&path) else {
             continue;
         };
-        for line in text.lines() {
-            if let Ok(line) = serde_json::from_str::<Line>(line) {
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if let Ok(line) = serde_json::from_slice::<Line>(line) {
                 tags.entry(line.session)
                     .or_default()
                     .push((line.at, profile.to_string()));
@@ -133,7 +142,7 @@ mod tests {
         let text = plugin("le\"an", Path::new("/state/sessions/le\"an.jsonl"));
         assert!(text.contains(r#"const PROFILE = "le\"an""#), "{text}");
         assert!(text.contains(r#"/state/sessions/le\"an.jsonl""#), "{text}");
-        for needle in [NO_TAG, "sessionID", "appendFileSync", "catch {}"] {
+        for needle in [NO_TAG, "sessionID", "appendFile", "catch {}"] {
             assert!(text.contains(needle), "{needle}");
         }
     }
@@ -175,6 +184,79 @@ mod tests {
         assert_eq!(lines[0]["session"], "s1");
         assert_eq!(lines[1]["profile"], "lean");
         assert!(lines[1]["at"].as_u64().unwrap() > 1_700_000_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn node(dir: &Path, driver: &str) -> bool {
+        Command::new("node")
+            .args(["--input-type=module", "-e", driver])
+            .arg(dir.join("plugin.mjs"))
+            .env_remove(NO_TAG)
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn setup_never_throws_without_a_session_api() {
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = temp("nosession");
+        fs::write(dir.join("plugin.mjs"), plugin("lean", &dir.join("x.jsonl"))).unwrap();
+        let driver = r#"
+            const { default: plugin } = await import(process.argv[1])
+            await plugin.setup({})
+            await plugin.setup({ session: { hook: async () => { throw new Error('no') } } })
+        "#;
+        assert!(node(&dir, driver));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_append_is_retried_on_the_next_step() {
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = temp("retry");
+        let blocker = dir.join("out");
+        let file = blocker.join("lean.jsonl");
+        fs::write(dir.join("plugin.mjs"), plugin("lean", &file)).unwrap();
+        // `out` starts as a file, so the first append cannot create its folder.
+        fs::write(&blocker, "").unwrap();
+        let driver = format!(
+            r#"
+            import fs from 'node:fs'
+            const {{ default: plugin }} = await import(process.argv[1])
+            let hook
+            await plugin.setup({{ session: {{ hook: async (_, f) => {{ hook = f }} }} }})
+            const wait = () => new Promise((done) => setTimeout(done, 100))
+            const back = hook({{ sessionID: 's1' }})
+            if (back && typeof back.then === 'function') throw new Error('the hook waited')
+            await wait()
+            fs.rmSync({blocker})
+            hook({{ sessionID: 's1' }})
+            await wait()
+            hook({{ sessionID: 's1' }})
+            await wait()
+        "#,
+            blocker = serde_json::to_string(&blocker.display().to_string()).unwrap()
+        );
+        assert!(node(&dir, &driver));
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_torn_multibyte_line_loses_only_itself() {
+        let dir = temp("utf8");
+        fs::create_dir_all(dir.join("sessions")).unwrap();
+        let mut bytes = b"{\"session\":\"a\",\"at\":100}\n{\"session\":\"\xce".to_vec();
+        bytes.extend_from_slice(b"\n{\"session\":\"b\",\"at\":5}\n");
+        fs::write(dir.join("sessions/lean.jsonl"), bytes).unwrap();
+        let tags = load(&dir);
+        assert!(tags.is_tagged("a") && tags.is_tagged("b"));
         let _ = fs::remove_dir_all(&dir);
     }
 

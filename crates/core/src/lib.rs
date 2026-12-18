@@ -411,7 +411,6 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::*;
     use std::path::Path;
 
     struct Nothing;

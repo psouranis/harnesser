@@ -552,7 +552,8 @@ mod tests {
     /// known times after `T`.
     fn owned_database(name: &str) -> (PathBuf, crate::tags::Tags) {
         const T: u64 = NOW - 5 * DAY;
-        let path = std::env::temp_dir().join(format!("harn-owned-{name}-{}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("harn-owned-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let open = Connection::open(&path).unwrap();
         open.execute_batch(

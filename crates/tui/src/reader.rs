@@ -218,7 +218,7 @@ impl App<'_> {
         });
         let dir = pin
             .map(|pin| pin.dir.clone())
-            .or_else(|| crate::plugin_dir(item));
+            .or_else(|| harnesser_opencode::estimate::plugin_dir(item));
         pinned
             .or_else(|| {
                 let dir = dir.as_ref()?;
@@ -241,7 +241,7 @@ impl App<'_> {
                 return;
             }
         }
-        match crate::plugin_dir(item) {
+        match harnesser_opencode::estimate::plugin_dir(item) {
             Some(dir) => self.view_path(item.name.clone(), &dir),
             None => self.say(format!("{} is not installed yet", item.name)),
         }

@@ -1,9 +1,9 @@
 //! What the screens show: sections, rows, settings, and prompt weight.
 
 use crate::text;
-use crate::{App, PluginSkills};
+use crate::App;
 use harnesser_core::domain::{Inventory, Item, ItemKind, PermissionEffect, Profile, Source};
-use harnesser_opencode::context::Measurement;
+use harnesser_opencode::estimate::{self, PluginSkills};
 use harnesser_opencode::usage::{self, Count};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -94,11 +94,10 @@ impl Section {
     }
 }
 
-const HARNESS: usize = 0;
-const INSTRUCTIONS: usize = 1;
-pub const MCP: usize = 2;
-pub const SKILLS: usize = 3;
-const OTHER: usize = 4;
+pub use harnesser_opencode::estimate::{
+    segment_of, split, Weight, HARNESS, INSTRUCTIONS, MCP, OTHER, SKILLS,
+};
+
 pub const SEGMENTS: [&str; 5] = [
     "harness",
     "instructions",
@@ -360,64 +359,6 @@ pub fn agent_facts(item: &Item) -> (&'static str, Option<String>) {
     (mode, field("model "))
 }
 
-/// Tokens of one skill list entry. OpenCode counts four characters per token
-/// of `{"id":…,"name":…,"description":…},`.
-pub fn entry_tokens(id: &str, name: &str, description: &str) -> u64 {
-    const WRAPPING: usize = 36;
-    let length = |text: &str| text.chars().count();
-    (WRAPPING + length(id) + length(name) + length(description)).div_ceil(4) as u64
-}
-
-/// Shortened skills send at most 180 characters of description.
-fn skill_weight(item: &Item, profile: &Profile) -> u64 {
-    let mut text = item
-        .description
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if profile.short_skills.contains(&item.id)
-        && matches!(item.source, Source::Global | Source::Profile)
-    {
-        text = text.chars().take(180).collect();
-    }
-    entry_tokens(&item.id, &item.name, &text)
-}
-
-/// Splits a measurement into the five bar segments.
-pub fn split(measured: &Measurement) -> [f64; 5] {
-    let mut out = [0.0; 5];
-    for (title, tokens) in &measured.parts {
-        if let Some(segment) = segment_of(title) {
-            out[segment] += *tokens as f64;
-        }
-    }
-    let known: f64 = out.iter().sum();
-    out[OTHER] = (measured.measured_prompt as f64 - known).max(0.0);
-    out
-}
-
-fn segment_of(title: &str) -> Option<usize> {
-    if title.starts_with("mcp-guidance") {
-        Some(MCP)
-    } else if title.starts_with("skill-guidance") {
-        Some(SKILLS)
-    } else if title.starts_with('/') && title.ends_with(".md") {
-        Some(INSTRUCTIONS)
-    } else if title.starts_with("codemode")
-        || [
-            "Base harness prompt",
-            "Model identity",
-            "date",
-            "environment",
-        ]
-        .contains(&title)
-    {
-        Some(HARNESS)
-    } else {
-        None
-    }
-}
-
 fn part_text(title: &str) -> (String, String) {
     if title.starts_with('/') {
         // Two files can share a name, so keep the folder.
@@ -446,20 +387,6 @@ fn part_text(title: &str) -> (String, String) {
     (name.to_string(), about.to_string())
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Weight {
-    pub segments: [f64; 5],
-    /// Changed since it was measured, so the number is an estimate.
-    pub estimated: bool,
-    pub change: i64,
-}
-
-impl Weight {
-    pub fn total(&self) -> u64 {
-        self.segments.iter().sum::<f64>().round() as u64
-    }
-}
-
 impl App<'_> {
     pub fn working(&self, id: &str) -> Option<&Profile> {
         if id == self.profile_id {
@@ -482,50 +409,14 @@ impl App<'_> {
     }
 
     fn weight_in(&self, item: &Item, profile: &Profile, skills: &PluginSkills) -> Option<u64> {
-        match item.kind {
-            ItemKind::Skill => Some(skill_weight(item, profile)),
-            ItemKind::Mcp => self.mcp_weight,
-            ItemKind::Plugin => skills.get(&item.id).map(|(_, tokens)| *tokens),
-            _ => None,
-        }
+        estimate::weight(item, profile, skills, self.mcp_weight)
     }
 
     /// How much agents used an item. `None` when that cannot be known; zero
     /// calls means it was available to count and nothing used it.
     pub fn used(&self, item: &Item) -> Option<Count> {
         let usage = self.usage.as_ref()?.as_ref().ok()?;
-        let skill = |id: &str| {
-            let mut all = usage.skills.iter();
-            all.find(|(name, _)| name.eq_ignore_ascii_case(id))
-                .map(|(_, count)| count)
-        };
-        let count = match item.kind {
-            ItemKind::Skill => skill(&item.id).or_else(|| skill(&item.name)).cloned(),
-            ItemKind::Mcp => {
-                let servers: Vec<&str> = self
-                    .inventory
-                    .of_kind(ItemKind::Mcp)
-                    .map(|server| server.id.as_str())
-                    .collect();
-                usage.server(&item.id, &servers)
-            }
-            ItemKind::Tool => usage.tools.get(&item.id).cloned(),
-            // Sessions do not say which primary agent ran them.
-            ItemKind::Agent => return usage.agents.get(&item.id).cloned(),
-            ItemKind::Command => return None,
-            ItemKind::Plugin => {
-                let (skills, _) = self.plugin_skills.get(&item.id)?;
-                skills.iter().filter_map(|id| skill(id)).fold(
-                    None,
-                    |total: Option<Count>, count| {
-                        let mut total = total.unwrap_or_default();
-                        total.add(count);
-                        Some(total)
-                    },
-                )
-            }
-        };
-        Some(count.unwrap_or_default())
+        estimate::calls(item, usage, &self.inventory, &self.plugin_skills)
     }
 
     fn usage_rows(&self) -> Vec<Row> {
@@ -565,59 +456,24 @@ impl App<'_> {
         let measured = self.measures.get(id)?;
         let profile = self.working(id)?;
         let (inventory, skills) = self.world(id)?;
-        let before = Profile {
-            disabled: measured
-                .disabled
-                .as_ref()
-                .or(self.baseline.get(id))?
-                .clone(),
-            ..Default::default()
-        };
-        let mut segments = split(measured);
-        let mut change = 0;
-        for item in &inventory.items {
-            let Some(tokens) = self.weight_in(item, profile, skills) else {
-                continue;
-            };
-            // Plugins weigh what their bundled skills add to the skill list.
-            let segment = if item.kind == ItemKind::Mcp {
-                MCP
-            } else {
-                SKILLS
-            };
-            let was = !before.item_disabled(item);
-            let delta = match (was, !profile.item_disabled(item)) {
-                (true, false) => -(tokens as f64),
-                (false, true) => tokens as f64,
-                _ => continue,
-            };
-            let next = (segments[segment] + delta).max(0.0);
-            change += (next - segments[segment]).round() as i64;
-            segments[segment] = next;
-        }
-        Some(Weight {
-            segments,
-            estimated: change != 0,
-            change,
-        })
+        let before = measured.disabled.as_ref().or(self.baseline.get(id))?;
+        Some(estimate::weigh(
+            measured,
+            before,
+            profile,
+            inventory,
+            skills,
+            self.mcp_weight,
+        ))
     }
 
-    /// Guidance tokens of one MCP server, averaged from a profile that was
-    /// measured with servers on.
+    /// Guidance tokens of one MCP server, from a profile that was measured
+    /// with servers on.
     pub fn measure_mcp(&self) -> Option<u64> {
-        self.measures
-            .iter()
-            .filter_map(|(id, measured)| {
-                let off = measured.disabled.as_ref().or(self.baseline.get(id))?;
-                let (inventory, _) = self.world(id)?;
-                let on = inventory
-                    .of_kind(ItemKind::Mcp)
-                    .filter(|item| !off.is_disabled(ItemKind::Mcp, &item.id))
-                    .count() as f64;
-                let tokens = split(measured)[MCP];
-                (tokens > 0.0 && on > 0.0).then(|| (tokens / on).round() as u64)
-            })
-            .max()
+        estimate::mcp_weight(self.measures.iter().filter_map(|(id, measured)| {
+            let off = measured.disabled.as_ref().or(self.baseline.get(id))?;
+            Some((measured, off, self.world(id)?.0))
+        }))
     }
 
     pub fn rows(&self) -> Vec<Row> {

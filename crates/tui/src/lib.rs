@@ -136,8 +136,7 @@ struct AddForm {
     error: String,
 }
 
-/// The skills each plugin adds to the prompt, and their tokens.
-type PluginSkills = HashMap<String, (Vec<String>, u64)>;
+use harnesser_opencode::estimate::{plugin_dir, plugin_skills, PluginSkills};
 
 /// What another profile can use, for its tab cost and unsaved changes.
 #[derive(Default)]
@@ -1424,37 +1423,6 @@ fn overlay_kind(kind: ItemKind) -> Option<OverlayKind> {
         ItemKind::Mcp => Some(OverlayKind::Mcp),
         ItemKind::Tool => None,
     }
-}
-
-/// Skills each plugin adds to the prompt, and their tokens.
-fn plugin_skills(profile: &Profile, inventory: &Inventory) -> PluginSkills {
-    inventory
-        .of_kind(ItemKind::Plugin)
-        .filter_map(|item| {
-            let pin = profile.plugins.iter().find(|pin| pin.name == item.name);
-            let dir = pin
-                .map(|pin| pin.dir.clone())
-                .or_else(|| plugin_dir(item))?;
-            // A catalog skill with the same name is already counted.
-            let skills: Vec<(String, u64)> = harnesser_opencode::packages::skills(&dir)
-                .into_iter()
-                .filter(|(id, _)| inventory.find(ItemKind::Skill, id).is_none())
-                .map(|(id, about)| {
-                    let tokens = model::entry_tokens(&id, &id, &about);
-                    (id, tokens)
-                })
-                .collect();
-            let tokens = skills.iter().map(|(_, tokens)| tokens).sum();
-            let ids: Vec<String> = skills.into_iter().map(|(id, _)| id).collect();
-            (!ids.is_empty()).then(|| (item.id.clone(), (ids, tokens)))
-        })
-        .collect()
-}
-
-fn plugin_dir(item: &harnesser_core::domain::Item) -> Option<PathBuf> {
-    item.path
-        .clone()
-        .or_else(|| harnesser_opencode::packages::find(&item.name).map(|package| package.dir))
 }
 
 /// `opencode.json` and `opencode.jsonc` as OpenCode sees them together.

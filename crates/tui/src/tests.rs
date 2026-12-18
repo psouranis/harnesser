@@ -826,7 +826,7 @@ fn plugins_cost_what_their_skills_add() {
         }
     }
     app.refresh_plugin_skills();
-    let expected = model::entry_tokens("extra", "extra", &"x".repeat(360));
+    let expected = harnesser_opencode::estimate::entry_tokens("extra", "extra", &"x".repeat(360));
     assert_eq!(app.plugin_skills["plug"], (vec!["extra".into()], expected));
     app.go(Section::Plugins);
     press(&mut app, " ");

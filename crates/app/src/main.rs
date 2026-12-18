@@ -3,7 +3,7 @@ use harnesser_core::folders;
 use harnesser_core::ports::{ApplyMode, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
-use harnesser_opencode::{context, usage, OpenCodeHarness};
+use harnesser_opencode::{context, prune, usage, OpenCodeHarness};
 use serde::Serialize;
 use serde_json::Value;
 mod eval;
@@ -394,6 +394,17 @@ fn run(raw: Vec<String>) -> Result<i32> {
             } else {
                 linked_profile(&core, directory.as_deref())?
             };
+            // A nudge only: an error here must never stop a launch.
+            if let Ok(Some(alert)) = prune::alert_for(&core, &id, harnesser_core::util::now_unix())
+            {
+                if alert.fires() {
+                    eprintln!(
+                        "harn: {:.0}% of {id}'s prompt goes to things not used in {}. Open harn and press U.",
+                        alert.share,
+                        plural_days(alert.days)
+                    );
+                }
+            }
             core.launch(
                 &id,
                 LaunchRequest {
@@ -737,7 +748,7 @@ fn flag_present(args: &[String], flag: &str) -> bool {
 }
 
 fn positional_args(args: &[String]) -> Vec<String> {
-    const VALUE_FLAGS: &[&str] = &["--profile", "--name", "--from", "--days"];
+    const VALUE_FLAGS: &[&str] = &["--profile", "--name", "--from", "--days", "--alert"];
     let mut out = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -1072,6 +1083,13 @@ fn show(text: &str) {
     let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
+fn plural_days(days: u64) -> String {
+    match days {
+        1 => "1 day".to_string(),
+        days => format!("{days} days"),
+    }
+}
+
 /// `harn usage`: what agents used, or the latest calls of one thing.
 fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     use std::fmt::Write as _;
@@ -1085,7 +1103,36 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
             .ok_or_else(|| Error::InvalidInput("--days takes 1 to 3650".into()))?,
         None => 30,
     };
-    let found = usage::read(&database, days, now)?;
+    let profile = flag_value(rest, "--profile")?;
+    if let Some(id) = &profile {
+        let mut saved = core.profile(id)?;
+        if let Some(raw) = flag_value(rest, "--alert")? {
+            let percent: u8 = raw
+                .parse()
+                .ok()
+                .filter(|percent| *percent <= 100)
+                .ok_or_else(|| Error::InvalidInput("--alert takes 0 to 100".into()))?;
+            saved.usage.alert_percent = Some(percent);
+            core.save_profile(id, &saved)?;
+            match percent {
+                0 => println!("{id}: pruning alert off"),
+                percent => println!("{id}: warns above {percent}% unused"),
+            }
+            return Ok(0);
+        }
+    } else if flag_present(rest, "--alert") {
+        return Err(Error::InvalidInput("--alert needs --profile <id>".into()));
+    }
+    let tags = harnesser_opencode::tags::load(&core.roots().state_dir);
+    let owned = usage::read_owned(&database, days, now, &tags)?;
+    let found = match &profile {
+        Some(id) => owned
+            .profiles
+            .get(id)
+            .map(|own| own.usage.clone())
+            .unwrap_or_default(),
+        None => owned.all.clone(),
+    };
     if let Some(name) = positional_args(rest).first() {
         let kind = if found.tools.contains_key(name) {
             usage::Kind::Tool
@@ -1119,16 +1166,77 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         }
         return Ok(0);
     }
+    let alert = match &profile {
+        Some(id) => prune::alert_for(core, id, now)?,
+        None => None,
+    };
     if json {
-        print_json(&found, vec![])?;
+        let alert = alert.as_ref().map(|alert| {
+            serde_json::json!({
+                "threshold": alert.threshold,
+                "share": alert.share,
+                "tokens": alert.tokens,
+                "days": alert.days,
+                "ready": alert.ready,
+                "fires": alert.fires(),
+                "unused": alert.items.iter().map(|(item, tokens)| {
+                    serde_json::json!({ "id": item.id, "kind": item.kind, "tokens": tokens })
+                }).collect::<Vec<_>>(),
+            })
+        });
+        print_json(
+            &serde_json::json!({ "usage": found, "alert": alert }),
+            vec![],
+        )?;
         return Ok(0);
     }
     let mut out = String::new();
+    let whose = match &profile {
+        Some(id) => format!(" in {id}"),
+        None => String::new(),
+    };
     let _ = writeln!(
         out,
-        "{} tool calls in {} sessions, last {} days",
-        found.calls, found.sessions, found.days
+        "{} tool calls in {} sessions{whose}, last {}",
+        found.calls,
+        found.sessions,
+        plural_days(found.days)
     );
+    if let (Some(id), None) = (&profile, &alert) {
+        let _ = writeln!(
+            out,
+            "No alert: {id} has no tagged sessions yet or was never measured."
+        );
+    }
+    if let Some(alert) = &alert {
+        if !alert.ready {
+            let _ = writeln!(
+                out,
+                "Collecting, {} of {} days. The alert waits for {} days and {} sessions.",
+                alert.collected_days.min(prune::READY_DAYS),
+                prune::READY_DAYS,
+                prune::READY_DAYS,
+                prune::READY_SESSIONS
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{:.0}% of the prompt (~{} tokens) goes to things not used in {}; alert above {}%.",
+            alert.share,
+            alert.tokens,
+            plural_days(alert.days),
+            alert.threshold
+        );
+        for (item, tokens) in &alert.items {
+            let _ = writeln!(
+                out,
+                "  {:<32} {:>7}  {}",
+                item.id,
+                tokens,
+                item.kind.singular()
+            );
+        }
+    }
     for (title, group) in [
         ("tools", &found.tools),
         ("from Code Mode", &found.code_mode),
@@ -1552,7 +1660,10 @@ usage:
                                     exact assembled prompt for one agent
   harn launch [id] [dir] [-- args]  launch a profile, by default the folder's own
   harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
-  harn usage [name] [--days <n>]    what agents used, or the latest calls of one tool
+  harn usage [name] [--days <n>] [--profile <id>]
+                                    what agents used, or the latest calls of one tool
+  harn usage --profile <id> --alert <percent>
+                                    warn when unused things pass this share (0: off)
   harn prompt [session] [--base|--raw]   show assembled prompt (default: latest session)
   harn verify [profile]            run one real turn and check the profile's prompt
   harn context [profile]             measure the assembled context tokens

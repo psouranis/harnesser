@@ -13,6 +13,7 @@ mod plan;
 mod policy;
 pub mod preview;
 pub mod prompt;
+pub mod prune;
 mod remove;
 mod scan;
 pub mod sources;

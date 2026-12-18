@@ -261,28 +261,45 @@ once you measure again. Skills and plugins are listed heaviest first.
 
 ### Usage
 
-The `used` column beside the token cost says how often agents loaded a skill or
-called a server lately, up to 30 days back. A skill that costs tokens and shows
-`0` is a candidate to turn off.
+Every profile harn generates records which sessions run under it, so each
+profile has its own numbers. The `used` column beside the token cost says how
+often agents in this profile loaded a skill or called a server, up to 30 days
+back. A skill that costs tokens and shows `0` is a candidate to turn off.
 
-- `U` lists everything that is on but was not used, with what it costs. `Space`
-  switches a line, `Enter` applies it, and nothing is saved until `s`. Plugins
-  start as on, because they can do more than bring skills.
+- `U` lists everything that is on but was not used in this profile, with what
+  it costs. `Space` switches a line, `Enter` applies it, and nothing is saved
+  until `s`. Plugins start as on, because they can do more than bring skills.
+- `K` on a skill keeps it out of that count, for skills you start yourself
+  with `/`, which OpenCode does not record.
 - The Usage section lists tools, Code Mode calls, skills, and subagents, with
-  how many calls failed and a chart by day. `v` shows the latest calls.
+  how many calls failed and a chart by day. `A` switches between this profile,
+  all profiles, and sessions no profile ran. `v` shows the latest calls.
+
+Counting starts with the first session a profile runs after this version, so
+a new profile shows no numbers at first. Older history, and sessions started
+without harn, appear under all profiles and no profile. harn's own runs
+(measuring, checks, previews and evals) are not counted.
 
 The numbers come from OpenCode's own session database, which harn only reads.
-They cover every profile together. Skills you start yourself with `/` are not
-recorded there, so keep the ones you know you use. Common secrets in commands
-are masked, but a list of commands can still be private: look before you share
-a screenshot.
+Common secrets in commands are masked, but a list of commands can still be
+private: look before you share a screenshot.
+
+### The pruning alert
+
+When too much of a profile's prompt goes to things nothing used in it, harn
+says so in the header and when `harn launch` starts it, for example
+`7.4% unused in 30 days. U prunes`. The default limit is 5%. A profile is
+judged only once it has 7 days and 10 sessions of its own; until then the
+header says how long it has been collecting.
 
 From the CLI:
 
 ```sh
-harn usage                  # everything, last 30 days
+harn usage                           # every profile, last 30 days
+harn usage --profile lean            # one profile, its unused share and items
+harn usage --profile lean --alert 8  # warn above 8%; 0 turns it off
 harn usage --days 7
-harn usage webfetch         # the latest 50 calls of one tool, skill or agent
+harn usage webfetch                  # the latest 50 calls of one tool, skill or agent
 ```
 
 ### Assets
@@ -443,7 +460,7 @@ Every command accepts `--json` for the protocol envelope described in
 | `harn apply <id> [--live] [--stdin-json]` | generate a profile's config directory |
 | `harn launch [id] [dir] [-- args]` | apply and launch OpenCode with a profile, by default the folder's own |
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
-| `harn usage [name] [--days <n>]` | what agents used, or the latest calls of one thing |
+| `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | what agents used, the latest calls of one thing, or a profile's pruning alert |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |

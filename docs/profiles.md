@@ -281,6 +281,19 @@ so it stays in the profile. Those skills are copied into the generated config
 with a one-line catalog description (bodies and resources untouched); the
 `lean` profile shortens every installed skill this way.
 
+## Usage alert
+
+```json
+{ "usage": { "alert_percent": 8, "keep": ["brainstorming"] } }
+```
+
+`alert_percent` is how much of the prompt may go to unused skills, MCP servers
+and plugin skills before harn warns (default 5, 0 turns it off). `keep` lists
+skills started by hand with `/`; they never count as unused. Set them with
+`harn usage --profile <id> --alert <n>` and `K` in the TUI. Update harn on
+every machine that reads the profile first: older versions refuse fields they
+do not know.
+
 ## Files
 
 ```

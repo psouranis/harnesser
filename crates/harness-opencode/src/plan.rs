@@ -434,7 +434,17 @@ pub fn build(
                 serde_json::Value::Object(serde_json::Map::new())
             };
             let extra = crate::jsonc::read_jsonc(&overlay_path)?;
+            let expected_plugins = if name == "cli.json" {
+                let mut expected = cli_plugins(&base);
+                expected.extend(cli_plugins(&extra));
+                expected
+            } else {
+                Vec::new()
+            };
             merge_value(&mut base, &extra);
+            if name == "cli.json" {
+                ensure_plugins_present(&expected_plugins, &base, &dest.join(name))?;
+            }
             let mut bytes = serde_json::to_vec_pretty(&base)?;
             bytes.push(b'\n');
             files.push(FilePlan {
@@ -490,6 +500,74 @@ pub fn build(
         overrides,
         warnings,
     })
+}
+
+/// Plugin entries declared in a generated cli.json.
+fn cli_plugins(value: &serde_json::Value) -> Vec<String> {
+    value
+        .get("plugins")
+        .and_then(serde_json::Value::as_array)
+        .map(|plugins| {
+            plugins
+                .iter()
+                .filter_map(|plugin| plugin.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn ensure_plugins_present(
+    expected: &[String],
+    generated: &serde_json::Value,
+    path: &Path,
+) -> Result<()> {
+    let present = cli_plugins(generated);
+    let missing: Vec<&str> = expected
+        .iter()
+        .map(String::as_str)
+        .filter(|plugin| !present.iter().any(|entry| entry == plugin))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "generated {} lost cli.json plugins: {}",
+            path.display(),
+            missing.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// Fails loudly if OpenCode rewrote the generated cli.json without its
+/// plugins while it was running.
+pub(crate) fn verify_cli_plugins(plan: &Plan) -> Result<()> {
+    let Some(file) = plan
+        .files
+        .iter()
+        .find(|file| file.path.file_name().and_then(|name| name.to_str()) == Some("cli.json"))
+    else {
+        return Ok(());
+    };
+    let expected = cli_plugins(&serde_json::from_slice::<serde_json::Value>(
+        &file.contents,
+    )?);
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let current = crate::jsonc::read_jsonc(&file.path)?;
+    let present = cli_plugins(&current);
+    let missing: Vec<&str> = expected
+        .iter()
+        .map(String::as_str)
+        .filter(|plugin| !present.iter().any(|entry| entry == plugin))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "{} lost cli.json plugins while OpenCode ran: {}; run `harn apply` before the next launch",
+            file.path.display(),
+            missing.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 fn merge_maps(
@@ -1133,5 +1211,65 @@ mod tests {
             .collect();
         assert!(!plugins.contains(&"./plugins/extra"), "{plugins:?}");
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn cli_json_keeps_plugins_and_verify_catches_removal() {
+        let temp = std::env::temp_dir().join(format!(
+            "harnesser-plan-cli-plugins-{}-{}",
+            std::process::id(),
+            harnesser_core::util::now_unix()
+        ));
+        let _ = fs::remove_dir_all(&temp);
+        let config = temp.join("catalog");
+        let overlay = temp.join("overlay");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&overlay).unwrap();
+        fs::write(
+            config.join("cli.json"),
+            r#"{"theme":"dark","plugins":["a","b"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            overlay.join("cli.json"),
+            r#"{"theme":"profile","plugins":["b","c"]}"#,
+        )
+        .unwrap();
+        let inventory = Inventory {
+            harness: "opencode".into(),
+            source_dir: config,
+            items: vec![],
+            warnings: vec![],
+        };
+        let dest = temp.join("generated");
+        let plan = build(&Profile::default(), &inventory, &dest, Some(&overlay)).unwrap();
+        let file = plan
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("cli.json"))
+            .expect("generated cli.json");
+        let cli: serde_json::Value = serde_json::from_slice(&file.contents).unwrap();
+        let plugins = cli_plugins(&cli);
+        assert_eq!(plugins, vec!["a", "b", "c"]);
+
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("cli.json"), &file.contents).unwrap();
+        verify_cli_plugins(&plan).unwrap();
+
+        fs::write(dest.join("cli.json"), r#"{"theme":"profile"}"#).unwrap();
+        let err = verify_cli_plugins(&plan).unwrap_err();
+        assert!(err.to_string().contains("lost cli.json plugins"), "{err}");
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn cli_plugin_guard_rejects_a_plugin_dropped_by_merge() {
+        let expected = vec!["a".to_string(), "b".to_string()];
+        let generated = serde_json::json!({"plugins": ["a"]});
+        let err = ensure_plugins_present(&expected, &generated, Path::new("cli.json")).unwrap_err();
+        assert!(
+            err.to_string().contains("lost cli.json plugins: b"),
+            "{err}"
+        );
     }
 }

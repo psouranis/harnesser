@@ -335,7 +335,9 @@ impl Core {
         let (_, _, plan) = self.plan_for(id, None)?;
         self.harness.apply(&plan, ApplyMode::Full)?;
         let spec = self.harness.launch_spec(&plan, &request)?;
-        self.spawn(id, spec)
+        let code = self.spawn(id, spec)?;
+        self.harness.verify_after_launch(&plan)?;
+        Ok(code)
     }
 
     fn spawn(&self, id: &str, spec: LaunchSpec) -> Result<i32> {

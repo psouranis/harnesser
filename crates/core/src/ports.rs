@@ -24,6 +24,11 @@ pub trait Harness: Send + Sync {
     ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
+    /// Runs after a launched app exits; fails loudly if it stripped generated
+    /// files that must stay intact.
+    fn verify_after_launch(&self, _plan: &Plan) -> Result<()> {
+        Ok(())
+    }
     fn remove(
         &self,
         config_dir: &std::path::Path,

@@ -57,6 +57,10 @@ impl Harness for OpenCodeHarness {
         launch::build(plan, request)
     }
 
+    fn verify_after_launch(&self, plan: &Plan) -> Result<()> {
+        plan::verify_cli_plugins(plan)
+    }
+
     fn remove(&self, config_dir: &Path, item: &Item, backup_dir: &Path) -> Result<RemovalReport> {
         remove::remove(config_dir, item, backup_dir)
     }

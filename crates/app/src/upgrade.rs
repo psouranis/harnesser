@@ -71,7 +71,7 @@ pub fn run(args: &[String]) -> Result<Report> {
     }
     if homebrew_managed(&path) {
         return Err(Error::InvalidInput(format!(
-            "harn at {} is managed by Homebrew; run `brew upgrade harn` instead",
+            "harn at {} came from Homebrew, which no longer ships harn; run `brew uninstall harn`, then install with https://raw.githubusercontent.com/psouranis/harnesser/main/install.sh",
             path.display()
         )));
     }

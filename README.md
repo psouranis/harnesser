@@ -10,17 +10,9 @@ binary: `harn`.
 
 ## Install
 
-Homebrew:
-
-```sh
-brew install psouranis/tap/harn
-brew upgrade harn
-```
-
-Shell installer:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/psouranis/harnesser/main/install.sh | sh
+harn upgrade          # later, to update
 ```
 
 From source:

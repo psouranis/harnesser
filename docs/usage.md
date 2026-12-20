@@ -10,17 +10,6 @@ materialized from a machine-owned catalog into an isolated config directory.
 Prebuilt binaries target Linux x86_64 and are statically linked. Building from
 source needs Linux and Rust 1.80+ or newer.
 
-Homebrew:
-
-```sh
-brew install psouranis/tap/harn
-brew upgrade harn
-```
-
-The formula installs the binary plus example profiles in its `pkgshare`. If
-`~/.config/harnesser/profiles` does not exist yet, copy them:
-`cp -R "$(brew --prefix)/opt/harn/share/harn/profiles" ~/.config/harnesser/profiles`.
-
 Shell installer:
 
 ```sh
@@ -43,8 +32,8 @@ harn upgrade --force          # reinstall the current version
 ```
 
 `harn upgrade` verifies the release SHA-256, checks that the downloaded binary
-runs, and replaces the current executable atomically. Homebrew installs remain
-managed by Homebrew; use `brew upgrade harn` there.
+runs, and replaces the current executable atomically. Homebrew no longer ships
+harn: if yours came from there, `brew uninstall harn` and use the installer.
 
 From a checkout:
 

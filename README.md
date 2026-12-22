@@ -1,12 +1,8 @@
-<img src="docs/icon.svg" width="72" align="left" hspace="14" alt="harn board wave icon">
-
-# Harnesser
+# Harn
 
 Give every task an OpenCode profile: agents, commands, skills, plugins, MCP
 servers, and built-in tools, toggled per profile and launched isolated. One
 binary: `harn`.
-
-<br clear="left">
 
 ![harn board overview](docs/screenshots/board-overview.png)
 

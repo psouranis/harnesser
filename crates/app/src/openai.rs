@@ -6,7 +6,7 @@
 //! chat to a harness session and persists under the harn state directory.
 
 use harnesser_core::domain::{ItemKind, Source};
-use harnesser_core::ports::{ApplyMode, Capability, ChatDelta, ChatRequest, ChatUsage};
+use harnesser_core::ports::{ApplyMode, Capability, ChatDelta, ChatDiff, ChatRequest, ChatUsage};
 use harnesser_core::util::atomic_write;
 use harnesser_core::{Core, Error, Result};
 use serde_json::{json, Value};
@@ -607,16 +607,19 @@ fn handle_chat(
         write_sse(stream, &role_chunk)?;
         let result = {
             let mut write_chunk = |delta: ChatDelta<'_>| -> Result<()> {
-                let delta_value = match delta {
-                    ChatDelta::Text(text) => json!({"content": text}),
-                    ChatDelta::Reasoning(text) => json!({"reasoning_content": text}),
+                let (field, text) = match delta {
+                    ChatDelta::Text(text) => ("content", text.to_string()),
+                    ChatDelta::Reasoning(text) => ("reasoning_content", text.to_string()),
+                    ChatDelta::Diff(diff) => ("content", render_diff(diff)),
                 };
+                let mut delta_value = serde_json::Map::new();
+                delta_value.insert(field.to_string(), json!(text));
                 let value = json!({
                     "id": id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": preset.id,
-                    "choices": [{"index": 0, "delta": delta_value, "finish_reason": null}]
+                    "choices": [{"index": 0, "delta": Value::Object(delta_value), "finish_reason": null}]
                 });
                 write_sse(stream, &value)
             };
@@ -685,7 +688,11 @@ fn handle_chat(
                 } else {
                     outcome.finish_reason.as_str()
                 };
-                let mut message = json!({"role": "assistant", "content": outcome.text});
+                let mut content = outcome.text.clone();
+                for diff in &outcome.diffs {
+                    content.push_str(&render_diff(diff));
+                }
+                let mut message = json!({"role": "assistant", "content": content});
                 if !outcome.reasoning.is_empty() {
                     message["reasoning_content"] = json!(outcome.reasoning);
                 }
@@ -716,6 +723,39 @@ fn handle_chat(
             }
         }
     }
+}
+
+fn render_diff(diff: &ChatDiff) -> String {
+    let title = match diff.status.as_str() {
+        "added" => "Added",
+        "deleted" => "Deleted",
+        "written" => "Written",
+        _ => "Changed",
+    };
+    let mut header = format!("**{title}:** `{}`", diff.file);
+    if diff.additions > 0 || diff.deletions > 0 {
+        header.push_str(&format!(" (+{} -{})", diff.additions, diff.deletions));
+    }
+    let patch = truncate_diff(&diff.patch);
+    let fence = if patch.contains("```") { "~~~~" } else { "```" };
+    format!("\n\n{header}\n\n{fence}diff\n{patch}\n{fence}\n")
+}
+
+fn truncate_diff(patch: &str) -> String {
+    const MAX_LINES: usize = 400;
+    const MAX_BYTES: usize = 20_000;
+    let mut out = String::new();
+    let mut bytes = 0usize;
+    for (index, line) in patch.trim_end().lines().enumerate() {
+        if index >= MAX_LINES || bytes + line.len() + 1 > MAX_BYTES {
+            out.push_str("... (diff truncated)");
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        bytes += line.len() + 1;
+    }
+    out.trim_end().to_string()
 }
 
 fn write_sse(stream: &mut TcpStream, value: &Value) -> Result<()> {
@@ -1320,9 +1360,18 @@ mod tests {
             on_delta(ChatDelta::Reasoning("thinking"))?;
             on_delta(ChatDelta::Text("hello"))?;
             on_delta(ChatDelta::Text(" world"))?;
+            let diff = ChatDiff {
+                file: "hello.txt".into(),
+                patch: "@@ -0,0 +1 @@\n+hello".into(),
+                status: "added".into(),
+                additions: 1,
+                deletions: 0,
+            };
+            on_delta(ChatDelta::Diff(&diff))?;
             Ok(ChatOutcome {
                 text: "hello world".into(),
                 reasoning: "thinking".into(),
+                diffs: vec![diff],
                 session_id: Some("ses_test".into()),
                 usage: ChatUsage {
                     input: 12,
@@ -1475,7 +1524,18 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         let body_text = response.split("\r\n\r\n").nth(1).unwrap();
         let parsed: Value = serde_json::from_str(body_text).unwrap();
-        assert_eq!(parsed["choices"][0]["message"]["content"], "hello world");
+        assert!(parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("hello world"));
+        assert!(parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("**Added:** `hello.txt` (+1 -0)"));
+        assert!(parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("```diff\n@@ -0,0 +1 @@\n+hello\n```"));
         assert_eq!(
             parsed["choices"][0]["message"]["reasoning_content"],
             "thinking"
@@ -1549,6 +1609,14 @@ mod tests {
         );
         assert!(response.contains("\"content\":\"hello\""), "{response}");
         assert!(response.contains("\"content\":\" world\""), "{response}");
+        assert!(
+            response.contains("**Added:** `hello.txt` (+1 -0)"),
+            "{response}"
+        );
+        assert!(
+            response.contains("```diff\\n@@ -0,0 +1 @@\\n+hello\\n```"),
+            "{response}"
+        );
         assert!(
             response.contains("\"finish_reason\":\"stop\""),
             "{response}"

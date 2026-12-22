@@ -192,11 +192,22 @@ pub struct ChatRequest {
     pub timeout: Duration,
 }
 
+/// One file change reported by a harness, ready for a frontend to render.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChatDiff {
+    pub file: String,
+    pub patch: String,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
 /// One streamed piece of an assistant turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChatDelta<'a> {
     Text(&'a str),
     Reasoning(&'a str),
+    Diff(&'a ChatDiff),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -211,6 +222,7 @@ pub struct ChatUsage {
 pub struct ChatOutcome {
     pub text: String,
     pub reasoning: String,
+    pub diffs: Vec<ChatDiff>,
     pub session_id: Option<String>,
     pub usage: ChatUsage,
     pub finish_reason: String,

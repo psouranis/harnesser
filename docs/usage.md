@@ -609,10 +609,19 @@ harness logic, model credentials or agent selection:
   `info.meta.tags` (harness, profile, agent, agent mode and model provider) so
   the model picker can show and filter what each preset is;
 - `stream: true` returns OpenAI chat-completion chunks over SSE as OpenCode
-  emits them: `delta.content` for answer text and `delta.reasoning_content`
-  for live thinking/reasoning; otherwise a JSON completion includes
-  `message.reasoning_content` when the model reasoned. Usage tokens come from
+  emits them: `delta.content` for answer text, `delta.reasoning_content` for
+  live thinking/reasoning, and rendered Markdown blocks for file diffs;
+  otherwise a JSON completion includes `message.reasoning_content` and any
+  diff blocks when the model reasoned/changed files. Usage tokens come from
   the harness's step events;
+- when a harness asks a question (OpenCode's `question` tool/form), the
+  prompt, field description and recommended options are rendered into chat
+  content and the turn finishes there; the user's next chat message is
+  posted back as the form answer and resumes the same harness turn;
+- file changes from tool results stream as Markdown diff blocks
+  (`**Written:**`, `**Added:**`, `**Changed:**`, `**Deleted:**` with
+  `+N -M`); writes without diff metadata get an added-file diff from the
+  tool input. Gateway rendering caps a patch at 400 lines / 20 KB;
 - workspace selection is fixed by `--workspace` (default: current directory),
   and each turn is bounded by `--timeout` seconds (or
   `HARNESSER_OPENAI_TIMEOUT_SECONDS`, default 600).

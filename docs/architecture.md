@@ -49,7 +49,7 @@ selects one per profile (`profile.harness`); profile-less operations use the
 first registered/default adapter. A second harness is a new adapter crate
 registered with `Core::with_harnesses`, not a fork of the core. OpenCode
 implements all capabilities, including `Chat` (server session API + streamed
-text/reasoning deltas); Pi implements basic profile lifecycle
+text/reasoning/diff deltas and question forms); Pi implements basic profile lifecycle
 (scan/plan/apply/launch) for AGENTS.md, skills and prompt templates, and
 declares the OpenCode-specific capabilities (chat, usage, context, verify,
 eval, overlay, packages, source) unsupported. App/TUI commands that call those

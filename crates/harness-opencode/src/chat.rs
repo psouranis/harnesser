@@ -7,12 +7,14 @@
 //! no server is configured locally, a private loopback server is started for
 //! the turn and stopped afterwards.
 
-use harnesser_core::ports::{ChatDelta, ChatOutcome, ChatRequest, ChatUsage};
+use harnesser_core::ports::{ChatDelta, ChatDiff, ChatOutcome, ChatRequest, ChatUsage};
 use harnesser_core::{Error, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -252,21 +254,26 @@ fn run_against(
         .ok_or_else(|| Error::InvalidInput("opencode session response has no id".into()))?
         .to_string();
 
+    let pending_forms = pending_forms(endpoint, &session_id, deadline)?;
     let mut sse = endpoint.open_events(deadline)?;
     sse.wait_connected(deadline)?;
 
-    let prompt_path = format!("/api/session/{session_id}/prompt");
-    let (status, bytes) = endpoint.request(
-        "POST",
-        &prompt_path,
-        Some(&json!({"text": request.prompt})),
-        deadline,
-    )?;
-    if status != 200 {
-        return Err(http_error("send prompt", status, &bytes));
+    if let Some(form) = pending_forms.first() {
+        reply_to_form(endpoint, &session_id, form, &request.prompt, deadline)?;
+    } else {
+        let prompt_path = format!("/api/session/{session_id}/prompt");
+        let (status, bytes) = endpoint.request(
+            "POST",
+            &prompt_path,
+            Some(&json!({"text": request.prompt})),
+            deadline,
+        )?;
+        if status != 200 {
+            return Err(http_error("send prompt", status, &bytes));
+        }
     }
 
-    let mut state = TurnState::new(session_id.clone());
+    let mut state = TurnState::new(session_id.clone(), workspace.clone());
     let mut failure: Option<Error> = None;
     loop {
         let event = match sse.next_event(deadline) {
@@ -284,7 +291,7 @@ fn run_against(
         };
         match state.handle_event(&event, on_delta) {
             Ok(TurnProgress::Continue) => {}
-            Ok(TurnProgress::Finished) => break,
+            Ok(TurnProgress::Finished) | Ok(TurnProgress::Question) => break,
             Ok(TurnProgress::Failed(err)) => {
                 failure = Some(err);
                 break;
@@ -306,6 +313,164 @@ fn run_against(
         return Err(err);
     }
     Ok(state.into_outcome())
+}
+
+fn pending_forms(endpoint: &Endpoint, session_id: &str, deadline: Instant) -> Result<Vec<Value>> {
+    let path = format!("/api/session/{session_id}/form");
+    let (status, bytes) = endpoint.request("GET", &path, None, deadline)?;
+    if status != 200 {
+        return Err(http_error("list forms", status, &bytes));
+    }
+    let value: Value = serde_json::from_slice(&bytes)?;
+    Ok(value
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn reply_to_form(
+    endpoint: &Endpoint,
+    session_id: &str,
+    form: &Value,
+    text: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let form_id = form
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::InvalidInput("opencode form has no id".into()))?;
+    let answer = form_answer(form, text)?;
+    let path = format!("/api/session/{session_id}/form/{form_id}/reply");
+    let (status, bytes) =
+        endpoint.request("POST", &path, Some(&json!({"answer": answer})), deadline)?;
+    if !(200..300).contains(&status) {
+        return Err(http_error("reply to question", status, &bytes));
+    }
+    Ok(())
+}
+
+fn form_answer(form: &Value, text: &str) -> Result<Value> {
+    let fields = form
+        .get("fields")
+        .and_then(Value::as_array)
+        .filter(|fields| !fields.is_empty())
+        .ok_or_else(|| Error::InvalidInput("opencode form has no fields".into()))?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut answer = serde_json::Map::new();
+    for (index, field) in fields.iter().enumerate() {
+        let key = field
+            .get("key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::InvalidInput("opencode form field has no key".into()))?;
+        let value_text = if fields.len() > 1 && lines.len() == fields.len() {
+            lines[index]
+        } else {
+            text
+        };
+        answer.insert(key.to_string(), form_value(field, value_text));
+    }
+    Ok(Value::Object(answer))
+}
+
+fn form_value(field: &Value, text: &str) -> Value {
+    let trimmed = text.trim();
+    match field
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("string")
+    {
+        "boolean" => match trimmed.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "y" | "1" => json!(true),
+            "false" | "no" | "n" | "0" => json!(false),
+            _ => json!(text),
+        },
+        "number" => trimmed
+            .parse::<f64>()
+            .map(|number| json!(number))
+            .unwrap_or_else(|_| json!(text)),
+        "integer" => trimmed
+            .parse::<i64>()
+            .map(|number| json!(number))
+            .unwrap_or_else(|_| json!(text)),
+        "multiselect" => {
+            let values: Vec<Value> = text
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(|part| json!(part))
+                .collect();
+            json!(values)
+        }
+        _ => json!(text),
+    }
+}
+
+fn format_form_question(form: &Value) -> String {
+    let fields = form
+        .get("fields")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut lines = Vec::new();
+    if fields.len() > 1 {
+        lines.push(
+            "I need your input to continue (answer each question on its own line):".to_string(),
+        );
+    } else {
+        lines.push("I need your input to continue:".to_string());
+    }
+    for field in &fields {
+        lines.push(String::new());
+        let title = field
+            .get("title")
+            .and_then(Value::as_str)
+            .or_else(|| field.get("key").and_then(Value::as_str))
+            .unwrap_or("Question");
+        let mut line = format!("**{title}**");
+        if let Some(description) = field
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|description| !description.trim().is_empty())
+        {
+            line.push_str(" — ");
+            line.push_str(description.trim());
+        }
+        lines.push(line);
+        if let Some(options) = field.get("options").and_then(Value::as_array) {
+            for option in options {
+                let label = option
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .or_else(|| option.get("value").and_then(Value::as_str))
+                    .unwrap_or_default();
+                if label.is_empty() {
+                    continue;
+                }
+                let mut bullet = format!("- **{label}**");
+                if let Some(description) = option
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|description| !description.trim().is_empty())
+                {
+                    bullet.push_str(" — ");
+                    bullet.push_str(description.trim());
+                }
+                lines.push(bullet);
+            }
+        }
+    }
+    lines.push(String::new());
+    if fields.len() > 1 {
+        lines.push("Reply in this chat with one line per question.".to_string());
+    } else {
+        lines.push("Reply in this chat with your answer.".to_string());
+    }
+    lines.join("\n")
 }
 
 fn session_title(prompt: &str) -> String {
@@ -419,21 +584,26 @@ impl SseStream {
 enum TurnProgress {
     Continue,
     Finished,
+    Question,
     Failed(Error),
 }
 
 struct TurnState {
     session_id: String,
+    workspace: PathBuf,
     outcome: ChatOutcome,
     text_part: Option<(String, u64)>,
     reasoning_part: Option<(String, u64)>,
+    tool_names: HashMap<String, String>,
+    tool_inputs: HashMap<String, Value>,
     saw_step_end: bool,
 }
 
 impl TurnState {
-    fn new(session_id: String) -> Self {
+    fn new(session_id: String, workspace: PathBuf) -> Self {
         Self {
             session_id,
+            workspace,
             outcome: ChatOutcome {
                 session_id: None,
                 finish_reason: "stop".to_string(),
@@ -441,6 +611,8 @@ impl TurnState {
             },
             text_part: None,
             reasoning_part: None,
+            tool_names: HashMap::new(),
+            tool_inputs: HashMap::new(),
             saw_step_end: false,
         }
     }
@@ -460,6 +632,20 @@ impl TurnState {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let data = event.get("data").unwrap_or(&Value::Null);
+        if event_type == "form.created" {
+            let Some(form) = data.get("form") else {
+                return Ok(TurnProgress::Continue);
+            };
+            if form.get("sessionID").and_then(Value::as_str) != Some(self.session_id.as_str()) {
+                return Ok(TurnProgress::Continue);
+            }
+            if !self.outcome.text.is_empty() {
+                self.emit_text("\n\n", on_delta)?;
+            }
+            let question = format_form_question(form);
+            self.emit_text(&question, on_delta)?;
+            return Ok(TurnProgress::Question);
+        }
         if data.get("sessionID").and_then(Value::as_str) != Some(self.session_id.as_str()) {
             return Ok(TurnProgress::Continue);
         }
@@ -510,6 +696,55 @@ impl TurnState {
                             self.emit_reasoning(text, on_delta)?;
                         }
                     }
+                }
+            }
+            "session.tool.input.started" => {
+                if let (Some(id), Some(name)) = (
+                    data.get("id").and_then(Value::as_str),
+                    data.get("name").and_then(Value::as_str),
+                ) {
+                    self.tool_names.insert(id.to_string(), name.to_string());
+                }
+            }
+            "session.tool.called" => {
+                if let (Some(id), Some(input)) =
+                    (data.get("id").and_then(Value::as_str), data.get("input"))
+                {
+                    self.tool_inputs.insert(id.to_string(), input.clone());
+                }
+            }
+            "session.tool.success" => {
+                let id = data.get("id").and_then(Value::as_str);
+                let name = id.and_then(|id| self.tool_names.remove(id));
+                let input = id.and_then(|id| self.tool_inputs.remove(id));
+                let mut emitted = false;
+                if let Some(files) = data.pointer("/metadata/files").and_then(Value::as_array) {
+                    for file in files {
+                        if let Some(diff) = parse_tool_diff(file) {
+                            emitted = true;
+                            self.outcome.diffs.push(diff.clone());
+                            on_delta(ChatDelta::Diff(&diff))?;
+                        }
+                    }
+                }
+                let looks_written = input.as_ref().is_some_and(|input| {
+                    input.get("path").and_then(Value::as_str).is_some()
+                        && input.get("content").and_then(Value::as_str).is_some()
+                });
+                if !emitted && (name.as_deref() == Some("write") || looks_written) {
+                    if let Some(diff) = input
+                        .as_ref()
+                        .and_then(|input| parse_write_diff(input, &self.workspace))
+                    {
+                        self.outcome.diffs.push(diff.clone());
+                        on_delta(ChatDelta::Diff(&diff))?;
+                    }
+                }
+            }
+            "session.tool.failed" => {
+                if let Some(id) = data.get("id").and_then(Value::as_str) {
+                    self.tool_names.remove(id);
+                    self.tool_inputs.remove(id);
                 }
             }
             "session.step.ended" => {
@@ -591,6 +826,61 @@ impl TurnState {
         self.outcome.reasoning.push_str(chunk);
         on_delta(ChatDelta::Reasoning(chunk))
     }
+}
+
+fn parse_tool_diff(file: &Value) -> Option<ChatDiff> {
+    let path = file.get("file").and_then(Value::as_str)?.trim();
+    let patch = file.get("patch").and_then(Value::as_str)?.trim_end();
+    if path.is_empty() || patch.is_empty() {
+        return None;
+    }
+    Some(ChatDiff {
+        file: path.to_string(),
+        patch: patch.to_string(),
+        status: file
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("modified")
+            .to_string(),
+        additions: file.get("additions").and_then(Value::as_u64).unwrap_or(0),
+        deletions: file.get("deletions").and_then(Value::as_u64).unwrap_or(0),
+    })
+}
+
+fn parse_write_diff(input: &Value, workspace: &Path) -> Option<ChatDiff> {
+    let path = input.get("path").and_then(Value::as_str)?.trim();
+    let content = input.get("content").and_then(Value::as_str)?;
+    if path.is_empty() {
+        return None;
+    }
+    let file = Path::new(path);
+    let display = file
+        .strip_prefix(workspace)
+        .ok()
+        .and_then(|relative| relative.to_str())
+        .filter(|relative| !relative.is_empty())
+        .unwrap_or(path)
+        .to_string();
+    let lines: Vec<&str> = content.lines().collect();
+    let additions = lines.len() as u64;
+    let mut patch = format!("--- /dev/null\n+++ b/{display}\n");
+    if lines.is_empty() {
+        patch.push_str("@@ -0,0 +0,0 @@\n");
+    } else {
+        patch.push_str(&format!("@@ -0,0 +1,{additions} @@\n"));
+        for line in lines {
+            patch.push('+');
+            patch.push_str(line);
+            patch.push('\n');
+        }
+    }
+    Some(ChatDiff {
+        file: display,
+        patch: patch.trim_end().to_string(),
+        status: "written".to_string(),
+        additions,
+        deletions: 0,
+    })
 }
 
 fn part_key(data: &Value) -> (String, u64) {
@@ -938,7 +1228,7 @@ mod tests {
 
     #[test]
     fn streams_text_reasoning_and_usage_from_events() {
-        let mut state = TurnState::new("ses_1".into());
+        let mut state = TurnState::new("ses_1".into(), PathBuf::new());
         let mut deltas = Vec::new();
         let events = [
             json!({"type":"session.text.delta","data":{"sessionID":"ses_other","assistantMessageID":"m0","ordinal":0,"delta":"ignore"}}),
@@ -946,6 +1236,7 @@ mod tests {
             json!({"type":"session.reasoning.delta","data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"hard."}}),
             json!({"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"Hel"}}),
             json!({"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"lo"}}),
+            json!({"type":"session.tool.success","data":{"sessionID":"ses_1","id":"call_1","content":[],"metadata":{"files":[{"file":"note.txt","patch":"@@ -0,0 +1 @@\n+hi","status":"added","additions":1,"deletions":0}]}}}),
             json!({"type":"session.step.ended","data":{"sessionID":"ses_1","finish":"stop","cost":0.25,"tokens":{"input":10,"output":4,"reasoning":3}}}),
             json!({"type":"session.execution.succeeded","data":{"sessionID":"ses_1"}}),
         ];
@@ -956,6 +1247,7 @@ mod tests {
                     deltas.push(match delta {
                         ChatDelta::Text(text) => format!("t:{text}"),
                         ChatDelta::Reasoning(text) => format!("r:{text}"),
+                        ChatDelta::Diff(diff) => format!("d:{}", diff.file),
                     });
                     Ok(())
                 })
@@ -963,6 +1255,7 @@ mod tests {
             {
                 TurnProgress::Continue => {}
                 TurnProgress::Finished => finished = true,
+                TurnProgress::Question => panic!("unexpected question"),
                 TurnProgress::Failed(err) => panic!("{err}"),
             }
         }
@@ -975,12 +1268,51 @@ mod tests {
         assert_eq!(outcome.usage.output, 4);
         assert_eq!(outcome.usage.reasoning, 3);
         assert_eq!(outcome.usage.cost, 0.25);
-        assert_eq!(deltas, ["r:Think ", "r:hard.", "t:Hel", "t:lo"]);
+        assert_eq!(outcome.diffs.len(), 1);
+        assert_eq!(outcome.diffs[0].file, "note.txt");
+        assert_eq!(outcome.diffs[0].status, "added");
+        assert_eq!(
+            deltas,
+            ["r:Think ", "r:hard.", "t:Hel", "t:lo", "d:note.txt"]
+        );
+    }
+
+    #[test]
+    fn emits_a_diff_for_write_tool_output_without_metadata() {
+        let mut state = TurnState::new("ses_1".into(), PathBuf::from("/work"));
+        let events = [
+            json!({"type":"session.tool.input.started","data":{"sessionID":"ses_1","assistantMessageID":"m1","id":"call_1","name":"write"}}),
+            json!({"type":"session.tool.called","data":{"sessionID":"ses_1","assistantMessageID":"m1","id":"call_1","input":{"path":"/work/notes/new.txt","content":"one\ntwo"},"executed":true}}),
+            json!({"type":"session.tool.success","data":{"sessionID":"ses_1","assistantMessageID":"m1","id":"call_1","content":[],"metadata":{"truncated":false},"executed":true}}),
+        ];
+        let mut diffs = Vec::new();
+        for event in events {
+            match state
+                .handle_event(&event, &mut |delta| {
+                    if let ChatDelta::Diff(diff) = delta {
+                        diffs.push(diff.clone());
+                    }
+                    Ok(())
+                })
+                .unwrap()
+            {
+                TurnProgress::Continue => {}
+                TurnProgress::Finished | TurnProgress::Question => {}
+                TurnProgress::Failed(err) => panic!("{err}"),
+            }
+        }
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].file, "notes/new.txt");
+        assert_eq!(diffs[0].status, "written");
+        assert_eq!(diffs[0].additions, 2);
+        assert!(diffs[0].patch.contains("+++ b/notes/new.txt"));
+        assert!(diffs[0].patch.contains("+one\n+two"));
+        assert_eq!(state.into_outcome().diffs, diffs);
     }
 
     #[test]
     fn reports_execution_and_permission_errors() {
-        let mut state = TurnState::new("ses_1".into());
+        let mut state = TurnState::new("ses_1".into(), PathBuf::new());
         let event = json!({"type":"session.execution.failed","data":{"sessionID":"ses_1","error":{"type":"provider","message":"no credit"}}});
         match state.handle_event(&event, &mut |_| Ok(())).unwrap() {
             TurnProgress::Failed(err) => assert!(err.to_string().contains("no credit")),
@@ -1049,7 +1381,7 @@ mod tests {
         ];
         let fake_recorded = recorded.clone();
         thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -1079,6 +1411,8 @@ mod tests {
                         stream.write_all(response.as_bytes()).unwrap();
                     } else if method == "POST" && path == "/api/session" {
                         respond(&mut stream, 200, &json!({"data":{"id":"ses_fake"}}));
+                    } else if method == "GET" && path == "/api/session/ses_fake/form" {
+                        respond(&mut stream, 200, &json!({"data":[]}));
                     } else if method == "POST" && path == "/api/session/ses_fake/prompt" {
                         respond(&mut stream, 200, &json!({"data":{}}));
                     } else {
@@ -1114,6 +1448,7 @@ mod tests {
                 deltas.push(match delta {
                     ChatDelta::Text(text) => format!("t:{text}"),
                     ChatDelta::Reasoning(text) => format!("r:{text}"),
+                    ChatDelta::Diff(diff) => format!("d:{}", diff.file),
                 });
                 Ok(())
             },
@@ -1128,7 +1463,7 @@ mod tests {
         assert_eq!(deltas, ["r:think", "t:hello"]);
 
         let recorded = recorded.lock().unwrap();
-        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded.len(), 4);
         for (_, _, _, auth) in recorded.iter() {
             assert_eq!(auth, "Basic b3BlbmNvZGU6dGVzdHBhc3M=");
         }
@@ -1149,6 +1484,253 @@ mod tests {
             .unwrap();
         let prompt_body: Value = serde_json::from_slice(&prompt.2).unwrap();
         assert_eq!(prompt_body["text"], "say hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn formats_questions_and_maps_answers() {
+        let form = json!({
+            "id": "frm_1",
+            "sessionID": "ses_1",
+            "title": "Questions",
+            "fields": [
+                {
+                    "key": "q0",
+                    "title": "Write what?",
+                    "description": "What would you like me to write?",
+                    "type": "string",
+                    "options": [
+                        {"value": "doc", "label": "A short text/doc", "description": "A README or notes"}
+                    ]
+                }
+            ]
+        });
+        let question = format_form_question(&form);
+        assert!(question.contains("**Write what?** — What would you like me to write?"));
+        assert!(question.contains("- **A short text/doc** — A README or notes"));
+        assert!(question.contains("Reply in this chat with your answer."));
+        assert_eq!(
+            form_answer(&form, "a poem").unwrap(),
+            json!({"q0": "a poem"})
+        );
+
+        let multi = json!({
+            "id": "frm_2",
+            "sessionID": "ses_1",
+            "title": "Questions",
+            "fields": [
+                {"key": "q0", "title": "What?", "type": "string"},
+                {"key": "q1", "title": "How many?", "type": "integer"},
+                {"key": "q2", "title": "Really?", "type": "boolean"}
+            ]
+        });
+        assert_eq!(
+            form_answer(&multi, "a script\n3\nyes").unwrap(),
+            json!({"q0": "a script", "q1": 3, "q2": true})
+        );
+        assert!(format_form_question(&multi).contains("one line per question"));
+
+        let mut state = TurnState::new("ses_1".into(), PathBuf::new());
+        let event = json!({"type": "form.created", "data": {"form": form}});
+        let mut deltas = String::new();
+        match state
+            .handle_event(&event, &mut |delta| {
+                if let ChatDelta::Text(text) = delta {
+                    deltas.push_str(text);
+                }
+                Ok(())
+            })
+            .unwrap()
+        {
+            TurnProgress::Question => {}
+            _ => panic!("expected question"),
+        }
+        assert!(deltas.contains("**Write what?**"));
+        let outcome = state.into_outcome();
+        assert!(outcome
+            .text
+            .contains("Reply in this chat with your answer."));
+    }
+
+    #[test]
+    fn answers_a_pending_form_on_the_next_request() {
+        use std::fs;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        fn read_request(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().unwrap_or_default().to_string();
+            let mut length = 0usize;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let header = header.trim_end_matches(['\r', '\n']);
+                if header.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0u8; length];
+            reader.read_exact(&mut body).unwrap();
+            (method, path, body)
+        }
+        fn respond(stream: &mut TcpStream, status: u16, value: &Value) {
+            let body = serde_json::to_vec(value).unwrap();
+            let head = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+
+        let form = json!({
+            "id": "frm_1",
+            "sessionID": "ses_fake",
+            "title": "Questions",
+            "fields": [{
+                "key": "q0",
+                "title": "Write what?",
+                "description": "Tell me what to write.",
+                "type": "string"
+            }]
+        });
+        let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let form_fetches = Arc::new(Mutex::new(0usize));
+        let event_fetches = Arc::new(Mutex::new(0usize));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake_recorded = recorded.clone();
+        let fake_form_fetches = form_fetches.clone();
+        let fake_event_fetches = event_fetches.clone();
+        thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let recorded = fake_recorded.clone();
+                let form_fetches = fake_form_fetches.clone();
+                let event_fetches = fake_event_fetches.clone();
+                let form = form.clone();
+                thread::spawn(move || {
+                    let (method, path, body) = read_request(&mut stream);
+                    recorded.lock().unwrap().push(format!("{method} {path}"));
+                    if method == "POST" && path == "/api/session" {
+                        respond(&mut stream, 200, &json!({"data":{"id":"ses_fake"}}));
+                    } else if method == "GET" && path == "/api/session/ses_fake/form" {
+                        let mut count = form_fetches.lock().unwrap();
+                        *count += 1;
+                        if *count == 1 {
+                            respond(&mut stream, 200, &json!({"data":[]}));
+                        } else {
+                            respond(&mut stream, 200, &json!({"data":[form]}));
+                        }
+                    } else if method == "GET" && path == "/api/event" {
+                        let mut count = event_fetches.lock().unwrap();
+                        *count += 1;
+                        let first = *count == 1;
+                        let mut response = String::from(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+                        );
+                        response.push_str("data: {\"type\":\"server.connected\",\"data\":{}}\n\n");
+                        if first {
+                            response.push_str(&format!(
+                                "data: {}\n\n",
+                                json!({"type":"form.created","data":{"form":form}})
+                            ));
+                        } else {
+                            response.push_str(&format!(
+                                "data: {}\n\n",
+                                json!({"type":"session.text.delta","data":{"sessionID":"ses_fake","assistantMessageID":"m2","ordinal":0,"delta":"Finished."}})
+                            ));
+                            response.push_str(&format!(
+                                "data: {}\n\n",
+                                json!({"type":"session.execution.succeeded","data":{"sessionID":"ses_fake"}})
+                            ));
+                        }
+                        stream.write_all(response.as_bytes()).unwrap();
+                    } else if method == "POST" && path == "/api/session/ses_fake/prompt" {
+                        respond(&mut stream, 200, &json!({"data":{}}));
+                    } else if method == "POST" && path == "/api/session/ses_fake/form/frm_1/reply" {
+                        let reply: Value = serde_json::from_slice(&body).unwrap();
+                        recorded.lock().unwrap().push(format!(
+                            "reply:{}",
+                            reply["answer"]["q0"].as_str().unwrap_or("")
+                        ));
+                        stream
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                    } else {
+                        respond(&mut stream, 404, &json!({"data":{"message":"not found"}}));
+                    }
+                });
+            }
+        });
+        let root = std::env::temp_dir().join(format!(
+            "harnesser-chat-form-{}-{}",
+            std::process::id(),
+            NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("work")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{port}"), "testpass").unwrap();
+        let mut request = ChatRequest {
+            profile: "minimal".into(),
+            config_dir: root.join("config"),
+            agent: Some("coder".into()),
+            model: Some("local/qwen4-256k".into()),
+            session: None,
+            prompt: "write me something".into(),
+            workspace: root.join("work"),
+            timeout: Duration::from_secs(5),
+        };
+        let mut first_output = String::new();
+        let first = run_against(
+            &endpoint,
+            &request,
+            Instant::now() + request.timeout,
+            &mut |delta| {
+                if let ChatDelta::Text(text) = delta {
+                    first_output.push_str(text);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(first_output.contains("**Write what?** — Tell me what to write."));
+        assert!(first_output.contains("Reply in this chat with your answer."));
+        assert_eq!(first.session_id.as_deref(), Some("ses_fake"));
+
+        request.session = Some("ses_fake".into());
+        request.prompt = "a short note about cats".into();
+        let second = run_against(
+            &endpoint,
+            &request,
+            Instant::now() + request.timeout,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(second.text, "Finished.");
+        let recorded = recorded.lock().unwrap();
+        assert!(recorded
+            .iter()
+            .any(|entry| entry == "reply:a short note about cats"));
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|entry| *entry == "POST /api/session/ses_fake/prompt")
+                .count(),
+            1
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

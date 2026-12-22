@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 harnesser-core.workspace = true
+harnesser-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

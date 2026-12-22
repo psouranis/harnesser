@@ -24,6 +24,8 @@ pub struct Prune {
     pub ready: bool,
     /// Days since the profile's first tagged session.
     pub collected_days: u64,
+    /// Top-level sessions tagged with this profile inside its window.
+    pub sessions: u64,
     /// Unused items, heaviest first, with their tokens.
     pub items: Vec<(Item, u64)>,
 }
@@ -78,20 +80,23 @@ pub fn prune(
         days: own.usage.days,
         ready: collected_days >= READY_DAYS && own.sessions >= READY_SESSIONS,
         collected_days,
+        sessions: own.sessions,
         items,
     }
 }
 
-/// The alert for a saved profile, or `None` when it was never measured or
-/// has no tagged sessions yet.
-pub fn alert_for(core: &Core, id: &str, now: u64) -> Result<Option<Prune>> {
+/// The alert for a saved profile, or `None` when it was never measured.
+/// `own` is the profile's own counted usage, from the activity store or a
+/// direct read.
+pub fn alert_with_usage(
+    core: &Core,
+    id: &str,
+    own: &ProfileUsage,
+    now: u64,
+) -> Result<Option<Prune>> {
     let Some(measured) = context::load(core, id) else {
         return Ok(None);
     };
-    let found = tags::load(&core.roots().state_dir);
-    if found.first(id).is_none() {
-        return Ok(None);
-    }
     let profile = core.profile(id)?;
     let inventory = core.inventory_for(id)?;
     // The MCP estimate looks at every measured profile, as the TUI does.
@@ -113,12 +118,25 @@ pub fn alert_for(core: &Core, id: &str, now: u64) -> Result<Option<Prune>> {
         .clone()
         .unwrap_or(profile.disabled.clone());
     let total = estimate::weigh(&measured, &before, &profile, &inventory, &skills, mcp).total();
+    Ok(Some(prune(
+        &profile, &inventory, &skills, mcp, total, own, now,
+    )))
+}
+
+/// The alert for a saved profile, or `None` when it was never measured or
+/// has no tagged sessions yet.
+pub fn alert_for(core: &Core, id: &str, now: u64) -> Result<Option<Prune>> {
+    if context::load(core, id).is_none() {
+        return Ok(None);
+    }
+    let found = tags::load(&core.roots().state_dir);
+    if found.first(id).is_none() {
+        return Ok(None);
+    }
     let database = usage::database(&core.roots().home);
     let owned = usage::read_owned(&database, WINDOW_DAYS, now, &found)?;
     let own = owned.profiles.get(id).cloned().unwrap_or_default();
-    Ok(Some(prune(
-        &profile, &inventory, &skills, mcp, total, &own, now,
-    )))
+    alert_with_usage(core, id, &own, now)
 }
 
 #[cfg(test)]

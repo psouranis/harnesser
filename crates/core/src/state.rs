@@ -87,6 +87,19 @@ pub struct LockGuard {
 }
 
 impl LockGuard {
+    /// Acquire locks for several profiles in a stable order so concurrent
+    /// two-profile operations cannot deadlock each other.
+    pub fn acquire_all(dir: &Path, profiles: &[&str]) -> Result<Vec<Self>> {
+        let mut ids: Vec<&str> = profiles.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut guards = Vec::with_capacity(ids.len());
+        for id in ids {
+            guards.push(Self::acquire(dir, id)?);
+        }
+        Ok(guards)
+    }
+
     pub fn acquire(dir: &Path, profile: &str) -> Result<Self> {
         fs::create_dir_all(dir)
             .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;

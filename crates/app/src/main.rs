@@ -6,6 +6,8 @@ use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
 use harnesser_opencode::{context, prune, usage, OpenCodeHarness};
 use serde::Serialize;
 use serde_json::Value;
+mod board;
+mod board_data;
 mod eval;
 mod prompt;
 mod upgrade;
@@ -49,6 +51,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
 
     match command {
         "tui" => harnesser_tui::run(&core).map(|_| 0),
+        "board" => handle_board(&core, &rest),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(0)
@@ -1090,6 +1093,20 @@ fn plural_days(days: u64) -> String {
     }
 }
 
+fn handle_board(core: &Core, rest: &[String]) -> Result<i32> {
+    if flag_present(rest, "--json") {
+        return Err(Error::InvalidInput("board has no --json output".into()));
+    }
+    let port: u16 = match flag_value(rest, "--port")? {
+        Some(raw) => raw
+            .parse()
+            .map_err(|_| Error::InvalidInput("--port takes 0 to 65535".into()))?,
+        None => 3000,
+    };
+    board::serve(core, port)?;
+    Ok(0)
+}
+
 /// `harn usage`: what agents used, or the latest calls of one thing.
 fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     use std::fmt::Write as _;
@@ -1629,6 +1646,7 @@ harn {version}
 usage:
   harn                              open the TUI
   harn tui                          open the TUI
+  harn board [--port <n>]           open the local browser dashboard
   harn list                         list profiles
   harn inventory [--profile <id>]   list catalog or merged profile inventory
   harn show <id>                    show a profile

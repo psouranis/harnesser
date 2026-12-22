@@ -13,6 +13,14 @@ mod text;
 mod theme;
 mod view;
 
+pub use model::{
+    action_label, agent_facts, agent_settings_for, inherited_effect, prompt_part_text,
+    settings_for, typed_value, FileRow, SettingDef, SettingRow, Values, ACTIONS, AGENT_SETTINGS,
+    SETTINGS,
+};
+pub use reader::{filter_assembly, injected_blocks, plugin_injects, plugin_text, prompt_files};
+pub use text::{holds_secret, lookup, parse_value, safe_source};
+
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
@@ -29,7 +37,7 @@ use harnesser_opencode::context::{self, Measurement};
 use harnesser_opencode::overlay::{self, OverlayListItem};
 use harnesser_opencode::usage::Owned;
 use job::{CloneRun, Job};
-use model::{Row, Section, SettingRow, Values, Weight};
+use model::{Row, Section, Weight};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use reader::SourceView;
@@ -1450,7 +1458,7 @@ fn overlay_kind(kind: ItemKind) -> Option<OverlayKind> {
 }
 
 /// `opencode.json` and `opencode.jsonc` as OpenCode sees them together.
-fn read_configs(dir: &Path) -> Value {
+pub fn read_configs(dir: &Path) -> Value {
     let mut all = serde_json::Map::new();
     for name in ["opencode.json", "opencode.jsonc"] {
         let Ok(Value::Object(config)) = harnesser_core::jsonc::read_jsonc(&dir.join(name)) else {
@@ -1470,7 +1478,7 @@ fn read_configs(dir: &Path) -> Value {
     Value::Object(all)
 }
 
-fn newest_change(dir: &Path, depth: usize) -> u64 {
+pub fn newest_change(dir: &Path, depth: usize) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };

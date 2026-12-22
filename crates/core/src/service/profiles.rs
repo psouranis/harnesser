@@ -62,6 +62,12 @@ impl ProfileStore {
     }
 
     pub fn load(&self, id: &str) -> Result<Profile> {
+        self.load_with_revision(id).map(|(profile, _)| profile)
+    }
+
+    /// Read the profile and the revision of the same bytes in one read, so a
+    /// concurrent save can never pair old state with a newer revision.
+    pub fn load_with_revision(&self, id: &str) -> Result<(Profile, u64)> {
         validate_id(id)?;
         let path = self.path(id);
         let bytes = match fs::read(&path) {
@@ -71,6 +77,7 @@ impl ProfileStore {
             }
             Err(err) => return Err(Error::io(format!("read {}", path.display()), err)),
         };
+        let revision = revision_of(&bytes);
         let mut profile: Profile =
             serde_json::from_slice(&bytes).map_err(|err| Error::InvalidProfile {
                 profile: id.to_string(),
@@ -84,7 +91,24 @@ impl ProfileStore {
             }
         }
         validate_profile(id, &profile)?;
-        Ok(profile)
+        Ok((profile, revision))
+    }
+
+    fn encoded(profile: &Profile) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+        let mut portable = profile.clone();
+        let extras = Extras {
+            plugins: std::mem::take(&mut portable.plugins),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&portable)?;
+        bytes.push(b'\n');
+        let extras = if extras.plugins.is_empty() {
+            None
+        } else {
+            let mut bytes = serde_json::to_vec_pretty(&extras)?;
+            bytes.push(b'\n');
+            Some(bytes)
+        };
+        Ok((bytes, extras))
     }
 
     pub fn save(&self, id: &str, profile: &Profile) -> Result<()> {
@@ -92,24 +116,62 @@ impl ProfileStore {
         validate_profile(id, profile)?;
         fs::create_dir_all(&self.dir)
             .map_err(|err| Error::io(format!("create {}", self.dir.display()), err))?;
-        let mut portable = profile.clone();
-        let extras = Extras {
-            plugins: std::mem::take(&mut portable.plugins),
-        };
-        let mut bytes = serde_json::to_vec_pretty(&portable)?;
-        bytes.push(b'\n');
+        let (bytes, extras) = Self::encoded(profile)?;
         atomic_write(&self.path(id), &bytes, 0o644)?;
         let extra_path = self.extras_path(id);
-        if extras.plugins.is_empty() {
-            let _ = fs::remove_file(extra_path);
-        } else {
-            fs::create_dir_all(&self.extras_dir)
-                .map_err(|err| Error::io(format!("create {}", self.extras_dir.display()), err))?;
-            let mut bytes = serde_json::to_vec_pretty(&extras)?;
-            bytes.push(b'\n');
-            atomic_write(&extra_path, &bytes, 0o644)?;
+        match extras {
+            None => {
+                let _ = fs::remove_file(extra_path);
+            }
+            Some(bytes) => {
+                fs::create_dir_all(&self.extras_dir).map_err(|err| {
+                    Error::io(format!("create {}", self.extras_dir.display()), err)
+                })?;
+                atomic_write(&extra_path, &bytes, 0o644)?;
+            }
         }
         Ok(())
+    }
+
+    /// Save a brand-new profile without replacing an existing one. The
+    /// profile file itself is created exclusively so two writers cannot
+    /// clobber each other even if one does not hold the profile lock.
+    pub fn save_new(&self, id: &str, profile: &Profile) -> Result<()> {
+        validate_id(id)?;
+        validate_profile(id, profile)?;
+        fs::create_dir_all(&self.dir)
+            .map_err(|err| Error::io(format!("create {}", self.dir.display()), err))?;
+        let (bytes, extras) = Self::encoded(profile)?;
+        write_new(&self.path(id), &bytes, id)?;
+        let extra_path = self.extras_path(id);
+        match extras {
+            None => {
+                let _ = fs::remove_file(extra_path);
+            }
+            Some(bytes) => {
+                fs::create_dir_all(&self.extras_dir).map_err(|err| {
+                    Error::io(format!("create {}", self.extras_dir.display()), err)
+                })?;
+                let _ = fs::remove_file(&extra_path);
+                write_new(&extra_path, &bytes, id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stable stamp of the on-disk portable profile bytes, for optimistic
+    /// concurrency on edits. Not authentication.
+    pub fn revision(&self, id: &str) -> Result<u64> {
+        validate_id(id)?;
+        let path = self.path(id);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::ProfileNotFound(id.to_string()))
+            }
+            Err(err) => return Err(Error::io(format!("read {}", path.display()), err)),
+        };
+        Ok(revision_of(&bytes))
     }
 
     pub fn exists(&self, id: &str) -> bool {
@@ -119,6 +181,37 @@ impl ProfileStore {
     pub fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
     }
+}
+
+fn write_new(path: &std::path::Path, contents: &[u8], id: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o644);
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Error::InvalidInput(format!("profile {id} already exists")))
+        }
+        Err(err) => return Err(Error::io(format!("create {}", path.display()), err)),
+    };
+    if let Err(err) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(path);
+        return Err(Error::io(format!("write {}", path.display()), err));
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
+    Ok(())
+}
+
+fn revision_of(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    // Fits a JavaScript safe integer, so the browser can round-trip the
+    // revision in JSON without losing precision.
+    hash & ((1u64 << 53) - 1)
 }
 
 pub fn validate_id(id: &str) -> Result<()> {
@@ -289,5 +382,21 @@ mod tests {
             Err(Error::InvalidProfile { .. })
         ));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn revisions_fit_a_javascript_safe_integer() {
+        assert_eq!(
+            revision_of(&[]),
+            0xcbf2_9ce4_8422_2325u64 & ((1u64 << 53) - 1)
+        );
+        assert!(revision_of(b"anything").checked_shr(53).unwrap_or(0) == 0);
+        let mut value = 0u64;
+        for sample in [b"a".as_slice(), b"b", b"longer profile bytes\n"] {
+            let stamp = revision_of(sample);
+            assert!(stamp < (1u64 << 53), "{stamp}");
+            value = value.max(stamp);
+        }
+        assert_ne!(value, 0);
     }
 }

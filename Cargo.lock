@@ -202,7 +202,9 @@ version = "0.3.0"
 dependencies = [
  "harnesser-core",
  "harnesser-opencode",
+ "harnesser-store",
  "harnesser-tui",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
@@ -220,9 +222,19 @@ name = "harnesser-opencode"
 version = "0.3.0"
 dependencies = [
  "harnesser-core",
+ "harnesser-store",
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "harnesser-store"
+version = "0.3.0"
+dependencies = [
+ "harnesser-core",
+ "rusqlite",
+ "serde",
 ]
 
 [[package]]

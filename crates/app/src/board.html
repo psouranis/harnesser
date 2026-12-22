@@ -1,0 +1,3119 @@
+<!doctype html>
+<html lang="en" data-theme="espresso">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>harn board</title>
+<style>
+:root[data-theme="espresso"]{
+  --bg:#120e0c; --surface:#1b1512; --surface2:#231b17; --hover:#2a201b; --sel:#33261f;
+  --line:#3a2c25; --line-soft:#281e19; --text:#f2e9dd; --muted:#b5a394; --faint:#806e61;
+  --focus:#e9a45f; --danger:#e68076; --warn:#e8c37a; --allow:#93c9a3; --info:#83b2c9; --purple:#c7a2cc; --pink:#d9a0a8;
+}
+:root[data-theme="dracula"]{
+  --bg:#282a36; --surface:#303343; --surface2:#383b4d; --hover:#3e4156; --sel:#464a62;
+  --line:#4b4f68; --line-soft:#3d4055; --text:#f8f8f2; --muted:#b4bbda; --faint:#7c83a3;
+  --focus:#bd93f9; --danger:#ff8f8f; --warn:#f1fa8c; --allow:#50fa7b; --info:#8be9fd; --purple:#ff79c6; --pink:#ffb86c;
+}
+:root[data-theme="latte"]{
+  --bg:#eff1f5; --surface:#ffffff; --surface2:#e9ecf3; --hover:#e4e8f0; --sel:#dbe0eb;
+  --line:#cfd5e1; --line-soft:#e1e5ee; --text:#363950; --muted:#565970; --faint:#8a8fa6;
+  --focus:#b45309; --danger:#b3202c; --warn:#8a5a00; --allow:#1b6317; --info:#2563eb; --purple:#6f27d3; --pink:#be185d;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--text);font:13.5px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+button{font:inherit;color:inherit}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.side{background:transparent;border-right:1px solid var(--line-soft);padding:20px 14px 16px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:9px;padding:0 8px;font-weight:700;font-size:19px;letter-spacing:-.01em}
+.brand svg{color:var(--focus);flex:none}
+.side-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.12em;color:var(--faint);font-weight:700;padding:0 8px 8px}
+.profiles{display:flex;flex-direction:column;gap:3px}
+.profile{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:7px 9px;cursor:pointer}
+.profile:hover{background:var(--hover)}
+.profile.active{background:var(--sel);border-color:var(--line);box-shadow:inset 2px 0 0 var(--focus)}
+.profile .pname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.profile .pcost{margin-left:auto;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sdot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.sdot.ok{background:var(--allow)} .sdot.warn{background:var(--warn)}
+nav{display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;align-items:center;gap:10px;background:none;border:0;border-radius:8px;padding:8px 9px;cursor:pointer;color:var(--muted);font-weight:500;text-align:left;width:100%}
+.nav svg{width:16px;height:16px;flex:none;opacity:.85}
+.nav:hover{background:var(--hover);color:var(--text)}
+.nav.active{background:var(--sel);color:var(--text);font-weight:600;box-shadow:inset 2px 0 0 var(--focus)}
+.nav.active svg{color:var(--focus);opacity:1}
+.nav .ncount{margin-left:auto;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.side-spacer{flex:1}
+.side-card{border-top:1px solid var(--line-soft);padding:13px 2px 2px;display:flex;flex-direction:column;gap:10px}
+.runtime{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:var(--muted);padding:0 4px;flex-wrap:wrap;row-gap:2px}
+.runtime .pdot{width:7px;height:7px;border-radius:50%;background:var(--allow);box-shadow:0 0 0 3px color-mix(in srgb,var(--allow) 18%,transparent);flex:none}
+.runtime .rmuted{color:var(--faint);font-weight:500;font-variant-numeric:tabular-nums}
+
+main{padding:24px 30px 36px;min-width:0}
+.top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px;flex-wrap:wrap}
+.top h1{margin:0;font-size:27px;font-weight:700;letter-spacing:-.025em;line-height:1.15}
+.top .sub{margin:6px 0 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.top .sub b{color:var(--text);font-weight:600}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.pctx{display:flex;align-items:center;gap:8px;min-width:0;max-width:420px;font-size:12.5px;color:var(--muted)}
+.pctx b{color:var(--text);font-weight:650;white-space:nowrap}
+.pdesc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--faint)}
+
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn:disabled:hover{background:var(--surface)}
+.btn.primary{background:var(--focus);border-color:var(--focus);color:#15110c}
+:root[data-theme="dracula"] .btn.primary,:root[data-theme="latte"] .btn.primary{color:#fff}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.primary:disabled:hover{filter:none}
+.btn.wide{justify-content:center;width:100%}
+.btn.ghost{background:none}
+.btn.ghost:hover{background:var(--hover)}
+.btn.small{padding:4px 9px;font-size:11.5px;border-radius:8px}
+.btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--line));background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.btn.danger:hover{background:color-mix(in srgb,var(--danger) 18%,transparent)}
+.btn.danger:disabled:hover{background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.link{background:none;border:0;padding:0;color:var(--focus);cursor:pointer;font-size:12px;font-weight:600}
+.link:hover{text-decoration:underline}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 20px;min-width:0}
+.card-head{display:flex;align-items:center;gap:9px;margin-bottom:14px;min-width:0;flex-wrap:wrap}
+.card-head h3{margin:0;font-size:14.5px;font-weight:650;letter-spacing:-.01em;color:var(--text)}
+.card-head .right{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);white-space:nowrap}
+
+/* banner and toast */
+#banner[hidden]{display:none}
+.banner{display:flex;align-items:flex-start;gap:9px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;line-height:1.45}
+.banner.error{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 32%,transparent);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.banner.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 32%,transparent);background:color-mix(in srgb,var(--warn) 9%,transparent)}
+.banner.info{color:var(--info);border-color:color-mix(in srgb,var(--info) 32%,transparent);background:color-mix(in srgb,var(--info) 9%,transparent)}
+.banner .bico{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none;margin-top:5px}
+.banner .bmsg{min-width:0;flex:1;overflow-wrap:anywhere;color:var(--text)}
+.banner.error .bmsg{color:var(--danger)}
+.banner.warn .bmsg{color:var(--warn)}
+.banner .bclose{margin-left:auto;background:none;border:0;color:var(--muted);cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
+.banner .bclose:hover{color:var(--text)}
+.toast{position:fixed;bottom:20px;right:22px;background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:11px;padding:10px 14px;font-size:12.5px;box-shadow:0 12px 32px rgba(0,0,0,.45);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:none;z-index:20;max-width:min(420px,calc(100vw - 40px))}
+.toast.show{opacity:1;transform:none}
+
+/* KPI cards */
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.kpi{padding:15px 17px;display:flex;flex-direction:column;min-height:148px}
+.kpi .kl{font-size:12px;letter-spacing:0;text-transform:none;color:var(--muted);font-weight:600;display:flex;align-items:center;gap:7px}
+.kpi .kv{font-size:29px;font-weight:700;letter-spacing:-.025em;line-height:1.1;margin-top:8px;font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.kpi .kv.small{font-size:20px;color:var(--muted);font-weight:650}
+.kpi .kv small{font-size:13px;font-weight:500;color:var(--muted);letter-spacing:0}
+.kpi .kn{font-size:12px;color:var(--muted);margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.kpi .kn code{font-size:11.5px;background:var(--surface2);border:1px solid var(--line-soft);border-radius:5px;padding:1px 5px;color:var(--text)}
+.segbar{display:flex;height:5px;border-radius:99px;overflow:hidden;gap:1.5px;margin-top:12px;background:var(--surface2)}
+.segbar span{display:block;height:100%;border-radius:99px}
+.seglegend{display:flex;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--faint);margin-top:7px}
+.seglegend i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:0}
+.limittrack{position:relative;height:6px;border-radius:99px;background:var(--surface2);margin-top:auto}
+.limittrack span{display:block;height:100%;border-radius:99px;background:var(--allow)}
+.limittrack.warn span{background:var(--warn)}
+.limittrack i{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);opacity:.55;border-radius:2px;margin-left:-1px}
+.limitlabels{display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:6px;gap:8px}
+
+/* pills and badges */
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:650;white-space:nowrap;border:1px solid transparent;line-height:1.45}
+.pill.allow{color:var(--allow);background:color-mix(in srgb,var(--allow) 12%,transparent);border-color:color-mix(in srgb,var(--allow) 28%,transparent)}
+.pill.ask{color:var(--warn);background:color-mix(in srgb,var(--warn) 11%,transparent);border-color:color-mix(in srgb,var(--warn) 28%,transparent)}
+.pill.deny{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,transparent);border-color:color-mix(in srgb,var(--danger) 30%,transparent)}
+.pill.running{color:var(--focus);background:color-mix(in srgb,var(--focus) 13%,transparent);border-color:color-mix(in srgb,var(--focus) 32%,transparent)}
+.pill.ok{color:var(--allow);background:transparent;border-color:color-mix(in srgb,var(--allow) 26%,transparent)}
+.pill.purple{color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,transparent);border-color:color-mix(in srgb,var(--purple) 28%,transparent)}
+.pill.neutral{color:var(--muted);background:var(--surface2);border-color:var(--line)}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:7px;font-size:11px;font-weight:650;white-space:nowrap;border:1px solid transparent;line-height:1.45}
+.badge.ok{color:var(--allow);background:color-mix(in srgb,var(--allow) 12%,transparent);border-color:color-mix(in srgb,var(--allow) 28%,transparent)}
+.badge.failed{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,transparent);border-color:color-mix(in srgb,var(--danger) 30%,transparent)}
+.badge.running{color:var(--focus);background:color-mix(in srgb,var(--focus) 13%,transparent);border-color:color-mix(in srgb,var(--focus) 32%,transparent)}
+.badge.neutral{color:var(--muted);background:var(--surface2);border-color:var(--line)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+.badge.running .dot{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* chart legend shared */
+.fkey{display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;font-size:11.5px;color:var(--muted)}
+.fkey span{display:inline-flex;align-items:center;gap:6px}
+.fkey i{width:8px;height:8px;border-radius:2px;display:inline-block;flex:none}
+.fkey b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+
+.ov-grid{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(0,1fr) minmax(0,1.05fr);gap:12px;align-items:stretch}
+.ov-grid > .card{min-width:0}
+.gap-bottom{margin-top:14px}
+
+/* live sessions */
+.run{border:1px solid var(--line-soft);border-radius:10px;padding:11px 12px;background:var(--surface2);margin-bottom:9px}
+.run:last-child{margin-bottom:0}
+.run.active{border-color:color-mix(in srgb,var(--focus) 30%,var(--line))}
+.run.child{background:color-mix(in srgb,var(--bg) 45%,transparent)}
+.run-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.run-head b{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}
+.run-head .right{margin-left:auto;display:flex;align-items:center;gap:9px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.now{display:flex;align-items:center;gap:8px;margin-top:8px;padding:7px 10px;border-radius:8px;background:color-mix(in srgb,var(--bg) 80%,transparent);border:1px solid var(--line-soft);font-size:12.5px;min-width:0}
+.now .fname{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:650;color:var(--focus);flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.now code{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);min-width:0;flex:1}
+.now .age{margin-left:auto;flex:none;color:var(--focus);font-weight:650;font-variant-numeric:tabular-nums;font-size:11.5px}
+
+/* attention */
+.attn{display:flex;flex-direction:column}
+.aitem{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--line-soft)}
+.aitem:first-child{border-top:0;padding-top:1px}
+.adot{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none}
+.adot.warn{background:var(--warn)} .adot.danger{background:var(--danger)} .adot.info{background:var(--info)}
+.aitem .abody{min-width:0;flex:1}
+.aitem .atitle{font-weight:600;font-size:13px}
+.aitem .adesc{font-size:12px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.aitem .adesc code{color:var(--text);font-size:11.5px;background:var(--surface2);padding:0 4px;border-radius:4px}
+.aitem .aact{margin-top:6px}
+.nline{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);font-size:11.5px;color:var(--faint);line-height:1.5}
+
+/* agent switches */
+.alist{display:flex;flex-direction:column}
+.arow{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line-soft);font-size:13px;min-width:0}
+.arow:first-child{border-top:0;padding-top:1px}
+.arow:last-child{padding-bottom:1px}
+.arow .aname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.arow .ameta{margin-left:auto;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.arow .pill{font-size:10px;padding:1px 6px}
+.arow.off .aname,.arow.off .ameta,.arow.off .adotc{opacity:.45}
+.adotc{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.adotc.lg{width:9px;height:9px;vertical-align:1px}
+.sw{position:relative;width:30px;height:17px;border-radius:99px;border:1px solid var(--line);background:var(--surface2);cursor:pointer;flex:none;padding:0}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--faint);transition:transform .12s ease,background .12s ease}
+.sw.on{background:color-mix(in srgb,var(--allow) 22%,transparent);border-color:color-mix(in srgb,var(--allow) 45%,transparent)}
+.sw.on::after{transform:translateX(13px);background:var(--allow)}
+.sw:disabled{opacity:.5;cursor:default}
+
+/* tables */
+.tblwrap{overflow-x:auto;margin:0 -6px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);font-weight:700;text-align:left;padding:5px 10px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:9px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle;font-size:12.5px}
+.tbl tr:last-child td{border-bottom:0}
+.tbl tr.click{cursor:pointer}
+.tbl tr.click:hover td{background:var(--hover)}
+.tbl tr.click.sel td{background:var(--sel)}
+.tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+.tbl td.time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px}
+.fncell{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fn{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;font-size:12px;color:var(--text)}
+.farg{display:block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--faint);margin-top:2px;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kind{font-size:9.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 5px;flex:none;line-height:15px}
+.kind.code{color:var(--info);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
+.kind.sub{color:var(--purple);border-color:color-mix(in srgb,var(--purple) 35%,transparent)}
+.kind.skill{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
+.sesstitle{display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;color:var(--muted);font-size:12px}
+
+/* agents view */
+.statstrip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;align-items:start}
+.agentrow{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1.1fr) 72px 54px 40px;gap:8px;align-items:center;padding:9px;border-radius:9px;border-bottom:1px solid var(--line-soft);background:none;cursor:pointer;width:100%;text-align:left;font-size:12.5px}
+.agentrow:last-child{border-bottom:0}
+.agentrow:hover{background:var(--hover)}
+.agentrow.sel{background:var(--sel)}
+.agentrow .an{display:flex;align-items:center;gap:7px;min-width:0;font-weight:600}
+.agentrow .aname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agentrow .amode{font-size:9px;font-weight:700;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px;line-height:14px;text-transform:uppercase;letter-spacing:.03em;flex:none}
+.agentrow .amodel{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agentrow .acalls{text-align:right;font-variant-numeric:tabular-nums;color:var(--text);font-weight:600}
+.agentrow .afail{text-align:right;font-variant-numeric:tabular-nums;color:var(--faint)}
+.agentrow .afail.nonzero{color:var(--danger);font-weight:650}
+.agentrow .sw{justify-self:end}
+.agentrow.off .an,.agentrow.off .amodel,.agentrow.off .acalls,.agentrow.off .afail{opacity:.5}
+.ahead{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1.1fr) 72px 54px 40px;gap:8px;padding:0 9px 7px;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);font-weight:700;border-bottom:1px solid var(--line)}
+.ahead .r{text-align:right}
+.detail-head{display:flex;align-items:flex-start;gap:9px;margin-bottom:8px}
+.detail-head h2{margin:0;font-size:20px;letter-spacing:-.015em;overflow-wrap:anywhere}
+.detail-head .badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+.detail-head .sw{margin-left:auto;margin-top:5px}
+.desc{color:var(--muted);font-size:12.5px;margin:0 0 13px;overflow-wrap:anywhere}
+.mini-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:13px}
+.mstat{background:var(--surface2);border:1px solid var(--line-soft);border-radius:11px;padding:8px 10px;min-width:0}
+.mstat .ml{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);font-weight:700}
+.mstat .mv{font-size:17px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums;margin-top:2px}
+.mstat .mv.danger{color:var(--danger)}
+.mstat .mv.sm{font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+.detail-sec{font-size:12px;color:var(--muted);font-weight:600;margin:15px 0 6px}
+.info-note{font-size:12px;color:var(--muted);background:var(--surface2);border:1px solid var(--line-soft);border-radius:9px;padding:8px 10px}
+.mlegend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:11px;padding-top:10px;border-top:1px solid var(--line-soft)}
+
+/* activity view */
+.chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.chip{display:inline-flex;align-items:center;gap:5px;background:var(--surface2);border:1px solid var(--line-soft);border-radius:999px;padding:4px 11px;font-size:12px;color:var(--muted);cursor:pointer;font-weight:500}
+.chip:hover{color:var(--text);border-color:var(--line)}
+.chip.on{background:var(--sel);color:var(--text);border-color:color-mix(in srgb,var(--focus) 42%,var(--line));font-weight:600}
+.chip .cc{font-variant-numeric:tabular-nums;opacity:.65;font-size:11px}
+.search{background:var(--surface2);border:1px solid var(--line);border-radius:9px;padding:6px 10px;font:inherit;font-size:12.5px;color:var(--text);width:244px;max-width:100%;outline:none}
+.search:focus{border-color:color-mix(in srgb,var(--focus) 55%,var(--line))}
+.search::placeholder{color:var(--faint)}
+.acols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-bottom:14px;align-items:start}
+.daybars{display:flex;flex-direction:column;gap:1px;margin-top:2px}
+.dayrow{display:grid;grid-template-columns:40px minmax(0,1fr) 52px;align-items:center;gap:10px;padding:5px 0;font-size:12px}
+.dname{color:var(--muted);font-weight:600}
+.dtrack{height:10px;border-radius:999px;background:var(--surface2);overflow:hidden}
+.dfill{height:100%;border-radius:999px;background:var(--info)}
+.dfill.today{background:var(--focus)}
+.dnum{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.carpet-wrap{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+.carpet-left{display:flex;gap:7px;align-items:flex-start}
+.carpet-days{display:grid;grid-template-rows:repeat(7,22px);gap:4px;font-size:10px;color:var(--faint);align-items:center;min-width:24px}
+.carpet{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,22px);gap:4px}
+.hcell{width:22px;height:22px;border-radius:5px;background:var(--surface2);border:1px solid var(--line-soft);display:block}
+.hcell.blank{background:transparent;border-color:transparent}
+.hcell.l1{background:color-mix(in srgb,var(--focus) 22%,var(--surface2));border-color:color-mix(in srgb,var(--focus) 24%,var(--line-soft))}
+.hcell.l2{background:color-mix(in srgb,var(--focus) 45%,var(--surface2));border-color:color-mix(in srgb,var(--focus) 42%,var(--line-soft))}
+.hcell.l3{background:color-mix(in srgb,var(--focus) 70%,var(--surface2));border-color:color-mix(in srgb,var(--focus) 62%,var(--line-soft))}
+.hcell.l4{background:var(--focus);border-color:var(--focus)}
+.hcell.today{box-shadow:0 0 0 2px var(--text);position:relative;z-index:1}
+.carpet-side{flex:1;min-width:150px;display:flex;flex-direction:column;gap:7px}
+.cstat{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line-soft);padding-bottom:6px}
+.cstat:last-child{border-bottom:0;padding-bottom:0}
+.cstat b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums;font-size:12.5px;text-align:right}
+.heatlegend{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);flex-wrap:wrap;margin-top:14px}
+.heatlegend i{width:12px;height:12px;border-radius:3px;display:inline-block;border:1px solid var(--line-soft);background:var(--surface2)}
+.heatlegend i.l1{background:color-mix(in srgb,var(--focus) 22%,var(--surface2))}
+.heatlegend i.l2{background:color-mix(in srgb,var(--focus) 45%,var(--surface2))}
+.heatlegend i.l3{background:color-mix(in srgb,var(--focus) 70%,var(--surface2))}
+.heatlegend i.l4{background:var(--focus);border-color:var(--focus)}
+.heatlegend .hlab{margin-left:5px}
+.heatlegend .htoday{box-shadow:0 0 0 1.5px var(--text);margin-left:7px}
+.tlist{display:flex;flex-direction:column}
+.titem{padding:8px 0;border-top:1px solid var(--line-soft)}
+.titem:first-child{border-top:0;padding-top:1px}
+.trow{display:flex;align-items:center;gap:10px;min-width:0}
+.tname{font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tnum{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap;font-size:12.5px}
+.tnum small{font-size:11px;color:var(--faint);font-weight:500}
+.tmeta{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;margin-top:2px}
+.tmeta .sep{color:var(--faint)}
+.failtxt{color:var(--danger);font-weight:600}
+.tsection{margin-top:12px;padding-top:11px;border-top:1px solid var(--line)}
+.tsec-title{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:700;margin-bottom:4px}
+.rowdetail td{background:color-mix(in srgb,var(--bg) 42%,var(--surface));padding:0 10px 12px !important}
+.detailbox{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:12px;border:1px solid var(--line-soft);border-radius:11px;padding:11px 13px;margin-top:2px;background:var(--bg)}
+.detailbox .dl{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);font-weight:700;margin-bottom:4px}
+.detailbox code{font-size:11.5px;overflow-wrap:anywhere;display:block;line-height:1.5;white-space:pre-wrap}
+.detailbox .dnote{grid-column:1/-1;font-size:11.5px;color:var(--faint);border-top:1px solid var(--line-soft);padding-top:8px}
+.empty{padding:26px 10px;text-align:center;color:var(--muted);font-size:12.5px}
+
+/* policies view */
+.pol-split{grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
+.rules-tbl td{vertical-align:middle}
+.rules-tbl .idx{color:var(--faint);font-size:11.5px;width:28px}
+.rlabel{font-weight:600;font-size:12.5px}
+.rid{font-size:10.5px;color:var(--faint);margin-top:1px}
+.wild{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:700;color:var(--focus);font-size:14px;line-height:1}
+.res{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;color:var(--text);background:var(--surface2);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.rowacts{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.confirmtxt{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.ruleform{background:var(--surface2);border:1px solid var(--line);border-radius:11px;padding:14px 15px;margin-bottom:14px}
+.rf-head{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;margin-bottom:11px}
+.rf-head h4{margin:0;font-size:13.5px;font-weight:650}
+.rf-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:10px;margin-bottom:10px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label,.field .flabel{font-size:11px;color:var(--muted);font-weight:600}
+.select,.input{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:7px 9px;font:inherit;font-size:12.5px;color:var(--text);outline:none}
+.select:focus,.input:focus{border-color:color-mix(in srgb,var(--focus) 55%,var(--line))}
+.select:disabled,.input:disabled{opacity:.6}
+.input.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.effectseg{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:3px;gap:2px;align-self:flex-start}
+.effectopt{position:relative;cursor:pointer}
+.effectopt input{position:absolute;opacity:0;pointer-events:none}
+.effectopt span{display:inline-block;border-radius:6px;padding:4px 13px;font-size:12px;font-weight:600;color:var(--muted)}
+.effectopt input:focus-visible + span{outline:2px solid var(--focus);outline-offset:1px}
+.effectopt.allow.on span{color:var(--allow);background:color-mix(in srgb,var(--allow) 14%,transparent)}
+.effectopt.ask.on span{color:var(--warn);background:color-mix(in srgb,var(--warn) 13%,transparent)}
+.effectopt.deny.on span{color:var(--danger);background:color-mix(in srgb,var(--danger) 14%,transparent)}
+.formerr{margin-top:10px;color:var(--danger);font-size:12px;background:color-mix(in srgb,var(--danger) 10%,transparent);border:1px solid color-mix(in srgb,var(--danger) 28%,transparent);border-radius:8px;padding:7px 10px;overflow-wrap:anywhere}
+.rf-actions{display:flex;align-items:center;gap:8px;margin-top:12px}
+.info-list p{margin:0 0 9px;font-size:12.5px;color:var(--muted);line-height:1.55}
+.info-list p:last-child{margin-bottom:0}
+.info-list code{font-size:11.5px;color:var(--text);background:var(--surface2);padding:1px 5px;border-radius:5px}
+.info-list p.faint{color:var(--faint);font-size:11.5px}
+
+.missing{min-height:100vh;display:grid;place-items:center;padding:24px}
+.missing .card{max-width:460px;text-align:center}
+.missing h1{margin:0 0 8px;font-size:20px}
+.missing p{margin:0;color:var(--muted)}
+
+@media (max-width:1120px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ov-grid,.split,.pol-split,.acols{grid-template-columns:minmax(0,1fr)}
+  .detailbox{grid-template-columns:1fr 1fr}
+}
+@media (max-width:820px){
+  .app{grid-template-columns:minmax(0,1fr)}
+  .side{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:12px;padding:10px 12px;border-right:0;border-bottom:1px solid var(--line-soft)}
+  .side nav{flex-direction:row;flex-wrap:wrap}
+  .side-spacer{display:none}
+  .side-card{flex-direction:row;align-items:center;border:0;padding:0}
+  .profiles{flex-direction:row;flex-wrap:wrap}
+  .side-label{display:none}
+  main{padding:14px}
+  .statstrip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rf-grid{grid-template-columns:minmax(0,1fr)}
+  .detailbox{grid-template-columns:1fr}
+  .pctx{max-width:100%}
+}
+/* ---------- harn TUI skin ---------- */
+body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:13px}
+code,.mono{font-family:inherit}
+.app{display:flex;flex-direction:column;min-height:100vh}
+.topbar{display:flex;align-items:center;gap:16px;padding:6px 18px;border-bottom:1px solid var(--line-soft);background:var(--bg);position:sticky;top:0;z-index:20;height:62px}
+.brand{display:flex;align-items:center;gap:8px;padding:0;flex:none;font-weight:400}
+.brand-logo{width:64px;height:48px;display:block;flex:none;image-rendering:pixelated}
+.brand-name{font-size:20px;font-weight:700;color:var(--focus);letter-spacing:0}
+.brand-sub{font-size:11px;color:var(--faint);align-self:flex-end;padding-bottom:8px;margin-left:-3px}
+.topbar .profiles{display:flex;flex-direction:row;align-items:center;gap:4px;flex:1;min-width:0;overflow-x:auto;padding:0}
+.topbar .profile{display:inline-flex;align-items:center;gap:7px;width:auto;flex:none;padding:5px 10px;border-radius:4px;border:1px solid transparent;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.topbar .profile:hover{background:var(--hover);color:var(--text)}
+.topbar .profile.active{background:var(--sel);color:var(--text);border-color:var(--line);box-shadow:inset 0 -2px 0 var(--focus)}
+.topbar .profile .pname{font-weight:700}
+.topbar .profile .pcost{margin-left:0;font-size:11px;color:var(--faint)}
+.topbar .profile.active .pcost{color:var(--muted)}
+.topbar .profile .sdot{display:none}
+.top-actions{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+.top-actions .controls{display:flex;align-items:center;gap:8px}
+.tui-bar{padding:8px 20px 6px;height:58px;background:var(--bg);border-bottom:1px solid var(--line-soft);position:sticky;top:62px;z-index:19}
+.tbar-track{display:flex;gap:2px;height:12px;border-radius:2px;overflow:hidden;background:var(--surface2)}
+.tbar-track span{display:block;height:100%;min-width:1px}
+.tbar-legend{display:flex;align-items:center;gap:5px 16px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted)}
+.tbar-legend .tl{display:inline-flex;align-items:center;gap:5px}
+.tbar-legend .tl i{width:7px;height:7px;display:inline-block;flex:none}
+.tbar-legend b{color:var(--text);font-weight:600}
+.tbar-right{margin-left:auto;color:var(--faint);font-size:11px}
+.tbar-empty{font-size:11.5px;color:var(--muted);padding:2px 0}
+.tbar-empty code{color:var(--text);background:var(--surface2);padding:0 4px;border-radius:3px}
+.shell{display:grid;grid-template-columns:194px minmax(0,1fr);flex:1;min-height:0}
+.side{background:transparent;border-right:1px solid var(--line-soft);padding:16px 10px 12px;display:flex;flex-direction:column;gap:12px;position:sticky;top:120px;height:calc(100vh - 120px);overflow-y:auto}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:4px;font-size:12.5px;color:var(--muted);font-weight:500}
+.nav:hover{background:var(--hover);color:var(--text)}
+.nav.active{background:var(--sel);color:var(--text);font-weight:700;box-shadow:inset 2px 0 0 var(--focus)}
+.nav .ncount{margin-left:auto;font-size:11px;color:var(--faint);font-weight:500}
+.side-spacer{flex:1}
+.side-card{border-top:1px solid var(--line-soft);padding:12px 4px 2px;display:flex;flex-direction:column;gap:9px}
+.runtime{font-size:11px;color:var(--muted);font-weight:500;padding:0;gap:0}
+.keys{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+.keys kbd{display:inline-block;min-width:15px;text-align:center;background:var(--surface2);border:1px solid var(--line);border-radius:3px;padding:0 3px;font:inherit;font-size:10.5px;color:var(--text);margin-right:2px}
+main{padding:18px 22px 30px;min-width:0}
+.top{margin-bottom:14px}
+.top h1{font-size:22px;font-weight:700;letter-spacing:-.02em}
+.top .sub{font-size:12px;margin-top:4px}
+.card{border-radius:6px;padding:15px 17px}
+.btn{border-radius:4px;padding:5px 10px;font-size:12px}
+.btn.small{padding:4px 8px;font-size:11.5px;border-radius:4px}
+.iconbtn{border-radius:4px}
+.seg{border-radius:5px}
+.seg button{border-radius:4px}
+.pill,.badge,.chip,.agent{border-radius:4px}
+.kpis{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:14px}
+.kpi .kv{font-size:30px}
+.card-head h3{letter-spacing:0}
+@media (max-width:1120px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){
+  .topbar{flex-wrap:wrap;position:static;height:auto;padding:8px 12px;gap:8px}
+  .tui-bar{position:static;height:auto;padding:8px 12px 9px}
+  .topbar .profiles{order:3;flex-basis:100%}
+  .shell{display:block}
+  .side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line-soft);flex-direction:row;flex-wrap:wrap;align-items:center;padding:8px 12px;gap:10px}
+  .side nav{flex-direction:row;flex-wrap:wrap}
+  .side-spacer{display:none}
+  .side-card{border-top:0;padding:0;flex-direction:row;align-items:center}
+  .keys{flex-direction:row;gap:8px}
+  main{padding:14px}
+  .tui-bar{padding:8px 12px}
+  .tbar-right{margin-left:0}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:620px){.kpis{grid-template-columns:minmax(0,1fr)}}
+/* overview without the chart: give the working panels the room */
+.ov-grid .card{padding:16px 18px}
+.ov-grid .arow{padding:8px 0}
+.tbl td{padding:10px 10px}
+
+/* latest function calls stacked area graph */
+.callchart{width:100%;height:auto;display:block;overflow:visible;margin-top:2px}
+.callchart-labels{display:flex;justify-content:space-between;gap:8px;color:var(--faint);font-size:10.5px;padding:2px 1.2% 0 3.8%;margin-bottom:4px}
+.callchart-key{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--muted)}
+.callchart-key .ck{display:inline-flex;align-items:center;gap:5px}
+.callchart-key i{width:8px;height:8px;display:inline-block;flex:none}
+.callchart-key b{color:var(--text);font-weight:600}
+.callchart-key .ck-note{margin-left:auto;color:var(--faint)}
+
+/* modal, tabs and editor */
+.modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.62);display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 20px;overflow:auto}
+.modal[hidden]{display:none}
+.modal-box{background:var(--surface);border:1px solid var(--line);border-radius:8px;width:min(680px,100%);padding:16px 18px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.modal-box.wide{width:min(920px,100%)}
+.modal-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.modal-head h2{margin:0;font-size:15px;font-weight:700}
+.modal-head .x{margin-left:auto}
+.modal-body{font-size:12.5px;color:var(--muted)}
+.modal-body p{margin:0 0 9px;line-height:1.55}
+.modal-body code{color:var(--text);background:var(--surface2);padding:0 4px;border-radius:3px}
+.modal textarea{width:100%;min-height:330px;resize:vertical;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:10px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none}
+.modal textarea:focus{border-color:var(--focus)}
+.modal .field{margin-bottom:10px}
+.modal .input,.modal .select{width:100%}
+.modal-actions{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
+.modal-actions .right{margin-left:auto;display:flex;gap:8px}
+.modal-err{color:var(--danger);font-size:12px;margin-top:8px;overflow-wrap:anywhere}
+.modal-note{font-size:11.5px;color:var(--faint);margin-top:6px}
+.pmenu{display:flex;flex-direction:column;gap:6px}
+.pmenu .btn{justify-content:flex-start;width:100%;white-space:normal;text-align:left;padding:8px 10px}
+.pmenu .hintline{font-size:11.5px;color:var(--faint);padding:2px 2px 5px}
+.tabbar{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:12px}
+.tabbar .chip .cc{opacity:.7}
+.assetrow{display:flex;align-items:center;gap:9px;padding:8px 8px;border-radius:4px;border:0;border-bottom:1px solid var(--line-soft);background:none;width:100%;text-align:left;cursor:pointer;font-size:12.5px}
+.assetrow:hover{background:var(--hover)}
+.assetrow.sel{background:var(--sel)}
+.assetrow .aname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.assetrow .ameta{margin-left:auto;color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.assetrow.off .aname,.assetrow.off .ameta{opacity:.5}
+.setting-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.4fr) auto;gap:10px;align-items:center;padding:8px 2px;border-bottom:1px solid var(--line-soft);font-size:12px}
+.setting-row .skey{font-weight:600;color:var(--text)}
+.setting-row .skey small{display:block;font-weight:500;color:var(--faint);font-size:10.5px;margin-top:1px}
+.setting-row .sval{overflow-wrap:anywhere;color:var(--muted)}
+.setting-row .sval b{color:var(--text);font-weight:600}
+.setting-row .sval .origin{color:var(--faint);font-size:10.5px;margin-left:4px}
+.setting-row .sact{display:flex;gap:5px;justify-content:flex-end}
+.group-title{font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--faint);font-weight:700;margin:13px 0 3px}
+.usage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.usage-grid .wide{grid-column:1/-1}
+.trim-list{display:flex;flex-direction:column;gap:5px;margin-top:8px}
+.trim-row{display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 6px;border:1px solid var(--line-soft);border-radius:4px}
+.trim-row input{accent-color:var(--focus)}
+.trim-row .ttok{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.overlay-row{display:flex;align-items:center;gap:9px;padding:9px 2px;border-bottom:1px solid var(--line-soft);font-size:12px;flex-wrap:wrap}
+.overlay-row .oname{font-weight:600}
+.overlay-row .ometa{color:var(--muted);font-size:11.5px}
+.overlay-row .oact{margin-left:auto;display:flex;gap:6px}
+.cmdline{display:flex;align-items:center;gap:8px;margin:7px 0;padding:7px 9px;border:1px solid var(--line-soft);border-radius:5px;background:var(--bg)}
+.cmdline code{flex:1;color:var(--text);overflow-wrap:anywhere}
+.textview{margin:10px 0 0;max-height:62vh;overflow:auto;background:var(--bg);border:1px solid var(--line-soft);border-radius:5px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.checks{display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted)}
+.checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.checks input{accent-color:var(--focus)}
+.jobpill{max-width:260px;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle}
+@media (max-width:900px){.usage-grid{grid-template-columns:minmax(0,1fr)}}
+
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 12 9" role="img" aria-label="harn" shape-rendering="crispEdges"><rect x="3" y="0" width="1" height="1" fill="#64a4ca"/><rect x="4" y="0" width="1" height="1" fill="#64a4ca"/><rect x="5" y="0" width="1" height="1" fill="#64a4ca"/><rect x="6" y="0" width="1" height="1" fill="#64a4ca"/><rect x="1" y="1" width="1" height="1" fill="#64a4ca"/><rect x="2" y="1" width="1" height="1" fill="#64a4ca"/><rect x="3" y="1" width="1" height="1" fill="#82be9a"/><rect x="4" y="1" width="1" height="1" fill="#82be9a"/><rect x="5" y="1" width="1" height="1" fill="#82be9a"/><rect x="6" y="1" width="1" height="1" fill="#82be9a"/><rect x="7" y="1" width="1" height="1" fill="#64a4ca"/><rect x="8" y="1" width="1" height="1" fill="#64a4ca"/><rect x="0" y="2" width="1" height="1" fill="#64a4ca"/><rect x="1" y="2" width="1" height="1" fill="#64a4ca"/><rect x="2" y="2" width="1" height="1" fill="#82be9a"/><rect x="3" y="2" width="1" height="1" fill="#82be9a"/><rect x="4" y="2" width="1" height="1" fill="#b694ca"/><rect x="5" y="2" width="1" height="1" fill="#b694ca"/><rect x="6" y="2" width="1" height="1" fill="#b694ca"/><rect x="7" y="2" width="1" height="1" fill="#82be9a"/><rect x="8" y="2" width="1" height="1" fill="#82be9a"/><rect x="9" y="2" width="1" height="1" fill="#64a4ca"/><rect x="0" y="3" width="1" height="1" fill="#64a4ca"/><rect x="1" y="3" width="1" height="1" fill="#82be9a"/><rect x="2" y="3" width="1" height="1" fill="#82be9a"/><rect x="3" y="3" width="1" height="1" fill="#b694ca"/><rect x="7" y="3" width="1" height="1" fill="#b694ca"/><rect x="8" y="3" width="1" height="1" fill="#b694ca"/><rect x="9" y="3" width="1" height="1" fill="#82be9a"/><rect x="0" y="4" width="1" height="1" fill="#64a4ca"/><rect x="1" y="4" width="1" height="1" fill="#82be9a"/><rect x="2" y="4" width="1" height="1" fill="#b694ca"/><rect x="5" y="4" width="1" height="1" fill="#ece7db"/><rect x="8" y="4" width="1" height="1" fill="#b694ca"/><rect x="9" y="4" width="1" height="1" fill="#b694ca"/><rect x="0" y="5" width="1" height="1" fill="#64a4ca"/><rect x="1" y="5" width="1" height="1" fill="#82be9a"/><rect x="2" y="5" width="1" height="1" fill="#b694ca"/><rect x="4" y="5" width="1" height="1" fill="#ece7db"/><rect x="5" y="5" width="1" height="1" fill="#ece7db"/><rect x="6" y="5" width="1" height="1" fill="#ece7db"/><rect x="7" y="5" width="1" height="1" fill="#f4a259"/><rect x="8" y="5" width="1" height="1" fill="#f4a259"/><rect x="0" y="6" width="1" height="1" fill="#64a4ca"/><rect x="1" y="6" width="1" height="1" fill="#82be9a"/><rect x="2" y="6" width="1" height="1" fill="#b694ca"/><rect x="5" y="6" width="1" height="1" fill="#ece7db"/><rect x="0" y="7" width="1" height="1" fill="#64a4ca"/><rect x="1" y="7" width="1" height="1" fill="#82be9a"/><rect x="2" y="7" width="1" height="1" fill="#b694ca"/><rect x="4" y="7" width="1" height="1" fill="#ece7db"/><rect x="6" y="7" width="1" height="1" fill="#ece7db"/><rect x="0" y="8" width="1" height="1" fill="#64a4ca"/><rect x="1" y="8" width="1" height="1" fill="#82be9a"/><rect x="2" y="8" width="1" height="1" fill="#b694ca"/><rect x="3" y="8" width="1" height="1" fill="#b694ca"/><rect x="4" y="8" width="1" height="1" fill="#f4a259"/><rect x="5" y="8" width="1" height="1" fill="#f4a259"/><rect x="6" y="8" width="1" height="1" fill="#f4a259"/><rect x="7" y="8" width="1" height="1" fill="#f4a259"/><rect x="8" y="8" width="1" height="1" fill="#f4a259"/></svg>
+      <span class="brand-name">harn</span><span class="brand-sub">board</span>
+    </div>
+    <div class="profiles" id="profiles"></div>
+    <div class="top-actions">
+      <div class="controls" id="controls"></div>
+      <button type="button" class="btn small" data-act="theme" id="themeBtn">Theme: espresso</button>
+    </div>
+  </header>
+  <div class="tui-bar" id="tuiBar"></div>
+  <div class="shell">
+    <aside class="side">
+      <nav id="nav" aria-label="Sections">
+        <button type="button" class="nav" data-act="view" data-view="overview"><span>Overview</span></button>
+        <button type="button" class="nav" data-act="view" data-view="agents"><span>Assets</span><span class="ncount" id="nav-agents"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="activity"><span>Activity</span><span class="ncount" id="nav-activity"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="prompt"><span>Prompt</span><span class="ncount" id="nav-prompt"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="usage"><span>Usage</span><span class="ncount" id="nav-usage"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="policies"><span>Policies</span><span class="ncount" id="nav-policies"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="settings"><span>Settings</span><span class="ncount" id="nav-settings"></span></button>
+        <button type="button" class="nav" data-act="view" data-view="overlay"><span>Overlay</span><span class="ncount" id="nav-overlay"></span></button>
+      </nav>
+      <div class="side-spacer"></div>
+      <div class="side-card">
+        <div class="runtime"><span>Local board</span><span class="rmuted" id="refreshStamp">· refreshed —</span></div>
+        <div class="keys"><span><kbd>1</kbd>-<kbd>8</kbd> view</span><span><kbd>r</kbd> refresh</span><span><kbd>t</kbd> theme</span></div>
+      </div>
+    </aside>
+    <main>
+      <header class="top">
+        <div>
+          <h1 id="vtitle">Overview</h1>
+          <p class="sub" id="vsub"></p>
+        </div>
+      </header>
+      <div id="banner" hidden></div>
+      <div id="content"></div>
+    </main>
+  </div>
+</div>
+<div id="modal" class="modal" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+'use strict';
+
+/* ---------- constants and state ---------- */
+const THEMES = ['espresso','dracula','latte'];
+const VIEWS = ['overview','agents','activity','prompt','usage','policies','settings','overlay'];
+const TITLES = {overview:'Overview', agents:'Assets', activity:'Activity', prompt:'Prompt', usage:'Usage', policies:'Policies', settings:'Settings', overlay:'Overlay'};
+const AGENT_COLS = ['var(--allow)','var(--focus)','var(--purple)','var(--info)','var(--warn)','var(--pink)','var(--danger)'];
+const COST_COLS = ['var(--faint)','var(--warn)','var(--purple)','var(--allow)','var(--info)'];
+let boardSeq = 0, permSeq = 0, pollStarted = false;
+
+const S = {
+  token:'', theme:'espresso', view:'overview',
+  profiles:[], defaultProfile:null, profile:null,
+  board:null, boardBusy:false, boardError:null, lastRefresh:null,
+  bootError:null, banner:null, toastTimer:null,
+  selectedAgent:null, togglePending:null,
+  callFilter:'all', callQuery:'', expandedCall:null,
+  perm:null, permLoading:false, permError:null,
+  ruleForm:null, deleteKey:null, deletingKey:null,
+  folder:'', inv:null, invKind:'agents', invSelected:null, invLoading:false, invError:null,
+  settings:null, settingsAgent:'', settingsLoading:false, settingsError:null,
+  overlay:null, overlayLoading:false, overlayError:null,
+  usage:null, usageScope:'profile', usageLoading:false, usageError:null,
+  trimChecked:{},
+  prompt:null, promptLoading:false, promptError:null,
+  job:null, jobPollBusy:false,
+  modal:null, modalBusy:false
+};
+
+/* ---------- helpers ---------- */
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad2 = n => String(n).padStart(2,'0');
+function fmtNum(n){ n = Number(n); return Number.isFinite(n) ? n.toLocaleString('en-US') : '—'; }
+function fmtTime(at){
+  if(at == null) return '—';
+  const n = Number(at); if(!Number.isFinite(n)) return '—';
+  const d = new Date(n * 1000); if(isNaN(d.getTime())) return '—';
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function fmtDate(at){
+  if(at == null) return '';
+  const n = Number(at); if(!Number.isFinite(n)) return '';
+  const d = new Date(n * 1000); return isNaN(d.getTime()) ? '' : d.toLocaleDateString();
+}
+function fmtStamp(v){
+  if(v == null) return '';
+  if(typeof v === 'number' && Number.isFinite(v)){
+    const d = new Date(v > 1e12 ? v : v * 1000);
+    if(!isNaN(d.getTime())) return `${d.toLocaleDateString()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  return String(v);
+}
+function fmtAge(at){
+  if(at == null) return '—';
+  const t = Number(at); if(!Number.isFinite(t)) return '—';
+  const diff = Math.max(0, Math.floor(Date.now()/1000 - t));
+  if(diff < 60) return diff + 's ago';
+  if(diff < 3600) return Math.floor(diff/60) + 'm ago';
+  if(diff < 86400) return Math.floor(diff/3600) + 'h ago';
+  return Math.floor(diff/86400) + 'd ago';
+}
+function fmtMs(ms){
+  if(ms == null) return '—';
+  const n = Number(ms); if(!Number.isFinite(n)) return '—';
+  if(n < 1000) return (n < 10 ? n.toFixed(1) : Math.round(n)) + 'ms';
+  if(n < 60000) return (n/1000).toFixed(1) + 's';
+  const m = Math.floor(n/60000), s = Math.round((n % 60000)/1000);
+  return `${m}m ${s}s`;
+}
+function agentColor(id){
+  let h = 0; const s = String(id || '');
+  for(let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AGENT_COLS[h % AGENT_COLS.length];
+}
+function kindClass(k){
+  k = String(k || '');
+  return k === 'code' ? 'code' : k === 'skill' ? 'skill' : k === 'subagent' ? 'sub' : '';
+}
+function kindLabel(k){ return String(k || '') || 'call'; }
+function usageUnavailable(){
+  const u = S.board && S.board.usage;
+  return !!(u && !u.available);
+}
+function jobRunning(){ return !!(S.job && S.job.status === 'running'); }
+
+/* ---------- API ---------- */
+async function api(path, opts){
+  opts = opts || {};
+  const headers = {'X-Harn-Token': S.token};
+  const init = {method: opts.method || 'GET', headers, cache:'no-store'};
+  if(opts.body !== undefined){
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, init);
+  let data = null;
+  try { data = await res.json(); } catch(e) { data = null; }
+  if(!res.ok){
+    const raw = data && (data.message || data.error);
+    const err = new Error(raw ? String(raw) : `Request failed (HTTP ${res.status})`);
+    err.status = res.status;
+    err.code = data && data.error;
+    throw err;
+  }
+  return data || {};
+}
+
+/* ---------- banners, toast, theme ---------- */
+function showBanner(kind, text, auto){
+  if(!text) return;
+  S.banner = {kind: kind || 'error', text: String(text), auto: !!auto};
+  renderBanner();
+}
+function renderBanner(){
+  const el = document.getElementById('banner');
+  if(!el) return;
+  if(!S.banner){ el.innerHTML = ''; el.hidden = true; return; }
+  const b = S.banner;
+  const cls = b.kind === 'warn' ? 'warn' : b.kind === 'info' ? 'info' : 'error';
+  el.hidden = false;
+  el.innerHTML = `<div class="banner ${cls}" role="alert"><span class="bico"></span><span class="bmsg">${esc(b.text)}</span><button type="button" class="bclose" data-act="banner-dismiss" aria-label="Dismiss message">×</button></div>`;
+}
+function toast(msg){
+  const el = document.getElementById('toast');
+  if(!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(S.toastTimer);
+  S.toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+function applyTheme(){ document.documentElement.setAttribute('data-theme', S.theme); }
+function cycleTheme(){
+  const i = THEMES.indexOf(S.theme);
+  S.theme = THEMES[(i + 1) % THEMES.length];
+  applyTheme();
+  renderSidebar(); renderHeader(); renderContent();
+}
+
+/* ---------- data loading ---------- */
+function writeProfileToUrl(){
+  const q = S.profile ? '?profile=' + encodeURIComponent(S.profile) : '';
+  try { history.replaceState(null, '', location.pathname + q + location.hash); } catch(e) {}
+}
+async function loadBoard(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  const seq = ++boardSeq;
+  S.boardBusy = true;
+  if(!opts.quiet) renderHeader();
+  try {
+    const data = await api('/api/board?profile=' + encodeURIComponent(prof) + '&days=30');
+    if(seq !== boardSeq || prof !== S.profile) return;
+    S.board = data || {};
+    S.boardError = null;
+    S.lastRefresh = new Date();
+    if(S.banner && S.banner.auto) S.banner = null;
+  } catch(err) {
+    if(seq !== boardSeq || prof !== S.profile) return;
+    if(!S.board) S.boardError = err.message;
+    showBanner('error', err.message, true);
+  } finally {
+    if(seq === boardSeq && prof === S.profile){
+      S.boardBusy = false;
+      renderSidebar(); renderHeader(); renderBanner();
+      if(S.view !== 'policies') renderContent();
+    }
+  }
+}
+async function loadPermissions(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  const seq = ++permSeq;
+  try {
+    const data = await api('/api/permissions?profile=' + encodeURIComponent(prof));
+    if(seq !== permSeq || prof !== S.profile) return;
+    S.perm = data || {};
+    S.permLoading = false;
+    S.permError = null;
+    if(S.banner && S.banner.auto) S.banner = null;
+  } catch(err) {
+    if(seq !== permSeq || prof !== S.profile) return;
+    S.permLoading = false;
+    S.permError = err.message;
+    showBanner('error', err.message, true);
+  }
+  if(prof === S.profile && S.view === 'policies'){
+    renderSidebar(); renderHeader(); renderBanner(); renderContent();
+  }
+}
+function offCount(p){
+  return Number(p.disabled) || 0;
+}
+function launchCount(a, field){
+  if(usageUnavailable()) return '—';
+  return fmtNum(a[field]);
+}
+function usageDays(){
+  const u = S.board && S.board.usage;
+  return u && u.days != null ? u.days : 30;
+}
+
+/* ---------- sidebar and header ---------- */
+function renderSidebar(){
+  document.querySelectorAll('#nav .nav').forEach(b => b.classList.toggle('active', b.dataset.view === S.view));
+  const profilesEl = document.getElementById('profiles');
+  if(!S.profiles.length){
+    profilesEl.innerHTML = `<div class="faint" style="padding:4px 8px;font-size:12px">${S.bootError ? 'Unavailable' : 'No profiles'}</div>`;
+  } else {
+    profilesEl.innerHTML = S.profiles.map(p => {
+      const off = offCount(p);
+      return `<button type="button" class="profile ${p.id === S.profile ? 'active' : ''}" data-act="profile" data-profile="${esc(p.id)}" title="${esc(p.description || '')}">
+        <span class="pname">${esc(p.id)}</span>
+        ${off ? `<span class="pcost">${fmtNum(off)} off</span>` : ''}
+      </button>`;
+    }).join('');
+  }
+  const b = S.board;
+  document.getElementById('nav-agents').textContent = b && Array.isArray(b.agents) ? String(b.agents.length) : '';
+  document.getElementById('nav-activity').textContent = b && Array.isArray(b.live) && b.live.length ? `${b.live.length} live` : '';
+  document.getElementById('nav-policies').textContent = (S.perm && S.perm.profile === S.profile && Array.isArray(S.perm.rules)) ? String(S.perm.rules.length) : '';
+  document.getElementById('nav-prompt').textContent = (S.prompt && S.prompt.measured) ? fmtNum(S.prompt.total) : '';
+  document.getElementById('nav-usage').textContent = S.view === 'usage' && S.usage && S.usage.keep && S.usage.keep.length ? `${S.usage.keep.length} kept` : '';
+  document.getElementById('nav-settings').textContent = (S.settings && Array.isArray(S.settings.rows)) ? String(S.settings.rows.filter(row => row.own_set).length) : '';
+  document.getElementById('nav-overlay').textContent = (S.overlay && Array.isArray(S.overlay.items)) ? String(S.overlay.items.length) : '';
+  let txt = '· refreshed ' + (S.lastRefresh ? fmtTime(S.lastRefresh.getTime()/1000) : '—');
+  if(S.ruleForm) txt += ' · paused';
+  document.getElementById('refreshStamp').textContent = txt;
+  document.getElementById('themeBtn').textContent = 'Theme: ' + S.theme;
+  renderTokenBar();
+}
+function renderTokenBar(){
+  const el = document.getElementById('tuiBar');
+  if(!el) return;
+  const b = S.board;
+  const m = profileMeta();
+  if(!b){
+    el.innerHTML = `<div class="tbar-empty">${m.id ? 'Loading prompt split…' : 'No profile selected'}</div>`;
+    return;
+  }
+  const p = b.prompt;
+  if(!p){
+    el.innerHTML = `<div class="tbar-empty">Prompt not measured · <button type="button" class="link" data-act="view" data-view="prompt">Open Prompt</button> to measure with one live turn</div>`;
+    return;
+  }
+  const segs = Array.isArray(p.segments) ? p.segments.map(v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; }) : [];
+  while(segs.length < 5) segs.push(0);
+  const sum = segs.reduce((a,b) => a + b, 0) || (Number(p.total) || 1);
+  const names = ['harness','instructions','MCP','skills','tools'];
+  const track = segs.slice(0, 5).map((v,i) => v > 0 ? `<span style="width:${(v/sum*100).toFixed(1)}%;background:${COST_COLS[i]}"></span>` : '').join('');
+  const legend = names.map((n,i) => `<span class="tl"><i style="background:${COST_COLS[i]}"></i>${esc(n)} <b>${fmtNum(segs[i])}</b></span>`).join('');
+  const mt = fmtStamp(p.measured_at);
+  const right = `${fmtNum(p.total)} tokens before your first word · ${p.estimated ? 'estimate' : 'measured'}${mt ? ' ' + esc(mt) : ''}`;
+  el.innerHTML = `<div class="tbar-track" role="img" aria-label="Prompt token split">${track}</div>
+    <div class="tbar-legend">${legend}<span class="tbar-right">${right}</span></div>`;
+}
+function profileMeta(){
+  const id = S.profile;
+  const p = S.profiles.find(x => x.id === id);
+  const bp = S.board && S.board.profile && S.board.profile.id === id ? S.board.profile : null;
+  return {id, desc: (bp && bp.description) || (p && p.description) || ''};
+}
+function renderHeader(){
+  const m = profileMeta();
+  document.getElementById('vtitle').textContent = TITLES[S.view] || 'Overview';
+  let sub = '';
+  if(!m.id) sub = 'No profile selected';
+  else if(S.view === 'overview') sub = `<b>${esc(m.id)}</b>${m.desc ? ' · ' + esc(m.desc) : ''}`;
+  else if(S.view === 'agents') sub = `Assets in <b>${esc(m.id)}</b>: toggle, inspect, edit or remove`;
+  else if(S.view === 'activity') sub = `Function calls recorded in <b>${esc(m.id)}</b>, newest first`;
+  else if(S.view === 'prompt') sub = `Prompt assembly, live checks and files for <b>${esc(m.id)}</b>`;
+  else if(S.view === 'usage') sub = `Usage and pruning for <b>${esc(m.id)}</b>`;
+  else if(S.view === 'policies') sub = `Profile-wide permission rules for <b>${esc(m.id)}</b>`;
+  else if(S.view === 'settings') sub = `Settings and agent overrides for <b>${esc(m.id)}</b>`;
+  else sub = `Assets only <b>${esc(m.id)}</b> has in its overlay`;
+  document.getElementById('vsub').innerHTML = sub;
+  const controls = document.getElementById('controls');
+  if(!m.id || S.bootError){ controls.innerHTML = ''; return; }
+  const job = jobRunning() ? `<span class="pill ask jobpill" title="${esc(S.job.label)}" aria-live="polite">${esc(S.job.label)}…</span>` : '';
+  controls.innerHTML = `${job}<button type="button" class="btn small" data-act="profile-menu">Profile ▾</button>
+    <button type="button" class="btn small" data-act="profile-commands">Run ▾</button>
+    <button type="button" class="btn small" data-act="refresh" ${S.boardBusy ? 'disabled' : ''}>${S.boardBusy ? 'Refreshing…' : 'Refresh'}</button>`;
+}
+function renderApp(){ renderSidebar(); renderHeader(); renderBanner(); renderContent(); }
+function loadViewData(view){
+  if(!S.profile) return Promise.resolve();
+  if(view === 'agents') return loadInventory();
+  if(view === 'settings') return loadSettings();
+  if(view === 'overlay') return loadOverlay();
+  if(view === 'prompt') return loadPrompt();
+  if(view === 'usage') return loadUsage();
+  if(view === 'policies') return loadPermissions();
+  return Promise.resolve();
+}
+
+/* ---------- navigation and actions ---------- */
+function setView(view, filter){
+  if(!VIEWS.includes(view)) view = 'overview';
+  S.view = view;
+  if(view === 'activity' && filter){ S.callFilter = filter; S.expandedCall = null; }
+  if(view === 'policies'){
+    S.ruleForm = null; S.deleteKey = null; S.deletingKey = null;
+    S.perm = null; S.permError = null; S.permLoading = !!S.profile;
+    renderApp();
+    if(S.profile) loadPermissions();
+    return;
+  }
+  renderApp();
+  if(!S.board && S.profile && !S.boardBusy) loadBoard();
+  if(['agents','settings','overlay','prompt','usage'].includes(view) && S.profile) loadViewData(view);
+}
+function selectProfile(id){
+  if(!id || id === S.profile) return;
+  if(!S.profiles.some(p => p.id === id)) return;
+  S.profile = id;
+  S.board = null; S.boardError = null; S.lastRefresh = null; S.boardBusy = false;
+  S.perm = null; S.permLoading = false; S.permError = null;
+  S.ruleForm = null; S.deleteKey = null; S.deletingKey = null;
+  S.selectedAgent = null; S.togglePending = null;
+  S.callFilter = 'all'; S.callQuery = ''; S.expandedCall = null;
+  S.inv = null; S.invKind = 'agents'; S.invSelected = null; S.invError = null; S.invLoading = false;
+  S.settings = null; S.settingsAgent = ''; S.settingsError = null; S.settingsLoading = false;
+  S.overlay = null; S.overlayError = null; S.overlayLoading = false;
+  S.usage = null; S.usageError = null; S.usageLoading = false; S.usageScope = 'profile'; S.trimChecked = {};
+  S.prompt = null; S.promptLoading = false; S.promptError = null;
+  if(S.job && S.job.status !== 'running') S.job = null;
+  writeProfileToUrl();
+  renderApp();
+  loadBoard();
+  if(S.view === 'policies'){ S.permLoading = true; loadPermissions(); }
+  else loadViewData(S.view);
+}
+async function manualRefresh(){
+  if(S.boardBusy) return;
+  if(S.profile) await loadBoard();
+  await loadViewData(S.view);
+}
+async function toggleAgent(id){
+  if(!S.board || S.togglePending) return;
+  const agents = Array.isArray(S.board.agents) ? S.board.agents : [];
+  const a = agents.find(x => x.id === id);
+  if(!a) return;
+  const prof = S.profile;
+  S.togglePending = id;
+  renderSidebar(); renderHeader(); renderContent();
+  try {
+    const res = await api('/api/agents/toggle', {method:'POST', body:{profile:prof, revision:S.board.revision, agent:id, disabled:!!a.enabled}});
+    if(prof !== S.profile) return;
+    S.togglePending = null;
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    toast(`${id} ${res.enabled ? 'enabled' : 'disabled'} · applied ${res.applied}`);
+    await loadBoard({quiet:true});
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.togglePending = null;
+    if(err.status === 409){
+      showBanner('warn', 'Profile changed elsewhere; reloaded');
+      await loadBoard({quiet:true});
+    } else {
+      showBanner('error', err.message);
+      await loadBoard({quiet:true});
+    }
+  } finally {
+    if(prof === S.profile){ S.togglePending = null; renderSidebar(); renderHeader(); renderContent(); }
+  }
+}
+
+/* ---------- overview ---------- */
+function promptKPI(){
+  const p = S.board.prompt;
+  const profId = (S.board.profile && S.board.profile.id) || S.profile;
+  if(!p){
+    return `<div class="card kpi">
+      <div class="kl">Prompt cost</div>
+      <div class="kv small">Not measured</div>
+      <div class="kn">Measure with <code>harn context ${esc(profId)}</code></div>
+    </div>`;
+  }
+  const segs = Array.isArray(p.segments) ? p.segments.map(v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; }) : [];
+  while(segs.length < 5) segs.push(0);
+  const segSum = segs.reduce((a,b) => a + b, 0) || (Number(p.total) || 1);
+  const names = ['harness','instructions','MCP','skills','tools'];
+  const chg = Number(p.change);
+  const notes = [];
+  if(p.change != null && Number.isFinite(chg) && chg !== 0) notes.push(`${chg > 0 ? '+' : ''}${fmtNum(chg)} tokens change`);
+  const mt = fmtStamp(p.measured_at);
+  if(mt) notes.push('measured ' + esc(mt));
+  if(!notes.length) notes.push('Prompt size');
+  const bar = segs.slice(0, 5).map((v,i) => v > 0 ? `<span style="width:${(v/segSum*100).toFixed(1)}%;background:${COST_COLS[i]}"></span>` : '').join('');
+  const legend = names.map((n,i) => `<span title="${esc(n)}: ${fmtNum(segs[i])} tokens"><i style="background:${COST_COLS[i]}"></i>${esc(n)}</span>`).join('');
+  return `<div class="card kpi">
+    <div class="kl">Prompt cost</div>
+    <div class="kv">${fmtNum(p.total)} <small>tokens</small>${p.estimated ? ' <span class="pill neutral">estimate</span>' : ''}</div>
+    <div class="kn">${notes.join(' · ')}</div>
+    <div class="segbar" style="margin-top:auto">${bar}</div>
+    <div class="seglegend">${legend}</div>
+  </div>`;
+}
+function collectingText(a){
+  const days = Number(a.collected_days) || 0;
+  const sessions = Number(a.sessions) || 0;
+  const parts = [];
+  if(days < 7) parts.push(`${fmtNum(days)} of 7 days`);
+  if(sessions < 10) parts.push(`${fmtNum(sessions)} of 10 tagged sessions`);
+  return parts.length ? parts.join(' · ') : `${fmtNum(days)} days · ${fmtNum(sessions)} sessions`;
+}
+function unusedKPI(){
+  const a = S.board.alert;
+  if(!a){
+    return `<div class="card kpi">
+      <div class="kl">Unused</div>
+      <div class="kv small">No alert yet</div>
+      <div class="kn">Needs a measurement and 7 days / 10 tagged sessions</div>
+    </div>`;
+  }
+  const share = Number(a.share) || 0;
+  const threshold = Number(a.threshold) || 0;
+  const pctText = a.percent != null ? String(a.percent) : (share.toFixed(1) + '%');
+  const fillPct = Math.max(0, Math.min(100, share * 10));
+  const markPct = Math.max(0, Math.min(100, threshold * 10));
+  const items = Array.isArray(a.items) ? a.items : [];
+  const itemsTitle = items.slice(0, 8).map(it => `${it.id} (${it.kind || 'item'}, ~${fmtNum(it.tokens)} tokens)`).join('\n');
+  const pill = threshold === 0
+    ? `<span class="pill neutral">alert off</span>`
+    : !a.ready
+      ? `<span class="pill neutral">collecting</span>`
+      : a.fires
+        ? `<span class="pill ask">above ${esc(String(threshold))}% limit</span>`
+        : `<span class="pill allow">under ${esc(String(threshold))}% limit</span>`;
+  const daysN = fmtNum(a.days);
+  if(!a.ready){
+    return `<div class="card kpi">
+      <div class="kl">Unused</div>
+      <div class="kv">${esc(pctText)} ${pill}</div>
+      <div class="kn">collecting: ${esc(collectingText(a))}</div>
+      <div class="kn faint" style="margin-top:auto;padding-top:10px">Unused: ${fmtNum(items.length)} item${items.length === 1 ? '' : 's'} · ~${fmtNum(a.tokens)} tokens · ${daysN} days</div>
+    </div>`;
+  }
+  return `<div class="card kpi">
+    <div class="kl">Unused</div>
+    <div class="kv">${esc(pctText)} ${pill}</div>
+    <div class="kn"${items.length ? ` title="${esc(itemsTitle)}"` : ''}>${fmtNum(items.length)} item${items.length === 1 ? '' : 's'} · ~${fmtNum(a.tokens)} tokens · ${daysN} days</div>
+    <div class="limittrack ${a.fires ? 'warn' : ''}" title="${esc(pctText)} unused, alert at ${esc(String(threshold))}%">
+      <span style="width:${fillPct.toFixed(1)}%"></span><i style="left:${markPct.toFixed(1)}%"></i>
+    </div>
+    <div class="limitlabels"><span>0%</span><span>alert at ${esc(String(threshold))}%</span><span>10%</span></div>
+  </div>`;
+}
+function runningKPI(){
+  const live = Array.isArray(S.board.live) ? S.board.live : [];
+  const sessions = new Set(live.map(r => r.session_id).filter(v => v != null)).size;
+  const kv = live.length
+    ? `${fmtNum(live.length)} <small>live call${live.length === 1 ? '' : 's'}</small>`
+    : `None <small>recorded</small>`;
+  const kn = live.length
+    ? `Live calls recorded · ${fmtNum(sessions)} session${sessions === 1 ? '' : 's'} · only calls OpenCode marks running`
+    : 'Live calls recorded · only calls OpenCode marks running';
+  return `<div class="card kpi">
+    <div class="kl">Running now</div>
+    <div class="kv">${kv}</div>
+    <div class="kn">${kn}</div>
+  </div>`;
+}
+function callsKPI(){
+  const u = S.board.usage || {};
+  const daysN = u.days != null ? u.days : (S.board.days != null ? S.board.days : 30);
+  if(!u.available){
+    return `<div class="card kpi">
+      <div class="kl">Calls in ${esc(String(daysN))} days</div>
+      <div class="kv small">unavailable</div>
+      <div class="kn">OpenCode sessions unavailable</div>
+    </div>`;
+  }
+  const failed = Number(u.failed) || 0;
+  return `<div class="card kpi">
+    <div class="kl">Calls in ${esc(String(daysN))} days</div>
+    <div class="kv">${fmtNum(u.calls)} <small>calls</small></div>
+    <div class="kn"><span class="pill ${failed ? 'deny' : 'neutral'}">${fmtNum(failed)} failed</span><span class="pill neutral">${fmtNum(u.sessions)} sessions</span></div>
+  </div>`;
+}
+function liveListHTML(live){
+  if(!live.length){
+    return `<div class="empty">No live calls recorded. OpenCode does not always record a running status; recent calls are still real.</div>`;
+  }
+  const map = new Map();
+  for(const row of live){
+    const sid = row.session_id != null ? String(row.session_id) : '';
+    if(!map.has(sid)) map.set(sid, {id:sid, title: row.session || sid || 'Session', parent: row.parent_session != null ? String(row.parent_session) : null, rows: []});
+    const g = map.get(sid);
+    if((!g.title || g.title === 'Session') && row.session) g.title = row.session;
+    g.rows.push(row);
+  }
+  const groups = [...map.values()];
+  const ids = new Set(groups.map(g => g.id));
+  const kids = new Map(), roots = [];
+  for(const g of groups){
+    if(g.parent && ids.has(g.parent) && g.parent !== g.id){
+      if(!kids.has(g.parent)) kids.set(g.parent, []);
+      kids.get(g.parent).push(g);
+    } else roots.push(g);
+  }
+  const ordered = [], seen = new Set();
+  const walk = (g, depth, isChild) => {
+    if(!g || seen.has(g.id) || depth > 8) return;
+    seen.add(g.id);
+    ordered.push({g, depth, isChild});
+    for(const k of (kids.get(g.id) || [])) walk(k, depth + 1, true);
+  };
+  for(const r of roots) walk(r, 0, false);
+  for(const g of groups) if(!seen.has(g.id)) walk(g, 0, false);
+  return ordered.map(({g, depth, isChild}) => {
+    const rows = g.rows.map(r => `<div class="now">
+      <span class="fname">${esc(r.name || 'call')}</span>
+      <code title="${esc(r.input || '')}">${esc(r.input || '')}</code>
+      <span class="age">${esc(fmtAge(r.at))}</span>
+    </div>`).join('');
+    const style = depth ? ` style="margin-left:${Math.min(depth, 3) * 16}px"` : '';
+    const subLabel = isChild || (g.parent && g.parent !== g.id);
+    return `<div class="run ${isChild ? 'child' : 'active'}"${style}>
+      <div class="run-head"><b>${esc(g.title)}</b>${subLabel ? '<span class="pill purple">subagent session</span>' : ''}
+        <span class="right"><span>${fmtNum(g.rows.length)} call${g.rows.length === 1 ? '' : 's'}</span></span>
+      </div>
+      ${rows}
+    </div>`;
+  }).join('');
+}
+function attentionItems(){
+  const b = S.board, u = b.usage || {}, a = b.alert;
+  const out = [];
+  if(a && a.fires){
+    const items = Array.isArray(a.items) ? a.items : [];
+    const pctText = a.percent != null ? String(a.percent) : ((Number(a.share) || 0).toFixed(1) + '%');
+    const top = items.slice(0, 3).map(it => `<code>${esc(it.id)}</code>`).join(', ');
+    let desc = `Above the ${esc(String(a.threshold))}% limit · ${fmtNum(items.length)} unused item${items.length === 1 ? '' : 's'} · ~${fmtNum(a.tokens)} tokens over ${fmtNum(a.days)} days.`;
+    if(top) desc += ` Top: ${top}.`;
+    out.push({cls:'warn', title:`${esc(pctText)} unused in ${fmtNum(a.days)} days`, desc, btn:{label:'Open policies', attrs:'data-act="view" data-view="policies"'}});
+  } else if(a && !a.ready && Number(a.threshold) > 0){
+    out.push({cls:'info', title:`Collecting history: ${esc(collectingText(a))}`, desc:`The unused-item alert needs 7 days and 10 tagged sessions before it can warn. So far: ${fmtNum(a.items && a.items.length != null ? a.items.length : 0)} unused items worth ~${fmtNum(a.tokens)} tokens over ${fmtNum(a.days)} days.`});
+  } else if(!a){
+    out.push({cls:'info', title:'No unused-item alert yet', desc:'Measure this profile with harn context, then use it for 7 days and 10 tagged sessions before the alert can warn.'});
+  }
+  if(!u.available){
+    const why = u.error ? ` (${esc(String(u.error))})` : '';
+    out.push({cls:'info', title:'OpenCode sessions unavailable', desc:`OpenCode's database could not be read. Usage, live calls and activity are unavailable right now.${why}`});
+  } else if(Number(u.failed) > 0){
+    const failedTools = (Array.isArray(u.tools) ? u.tools : []).filter(t => (Number(t.failed) || 0) > 0)
+      .sort((x,y) => (Number(y.failed) || 0) - (Number(x.failed) || 0)).slice(0, 3);
+    let desc = failedTools.length
+      ? `Top failed: ${failedTools.map(t => `<code>${esc(t.name)}</code> (${fmtNum(t.failed)})`).join(', ')}.`
+      : `Failed calls in the last ${fmtNum(u.days)} days.`;
+    out.push({cls:'warn', title:`${fmtNum(u.failed)} failed call${Number(u.failed) === 1 ? '' : 's'} in ${fmtNum(u.days)} days`, desc, btn:{label:'View failed calls', attrs:'data-act="view" data-view="activity" data-filter="failed"'}});
+  }
+  if(!out.length){
+    out.push({cls:'info', title:'Nothing needs attention', desc:'No unused-item alert is firing and no failed calls were recorded.'});
+  }
+  return out;
+}
+function statusInfo(status){
+  const s = String(status == null ? '' : status).toLowerCase();
+  if(s === 'completed' || s === 'ok') return {cls:'ok', txt:'ok'};
+  if(s === 'error' || s === 'failed') return {cls:'failed', txt:'failed'};
+  if(s === 'running') return {cls:'running', txt:'running'};
+  return {cls:'neutral', txt: status ? String(status) : 'unknown'};
+}
+function statusBadge(status){
+  const info = statusInfo(status);
+  return `<span class="badge ${info.cls}">${info.cls === 'running' ? '<span class="dot"></span>' : ''}${esc(info.txt)}</span>`;
+}
+function statusCat(status){
+  const cls = statusInfo(status).cls;
+  return cls === 'ok' ? 'ok' : cls === 'failed' ? 'failed' : cls === 'running' ? 'running' : 'other';
+}
+
+const AREA_COLS = ['var(--focus)','var(--info)','var(--allow)','var(--purple)','var(--warn)'];
+
+function smoothLine(pts){
+  if(pts.length < 2) return '';
+  let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for(let i = 0; i < pts.length - 1; i++){
+    const p0 = pts[i-1] || pts[i], p1 = pts[i], p2 = pts[i+1], p3 = pts[i+2] || p2;
+    const c1x = p1[0] + (p2[0]-p0[0])/6, c1y = p1[1] + (p2[1]-p0[1])/6;
+    const c2x = p2[0] - (p3[0]-p1[0])/6, c2y = p2[1] - (p3[1]-p1[1])/6;
+    d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+function callAreaChart(acts){
+  const rows = (Array.isArray(acts) ? acts : []).map(c => {
+    const at = Number(c && c.at);
+    if(!Number.isFinite(at)) return null;
+    const kind = String(c.kind || '');
+    const label = kind === 'skill' ? 'skill' : kind === 'subagent' ? 'subagent' : String(c.name || kindLabel(kind));
+    return {at, label, status: String(c.status || '')};
+  }).filter(Boolean);
+  if(!rows.length) return '';
+  const counts = new Map();
+  for(const row of rows) counts.set(row.label, (counts.get(row.label) || 0) + 1);
+  const ordered = [...counts.entries()].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const top = ordered.slice(0, 5);
+  const cats = top.map(([name], i) => ({name, color: AREA_COLS[i], total: counts.get(name)}));
+  if(ordered.length > 5){
+    const extra = ordered.slice(5).reduce((sum, entry) => sum + entry[1], 0);
+    cats.push({name: 'other', color: 'var(--faint)', total: extra});
+  }
+  const index = new Map(cats.map((cat, i) => [cat.name, i]));
+  const times = rows.map(row => row.at);
+  const minAt = Math.min(...times), maxAt = Math.max(...times);
+  const span = Math.max(1, maxAt - minAt);
+  const buckets = Math.min(24, Math.max(6, Math.ceil(rows.length / 2)));
+  const vals = cats.map(() => Array(buckets).fill(0));
+  for(const row of rows){
+    let ci = index.get(row.label);
+    if(ci == null) ci = index.get('other');
+    if(ci == null) continue;
+    const bi = Math.min(buckets - 1, Math.floor((row.at - minAt) / span * buckets));
+    vals[ci][bi]++;
+  }
+  const totals = Array.from({length: buckets}, (_, i) => vals.reduce((sum, v) => sum + v[i], 0));
+  const rawMax = Math.max(1, ...totals);
+  const step = Math.max(1, Math.ceil(rawMax / 4));
+  const topY = step * 4;
+  const W = 1000, H = 150, L = 38, R = 12, T = 10, B = 14;
+  const x = i => L + i * ((W - L - R) / Math.max(1, buckets - 1));
+  const y = v => T + (H - T - B) * (1 - v / topY);
+  const grid = [0, 1, 2, 3, 4].map(k => {
+    const v = step * k;
+    return `<line x1="${L}" y1="${y(v).toFixed(1)}" x2="${W-R}" y2="${y(v).toFixed(1)}" stroke="currentColor" stroke-opacity="${v === 0 ? .2 : .08}"${v === 0 ? '' : ' stroke-dasharray="2 5"'}/><text x="${L-8}" y="${(y(v)+3.2).toFixed(1)}" text-anchor="end" fill="currentColor" fill-opacity=".42" font-size="10">${v}</text>`;
+  }).join('');
+  let cumulative = Array(buckets).fill(0);
+  let prev = Array(buckets).fill(y(0));
+  const grads = [], areas = [], strokes = [];
+  cats.forEach((cat, ci) => {
+    const topPts = [], bottomPts = [];
+    for(let i = 0; i < buckets; i++){
+      cumulative[i] += vals[ci][i];
+      topPts.push([x(i), y(cumulative[i])]);
+      bottomPts.push([x(i), prev[i]]);
+    }
+    const forward = smoothLine(topPts);
+    const back = smoothLine(bottomPts.slice().reverse()).replace(/^M/, 'L');
+    grads.push(`<linearGradient id="callgrad-${ci}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${cat.color}" stop-opacity=".72"/><stop offset="1" stop-color="${cat.color}" stop-opacity=".10"/></linearGradient>`);
+    areas.push(`<path d="${forward} ${back} Z" fill="url(#callgrad-${ci})"/>`);
+    strokes.push(`<path d="${forward}" fill="none" stroke="${cat.color}" stroke-width="1.3" stroke-opacity=".85"/>`);
+    prev = topPts.map(p => p[1]);
+  });
+  const hitW = (W - L - R) / Math.max(1, buckets - 1);
+  const hits = totals.map((total, i) => {
+    const at = minAt + span * i / Math.max(1, buckets - 1);
+    const where = new Date(at * 1000).toLocaleString('en-US', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
+    return `<rect x="${Math.max(L, x(i) - hitW/2).toFixed(1)}" y="${T}" width="${hitW.toFixed(1)}" height="${H-T-B}" fill="transparent"><title>${esc(where)}: ${fmtNum(total)} call${total === 1 ? '' : 's'}</title></rect>`;
+  }).join('');
+  const multiDay = new Date(minAt * 1000).toDateString() !== new Date(maxAt * 1000).toDateString();
+  const axis = at => {
+    const d = new Date(at * 1000);
+    const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return multiDay ? `${d.getMonth()+1}/${d.getDate()} ${time}` : time;
+  };
+  const midAt = minAt + span / 2;
+  const legend = cats.map(cat => `<span class="ck"><i style="background:${cat.color}"></i>${esc(cat.name)} <b>${fmtNum(cat.total)}</b></span>`).join('');
+  return `<svg class="callchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Latest function calls over time, stacked by function">
+      <defs>${grads.join('')}</defs>
+      ${grid}${areas.join('')}${strokes.join('')}${hits}
+    </svg>
+    <div class="callchart-labels"><span>${esc(axis(minAt))}</span><span>${esc(axis(midAt))}</span><span>${esc(axis(maxAt))}</span></div>
+    <div class="callchart-key">${legend}<span class="ck-note">latest ${fmtNum(rows.length)} calls · band = function</span></div>`;
+}
+function latestCallsCard(){
+  const acts = Array.isArray(S.board.activity) ? S.board.activity : [];
+  const rows = acts.slice(0, 6).map(c => `<tr class="click" tabindex="0" data-act="view" data-view="activity">
+    <td class="time">${fmtTime(c.at)}</td>
+    <td><div class="fncell"><span class="kind ${kindClass(c.kind)}">${esc(kindLabel(c.kind))}</span><span class="fn">${esc(c.name || '—')}</span></div><span class="farg" title="${esc(c.input || '')}">${esc(c.input || '')}</span></td>
+    <td><span class="sesstitle" title="${esc(c.session || '')}">${esc(c.session || '—')}</span></td>
+    <td class="num">${esc(fmtMs(c.ms))}</td>
+    <td>${statusBadge(c.status)}</td>
+  </tr>`).join('');
+  const chart = rows ? callAreaChart(acts) : '';
+  const body = rows
+    ? `<div class="tblwrap"${chart ? ' style="margin-top:12px"' : ''}><table class="tbl">
+        <thead><tr><th>Time</th><th>Function</th><th>Session</th><th class="num">Duration</th><th>Status</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`
+    : `<div class="empty">${usageUnavailable() ? 'OpenCode sessions unavailable.' : 'No function calls recorded yet.'}</div>`;
+  return `<section class="card gap-bottom">
+    <div class="card-head"><h3>Latest function calls</h3>
+      <div class="right"><span>${acts.length ? `${fmtNum(acts.length)} calls · newest first` : ''}</span><button type="button" class="link" data-act="view" data-view="activity">See all</button></div>
+    </div>${chart}${body}</section>`;
+}
+function renderOverview(){
+  const b = S.board;
+  const live = Array.isArray(b.live) ? b.live : [];
+  const agents = Array.isArray(b.agents) ? b.agents : [];
+  const profName = (b.profile && b.profile.id) || S.profile;
+  const attnHTML = attentionItems().map(it => `<div class="aitem"><span class="adot ${it.cls}"></span><div class="abody">
+      <div class="atitle">${it.title}</div><div class="adesc">${it.desc}</div>
+      ${it.btn ? `<div class="aact"><button type="button" class="link" ${it.btn.attrs}>${esc(it.btn.label)}</button></div>` : ''}
+    </div></div>`).join('') + `<div class="nline">Rule decisions and blocked attempts are not recorded by OpenCode.</div>`;
+  const alist = agents.length ? agents.slice(0, 8).map(a => `<div class="arow ${a.enabled ? '' : 'off'}">
+      <i class="adotc" style="background:${agentColor(a.id)}"></i>
+      <span class="aname">${esc(a.id)}</span><span class="pill neutral">${esc(a.mode || 'agent')}</span>
+      <span class="ameta" title="subagent launches only">${usageUnavailable() ? '— launches' : `${fmtNum(a.launches)} launch${Number(a.launches) === 1 ? '' : 'es'}`}</span>
+      <button type="button" class="sw ${a.enabled ? 'on' : ''}" role="switch" aria-checked="${a.enabled ? 'true' : 'false'}" aria-label="${a.enabled ? 'Disable' : 'Enable'} ${esc(a.id)}" data-act="toggle-agent" data-agent="${esc(a.id)}" ${S.togglePending ? 'disabled' : ''}></button>
+    </div>`).join('') : `<div class="empty">No agents found in this profile.</div>`;
+  return `<div class="kpis">${unusedKPI()}${runningKPI()}${callsKPI()}</div>
+  <div class="ov-grid">
+    <section class="card">
+      <div class="card-head"><h3>Running now</h3>
+        <div class="right"><span>${esc(profName)}</span><button type="button" class="link" data-act="view" data-view="activity">Open activity</button></div>
+      </div>
+      ${liveListHTML(live)}
+    </section>
+    <section class="card">
+      <div class="card-head"><h3>Needs attention</h3></div>
+      <div class="attn">${attnHTML}</div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h3>Agents in ${esc(profName)}</h3>
+        <div class="right"><button type="button" class="link" data-act="view" data-view="agents">All ${fmtNum(agents.length)} agents</button></div>
+      </div>
+      <div class="alist">${alist}</div>
+    </section>
+  </div>
+  ${latestCallsCard()}`;
+}
+
+/* ---------- agents view ---------- */
+function agentSwitch(a){
+  return `<button type="button" class="sw ${a.enabled ? 'on' : ''}" role="switch" aria-checked="${a.enabled ? 'true' : 'false'}" aria-label="${a.enabled ? 'Disable' : 'Enable'} ${esc(a.id)}" data-act="toggle-agent" data-agent="${esc(a.id)}" ${S.togglePending ? 'disabled' : ''}></button>`;
+}
+function renderAgents(){
+  const agents = Array.isArray(S.board.agents) ? S.board.agents : [];
+  const total = agents.length, enabled = agents.filter(a => a.enabled).length;
+  const subagents = agents.filter(a => a.mode === 'subagent').length;
+  const statstrip = `<div class="statstrip">
+    <div class="mstat"><div class="ml">Total agents</div><div class="mv">${fmtNum(total)}</div></div>
+    <div class="mstat"><div class="ml">Enabled</div><div class="mv">${fmtNum(enabled)}</div></div>
+    <div class="mstat"><div class="ml">Disabled</div><div class="mv">${fmtNum(total - enabled)}</div></div>
+    <div class="mstat"><div class="ml">Subagents</div><div class="mv">${fmtNum(subagents)}</div></div>
+  </div>`;
+  if(!agents.length){
+    return statstrip + `<section class="card"><div class="empty">No agents found in this profile.</div></section>`;
+  }
+  let selected = agents.find(a => a.id === S.selectedAgent);
+  if(!selected){ selected = agents[0]; S.selectedAgent = selected.id; }
+  const rows = agents.map(a => `<div class="agentrow ${a.id === selected.id ? 'sel' : ''} ${a.enabled ? '' : 'off'}" role="button" tabindex="0" data-act="select-agent" data-agent="${esc(a.id)}">
+      <span class="an"><i class="adotc" style="background:${agentColor(a.id)}"></i><span class="aname">${esc(a.id)}</span><span class="amode">${esc(a.mode || 'agent')}</span></span>
+      <span class="amodel" title="${esc(a.model || 'default')}">${esc(a.model || 'default')}</span>
+      <span class="acalls" title="subagent launches only">${launchCount(a, 'launches')}</span>
+      <span class="afail ${!usageUnavailable() && Number(a.failed_launches) ? 'nonzero' : ''}" title="Failed launches">${launchCount(a, 'failed_launches')}</span>
+      ${agentSwitch(a)}
+    </div>`).join('');
+  const a = selected;
+  const detail = `<section class="card">
+    <div class="detail-head">
+      <div>
+        <h2><i class="adotc lg" style="background:${agentColor(a.id)}"></i> ${esc(a.id)}</h2>
+        <div class="badges">
+          <span class="pill neutral">${esc(a.mode || 'agent')}</span>
+          <span class="pill neutral">source: ${esc(a.source || '—')}</span>
+          <span class="pill neutral mono">${esc(a.model || 'default')}</span>
+          <span class="pill ${a.enabled ? 'allow' : 'neutral'}">${a.enabled ? 'enabled' : 'disabled'}</span>
+        </div>
+      </div>
+      ${agentSwitch(a)}
+    </div>
+    <p class="desc">${a.description ? esc(a.description) : '<span class="faint">No description.</span>'}</p>
+    <div class="mini-stats">
+      <div class="mstat"><div class="ml" title="subagent launches only">Launches</div><div class="mv">${launchCount(a, 'launches')}</div></div>
+      <div class="mstat"><div class="ml">Failed launches</div><div class="mv ${!usageUnavailable() && Number(a.failed_launches) ? 'danger' : ''}">${launchCount(a, 'failed_launches')}</div></div>
+      <div class="mstat"><div class="ml">Mode</div><div class="mv sm">${esc(a.mode || '—')}</div></div>
+      <div class="mstat"><div class="ml">Source</div><div class="mv sm">${esc(a.source || '—')}</div></div>
+    </div>
+    <div class="info-note">Capabilities are profile-wide rules; edit them in Policies.</div>
+    <div style="margin-top:10px"><button type="button" class="btn small" data-act="view" data-view="policies">Open policies</button></div>
+    <div class="detail-sec">About launch counts</div>
+    <p class="desc" style="margin-bottom:0">${usageUnavailable() ? 'OpenCode sessions are unavailable, so launch counts cannot be shown.' : `Launch counts cover subagent launches recorded in the last ${fmtNum(usageDays())} days. Primary agent work is not attributed to agents.`}</p>
+  </section>`;
+  return `${statstrip}
+  <div class="split">
+    <section class="card">
+      <div class="card-head"><h3>Agents</h3><div class="right"><span>${fmtNum(enabled)} enabled · ${fmtNum(total)} total</span></div></div>
+      <div class="ahead"><span>Agent</span><span>Model</span><span class="r">Launches</span><span class="r">Failed</span><span></span></div>
+      ${rows}
+      <div class="nline">OpenCode records subagent launches, not work done by primary agents. Calls are not attributed to agents.</div>
+    </section>
+    ${detail}
+  </div>`;
+}
+
+/* ---------- activity view ---------- */
+function activityCarpetCard(){
+  if(usageUnavailable()){
+    return `<section class="card"><div class="card-head"><h3>Activity carpet</h3></div><div class="empty">OpenCode sessions unavailable</div></section>`;
+  }
+  const u = S.board.usage || {};
+  const daily = (Array.isArray(u.daily) ? u.daily : []).map(v => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, n) : 0; });
+  if(!daily.length){
+    return `<section class="card"><div class="card-head"><h3>Activity carpet</h3></div><div class="empty">No calls recorded in this window yet.</div></section>`;
+  }
+  const DAY = 86400000;
+  const today = new Date(); today.setHours(0,0,0,0);
+  const todayMs = today.getTime();
+  const n = daily.length;
+  const oldestMs = todayMs - (n - 1) * DAY;
+  const oldestDow = (new Date(oldestMs).getDay() + 6) % 7;
+  const gridStart = oldestMs - oldestDow * DAY;
+  const todayOffset = Math.round((todayMs - gridStart) / DAY);
+  const weeks = Math.floor(todayOffset / 7) + 1;
+  const max = Math.max(...daily, 1);
+  const byMs = new Map();
+  daily.forEach((v, i) => byMs.set(oldestMs + i * DAY, v));
+  let cells = '';
+  for(let c = 0; c < weeks * 7; c++){
+    const ms = gridStart + c * DAY;
+    if(ms < oldestMs || ms > todayMs){ cells += '<span class="hcell blank"></span>'; continue; }
+    const v = byMs.get(ms) || 0;
+    const level = v === 0 ? 0 : v <= max * 0.25 ? 1 : v <= max * 0.5 ? 2 : v <= max * 0.75 ? 3 : 4;
+    const label = new Date(ms).toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric'});
+    const isToday = ms === todayMs;
+    cells += `<span class="hcell${level ? ' l' + level : ''}${isToday ? ' today' : ''}" title="${esc(label)}${isToday ? ' (today)' : ''}: ${fmtNum(v)} calls"></span>`;
+  }
+  const rowLabels = ['Mon','','Wed','','Fri','',''].map(d => `<span>${d}</span>`).join('');
+  const active = daily.filter(v => v > 0).length;
+  let longest = 0, run = 0, current = 0;
+  for(const v of daily){ if(v > 0){ run++; if(run > longest) longest = run; } else run = 0; }
+  for(let i = n - 1; i >= 0; i--){ if(daily[i] > 0) current++; else break; }
+  let busyIdx = 0;
+  daily.forEach((v, i) => { if(v > daily[busyIdx]) busyIdx = i; });
+  const busyDate = new Date(oldestMs + busyIdx * DAY).toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric'});
+  const total = daily.reduce((a, b) => a + b, 0);
+  return `<section class="card">
+    <div class="card-head"><h3>Activity carpet</h3><div class="right">last ${fmtNum(n)} days · ${fmtNum(total)} calls</div></div>
+    <div class="carpet-wrap">
+      <div class="carpet-left">
+        <div class="carpet-days" aria-hidden="true">${rowLabels}</div>
+        <div class="carpet" role="img" aria-label="Calls per day for the last ${fmtNum(n)} days">${cells}</div>
+      </div>
+      <div class="carpet-side">
+        <div class="cstat"><span>Active days</span><b>${fmtNum(active)} of ${fmtNum(n)}</b></div>
+        <div class="cstat"><span>Busiest day</span><b>${fmtNum(daily[busyIdx])} · ${esc(busyDate)}</b></div>
+        <div class="cstat"><span>Current streak</span><b>${fmtNum(current)} day${current === 1 ? '' : 's'}</b></div>
+        <div class="cstat"><span>Longest streak</span><b>${fmtNum(longest)} day${longest === 1 ? '' : 's'}</b></div>
+      </div>
+    </div>
+    <div class="heatlegend"><span>Less</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>More</span><i class="htoday"></i><span class="hlab">today · hover a cell for its count</span></div>
+    <div class="mlegend"><span>Each cell is one day; darker amber means more calls. Failed calls per day are not recorded by OpenCode.</span></div>
+  </section>`;
+}
+function toolEntry(t, unit){
+  const failed = Number(t.failed) || 0;
+  const bits = [`<span class="${failed ? 'failtxt' : 'faint'}">${fmtNum(failed)} failed</span>`];
+  if(t.typical_ms != null && Number.isFinite(Number(t.typical_ms))) bits.push(`<span class="faint">${esc(fmtMs(t.typical_ms))} typical</span>`);
+  if(t.sessions != null && Number.isFinite(Number(t.sessions))) bits.push(`<span class="faint">${fmtNum(t.sessions)} session${Number(t.sessions) === 1 ? '' : 's'}</span>`);
+  return `<div class="titem">
+    <div class="trow"><span class="tname mono" title="${esc(t.name || '')}">${esc(t.name || '—')}</span><span class="tnum">${fmtNum(t.calls)} <small>${esc(unit)}</small></span></div>
+    <div class="tmeta">${bits.join('<span class="sep">·</span>')}</div>
+  </div>`;
+}
+function sortedByCalls(arr){
+  return (Array.isArray(arr) ? arr.slice() : []).sort((a,b) => (Number(b.calls) || 0) - (Number(a.calls) || 0));
+}
+function toolsCard(){
+  const u = S.board.usage || {};
+  const days = u.days != null ? u.days : 30;
+  if(!u.available){
+    return `<section class="card"><div class="card-head"><h3>Tools, last ${esc(String(days))} days</h3></div><div class="empty">OpenCode sessions unavailable</div></section>`;
+  }
+  const tools = sortedByCalls(u.tools).slice(0, 8);
+  const sections = [
+    {title:'Code Mode calls', unit:'calls', items:sortedByCalls(u.code_mode)},
+    {title:'Skill loads', unit:'calls', items:sortedByCalls(u.skills)},
+    {title:'Subagent launches', unit:'launches', items:sortedByCalls(u.agents)}
+  ].filter(s => s.items.length);
+  let html = tools.length ? `<div class="tlist">${tools.map(t => toolEntry(t, 'calls')).join('')}</div>` : '';
+  for(const s of sections){
+    html += `<div class="tsection"><div class="tsec-title">${esc(s.title)} <span class="faint">· ${fmtNum(s.items.length)}</span></div><div class="tlist">${s.items.map(t => toolEntry(t, s.unit)).join('')}</div></div>`;
+  }
+  if(!html) html = `<div class="empty">No calls recorded in this window.</div>`;
+  return `<section class="card">
+    <div class="card-head"><h3>Tools, last ${esc(String(days))} days</h3><div class="right">${fmtNum(tools.length)} shown</div></div>
+    ${html}
+  </section>`;
+}
+function filterActivity(list, filter, query){
+  const q = String(query || '').trim().toLowerCase();
+  return list.map((c, i) => ({c, i})).filter(({c}) => {
+    const cat = statusCat(c.status);
+    if(filter === 'running' && cat !== 'running') return false;
+    if(filter === 'failed' && cat !== 'failed') return false;
+    if(filter === 'completed' && cat !== 'ok') return false;
+    if(q){
+      const hay = `${c.name || ''} ${c.input || ''} ${c.session || ''} ${c.kind || ''} ${c.status || ''}`.toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+function callKey(c, i){ return `${i}:${c.at}:${c.kind}:${c.name}`; }
+function activityRowsHTML(list){
+  const acts = Array.isArray(list) ? list : [];
+  const visible = filterActivity(acts, S.callFilter, S.callQuery);
+  if(!visible.length){
+    const msg = acts.length ? 'No calls match these filters.' : (usageUnavailable() ? 'OpenCode sessions unavailable.' : 'No function calls recorded.');
+    return `<tr><td colspan="5"><div class="empty">${esc(msg)}</div></td></tr>`;
+  }
+  return visible.map(({c, i}) => {
+    const key = callKey(c, i);
+    const open = S.expandedCall === key;
+    const head = `<tr class="click ${open ? 'sel' : ''}" tabindex="0" data-act="expand-call" data-key="${esc(key)}">
+      <td class="time">${fmtTime(c.at)}</td>
+      <td><div class="fncell"><span class="kind ${kindClass(c.kind)}">${esc(kindLabel(c.kind))}</span><span class="fn">${esc(c.name || '—')}</span></div><span class="farg" title="${esc(c.input || '')}">${esc(c.input || '')}</span></td>
+      <td><span class="sesstitle" title="${esc(c.session || '')}">${esc(c.session || '—')}</span></td>
+      <td class="num">${esc(fmtMs(c.ms))}</td>
+      <td>${statusBadge(c.status)}</td>
+    </tr>`;
+    if(!open) return head;
+    const rawMs = (c.ms != null && Number.isFinite(Number(c.ms))) ? ` <span class="faint">(${fmtNum(c.ms)} ms)</span>` : '';
+    return head + `<tr class="rowdetail"><td colspan="5"><div class="detailbox">
+      <div><div class="dl">Full input</div><code>${esc(c.input || '—')}</code></div>
+      <div><div class="dl">Session</div><code>${esc(c.session || '—')}</code><div class="dl" style="margin-top:8px">Raw status</div><code>${esc(c.status != null ? String(c.status) : '—')}</code></div>
+      <div><div class="dl">Duration</div><code>${esc(fmtMs(c.ms))}${rawMs}</code><div class="dl" style="margin-top:8px">Time</div><code>${fmtTime(c.at)} <span class="faint">${esc(fmtDate(c.at))}</span></code></div>
+      <div class="dnote">Matched rule and blocked attempts are not recorded by OpenCode.</div>
+    </div></td></tr>`;
+  }).join('');
+}
+function activityCounts(){
+  const acts = Array.isArray(S.board.activity) ? S.board.activity : [];
+  let running = 0, failed = 0, ok = 0;
+  for(const c of acts){
+    const cat = statusCat(c.status);
+    if(cat === 'running') running++;
+    else if(cat === 'failed') failed++;
+    else if(cat === 'ok') ok++;
+  }
+  return {all: acts.length, running, failed, ok};
+}
+function renderActivity(){
+  const acts = Array.isArray(S.board.activity) ? S.board.activity : [];
+  const counts = activityCounts();
+  const shown = filterActivity(acts, S.callFilter, S.callQuery).length;
+  const chip = (f, label, n) => `<button type="button" class="chip ${S.callFilter === f ? 'on' : ''}" data-act="call-filter" data-filter="${f}">${esc(label)} <span class="cc">${fmtNum(n)}</span></button>`;
+  return `<div class="acols">
+    ${activityCarpetCard()}
+    ${toolsCard()}
+  </div>
+  <section class="card">
+    <div class="card-head"><h3>Function calls</h3><div class="right"><span id="callShown">${fmtNum(shown)} shown · newest first</span></div></div>
+    <div class="chips">
+      ${chip('all','All',counts.all)}${chip('running','Running',counts.running)}${chip('failed','Failed',counts.failed)}${chip('completed','Completed',counts.ok)}
+      <span style="flex:1"></span>
+      <input class="search" id="callSearch" type="search" placeholder="Search name, input, session…" aria-label="Search function calls" value="${esc(S.callQuery)}" autocomplete="off">
+    </div>
+    <div class="tblwrap"><table class="tbl">
+      <thead><tr><th>Time</th><th>Function</th><th>Session</th><th class="num">Duration</th><th>Status</th></tr></thead>
+      <tbody id="callRows">${activityRowsHTML(acts)}</tbody>
+    </table></div>
+    <div class="mlegend"><span>Inputs and titles are already redacted by harn. Click a row for details.</span></div>
+  </section>`;
+}
+function updateActivityRows(){
+  if(S.view !== 'activity' || !S.board) return;
+  const tbody = document.getElementById('callRows');
+  if(!tbody) return;
+  const acts = Array.isArray(S.board.activity) ? S.board.activity : [];
+  tbody.innerHTML = activityRowsHTML(acts);
+  const shownEl = document.getElementById('callShown');
+  if(shownEl) shownEl.textContent = `${fmtNum(filterActivity(acts, S.callFilter, S.callQuery).length)} shown · newest first`;
+}
+
+/* ---------- policies view ---------- */
+function ruleKey(r){ return String(r.action) + '\u0000' + String(r.resource); }
+function ruleFormHTML(){
+  const f = S.ruleForm;
+  if(!f || !S.perm) return '';
+  const actions = Array.isArray(S.perm.actions) ? S.perm.actions.slice() : [];
+  if(f.action && !actions.some(a => a.id === f.action)) actions.push({id:f.action, label:f.action});
+  const limits = S.perm.limits || {};
+  const maxRes = Number(limits.max_resource) > 0 ? Number(limits.max_resource) : 256;
+  const opts = actions.map(a => `<option value="${esc(a.id)}" ${a.id === f.action ? 'selected' : ''}>${esc(a.label || a.id)}${a.label && a.label !== a.id ? ' (' + esc(a.id) + ')' : ''}</option>`).join('');
+  const dis = f.saving ? 'disabled' : '';
+  const effects = ['allow','ask','deny'].map(e => `<label class="effectopt ${e} ${f.effect === e ? 'on' : ''}"><input type="radio" name="effect" value="${e}" ${f.effect === e ? 'checked' : ''} ${dis}><span>${e}</span></label>`).join('');
+  return `<form class="ruleform" id="ruleForm" novalidate>
+    <div class="rf-head"><h4>${f.mode === 'edit' ? 'Edit rule' : 'Add rule'}</h4>
+      <span class="faint">${f.mode === 'edit' ? 'Editing keeps the rule\'s place in the list; changing to an existing rule is refused.' : 'Wildcard rules are placed before specific rules for the same action.'}</span>
+    </div>
+    <div class="rf-grid">
+      <div class="field"><label for="rule-action">Action</label><select id="rule-action" class="select" ${dis}>${opts || '<option value="">(no actions)</option>'}</select></div>
+      <div class="field"><label for="rule-resource">Resource (required)</label><input id="rule-resource" class="input mono" type="text" required maxlength="${maxRes}" value="${esc(f.resource || '')}" placeholder="e.g. git status or *" autocomplete="off" spellcheck="false" ${dis}></div>
+    </div>
+    <div class="field"><span class="flabel">Effect</span><div class="effectseg" role="radiogroup" aria-label="Effect">${effects}</div></div>
+    ${f.error ? `<div class="formerr" role="alert">${esc(f.error)}</div>` : ''}
+    <div class="rf-actions">
+      <button type="submit" class="btn primary small" ${dis}>${f.saving ? 'Saving…' : 'Save rule'}</button>
+      <button type="button" class="btn small ghost" data-act="rule-cancel" ${dis}>Cancel</button>
+    </div>
+  </form>`;
+}
+function renderPolicies(){
+  if(S.permLoading && !S.perm) return `<section class="card"><div class="empty">Loading permission rules…</div></section>`;
+  if(!S.perm){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load permission rules${S.permError ? ': ' + esc(S.permError) : ''}.</p><button type="button" class="btn small" data-act="perm-retry">Retry</button></div></section>`;
+  }
+  const p = S.perm;
+  const rules = Array.isArray(p.rules) ? p.rules : [];
+  const actions = Array.isArray(p.actions) ? p.actions : [];
+  const limits = p.limits || {};
+  const maxRules = Number(limits.max_rules) > 0 ? Number(limits.max_rules) : null;
+  const maxRes = Number(limits.max_resource) > 0 ? Number(limits.max_resource) : null;
+  const atMax = maxRules != null && rules.length >= maxRules;
+  const labelFor = id => { const a = actions.find(x => x.id === id); return a && a.label ? a.label : id; };
+  const rows = rules.map((r, i) => {
+    const key = ruleKey(r);
+    const confirming = S.deleteKey === key;
+    const deleting = S.deletingKey === key;
+    const eff = ['allow','ask','deny'].includes(r.effect) ? r.effect : 'neutral';
+    const res = r.resource === '*'
+      ? `<span class="wild" title="Matches every resource">*</span> <span class="faint">wildcard</span>`
+      : `<code class="res">${esc(r.resource)}</code>`;
+    const acts = confirming
+      ? `<span class="confirmtxt">Delete rule?</span>
+         <button type="button" class="btn small danger" data-act="rule-delete" data-idx="${i}" ${S.deletingKey ? 'disabled' : ''}>${deleting ? 'Deleting…' : 'Confirm'}</button>
+         <button type="button" class="btn small ghost" data-act="rule-delete-cancel" ${deleting ? 'disabled' : ''}>Cancel</button>`
+      : `<button type="button" class="btn small" data-act="rule-edit" data-idx="${i}" ${S.deletingKey ? 'disabled' : ''}>Edit</button>
+         <button type="button" class="btn small" data-act="rule-delete" data-idx="${i}" ${S.deletingKey ? 'disabled' : ''}>Delete</button>`;
+    return `<tr>
+      <td class="num idx">${i + 1}</td>
+      <td><div class="rlabel">${esc(labelFor(r.action))}</div><div class="rid mono">${esc(r.action)}</div></td>
+      <td>${res}</td>
+      <td><span class="pill ${eff}">${esc(r.effect)}</span></td>
+      <td><div class="rowacts">${acts}</div></td>
+    </tr>`;
+  }).join('');
+  const table = rules.length
+    ? `<div class="tblwrap"><table class="tbl rules-tbl">
+        <thead><tr><th class="num">#</th><th>Action</th><th>Resource</th><th>Effect</th><th>Actions</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`
+    : `<div class="empty">No profile rules. OpenCode defaults apply.</div>`;
+  const limitParts = [];
+  if(maxRules != null) limitParts.push(`up to ${fmtNum(maxRules)} rules`);
+  if(maxRes != null) limitParts.push(`resource up to ${fmtNum(maxRes)} characters`);
+  const limitTxt = limitParts.length ? `Limits: ${limitParts.join(' · ')}.` : '';
+  const addDisabled = !!S.ruleForm || atMax;
+  const addTitle = atMax ? `Rule limit reached (${maxRules})` : S.ruleForm ? 'Finish the open editor first' : 'Add a profile rule';
+  const liveTxt = p.running
+    ? 'OpenCode is running, so saved rules apply <b>live</b>.'
+    : 'OpenCode is not running, so saved rules apply on the next full start (<b>full</b>).';
+  const matrixRows = Array.isArray(p.matrix) ? p.matrix : [];
+  const matrix = matrixRows.length ? `<section class="card" style="margin-bottom:14px">
+    <div class="card-head"><h3>Action defaults</h3><div class="right"><span>click an action to cycle its wildcard rule: allow, ask, deny, inherit</span></div></div>
+    <div class="tblwrap"><table class="tbl">
+      <thead><tr><th>Action</th><th>Inherited</th><th>Profile wildcard</th><th>Effective</th><th></th></tr></thead>
+      <tbody>${matrixRows.map(row => {
+        const inh = row.inherited ? `<span class="pill ${row.inherited.effect === 'allow' ? 'allow' : row.inherited.effect === 'ask' ? 'ask' : 'deny'}">${esc(row.inherited.effect)}</span> <span class="faint">${esc(row.inherited.layer)}</span>` : '<span class="faint">OpenCode default</span>';
+        const own = row.own ? `<span class="pill ${row.own === 'allow' ? 'allow' : row.own === 'ask' ? 'ask' : 'deny'}">${esc(row.own)}</span>` : '<span class="faint">inherits</span>';
+        const eff = row.effective ? `<span class="pill ${row.effective === 'allow' ? 'allow' : row.effective === 'ask' ? 'ask' : 'deny'}">${esc(row.effective)}</span>` : '<span class="faint">—</span>';
+        return `<tr><td><div class="rlabel">${esc(row.label || row.action)}</div><div class="rid mono">${esc(row.action)}</div></td><td>${inh}</td><td>${own}</td><td>${eff}</td><td class="num"><button type="button" class="btn small" data-act="perm-cycle" data-action="${esc(row.action)}">Cycle</button></td></tr>`;
+      }).join('')}</tbody>
+    </table></div>
+  </section>` : '';
+  return `${matrix}<div class="split pol-split">
+    <section class="card">
+      <div class="card-head"><h3>Profile permission rules</h3>
+        <div class="right"><span>${fmtNum(rules.length)}${maxRules != null ? ' of ' + fmtNum(maxRules) : ''} rule${rules.length === 1 ? '' : 's'}</span>
+          <button type="button" class="btn primary small" data-act="rule-add" ${addDisabled ? 'disabled' : ''} title="${esc(addTitle)}">Add rule</button>
+        </div>
+      </div>
+      ${ruleFormHTML()}
+      ${table}
+      <div class="nline">Rules apply in order. New wildcard rules are placed before specific rules for the same action. Editing keeps the rule in its place; changing its action or resource to an existing rule is refused. Catalog, overlay and disabled-item policies are built separately and still apply.</div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h3>How rules apply</h3></div>
+      <div class="info-list">
+        <p>These are harn's profile-wide rules (<code>Profile.permissions</code>). They are written into the generated profile and apply to every agent in it.</p>
+        <p>${liveTxt}</p>
+        <p>Browser edits race with an unsaved draft in the TUI. The TUI's unsaved copy can overwrite these rules later.</p>
+        <p>Action defaults come from the profile's overlay and catalog. harn has no per-agent capability or rule-decision recording yet, so this is profile-wide.</p>
+        ${limitTxt ? `<p class="faint">${esc(limitTxt)}</p>` : ''}
+      </div>
+    </section>
+  </div>`;
+}
+function focusRule(){
+  const inp = document.getElementById('rule-resource');
+  if(inp){ inp.focus(); if(inp.select && S.ruleForm && S.ruleForm.mode === 'edit') inp.select(); }
+}
+function openAddRule(){
+  if(!S.perm || S.ruleForm) return;
+  const rules = Array.isArray(S.perm.rules) ? S.perm.rules : [];
+  const limits = S.perm.limits || {};
+  if(Number(limits.max_rules) > 0 && rules.length >= Number(limits.max_rules)){
+    toast(`Rule limit reached (${limits.max_rules})`);
+    return;
+  }
+  const actions = Array.isArray(S.perm.actions) ? S.perm.actions : [];
+  S.deleteKey = null;
+  S.ruleForm = {mode:'add', action: actions[0] ? actions[0].id : '', resource:'', effect:'ask', original:null, error:'', saving:false};
+  renderSidebar();
+  renderContent();
+  focusRule();
+}
+function openEditRule(idx){
+  if(!S.perm || S.ruleForm) return;
+  const r = Array.isArray(S.perm.rules) ? S.perm.rules[idx] : null;
+  if(!r) return;
+  S.deleteKey = null;
+  S.ruleForm = {
+    mode:'edit', action:r.action, resource:r.resource,
+    effect: ['allow','ask','deny'].includes(r.effect) ? r.effect : 'ask',
+    original:{action:r.action, resource:r.resource}, error:'', saving:false
+  };
+  renderSidebar();
+  renderContent();
+  focusRule();
+}
+function applyPermResult(res){
+  if(!S.perm) S.perm = {rules:[]};
+  S.perm.revision = res.revision;
+  if(Array.isArray(res.rules)) S.perm.rules = res.rules;
+}
+async function saveRule(){
+  const f = S.ruleForm;
+  if(!f || f.saving || !S.perm) return;
+  const resource = String(f.resource || '').trim();
+  const limits = S.perm.limits || {};
+  const maxRes = Number(limits.max_resource) > 0 ? Number(limits.max_resource) : 0;
+  let err = '';
+  if(!f.action) err = 'Choose an action.';
+  else if(!resource) err = 'Resource is required.';
+  else if(maxRes && resource.length > maxRes) err = `Resource must be at most ${maxRes} characters.`;
+  if(err){
+    f.error = err;
+    renderContent();
+    const inp = document.getElementById('rule-resource');
+    if(inp) inp.focus();
+    return;
+  }
+  f.error = '';
+  f.saving = true;
+  renderContent();
+  const prof = S.profile;
+  const body = f.mode === 'edit'
+    ? {op:'set', profile:prof, revision:S.perm.revision, original:{action:f.original.action, resource:f.original.resource}, rule:{action:f.action, resource, effect:f.effect}}
+    : {op:'set', profile:prof, revision:S.perm.revision, original:null, rule:{action:f.action, resource, effect:f.effect}};
+  try {
+    const res = await api('/api/permissions', {method:'POST', body});
+    if(prof !== S.profile) return;
+    applyPermResult(res);
+    S.ruleForm = null;
+    toast(`Rule saved · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    renderApp();
+    loadBoard({quiet:true});
+  } catch(e) {
+    if(prof !== S.profile) return;
+    if(e.status === 409){
+      S.ruleForm = null;
+      showBanner('warn', 'Profile changed elsewhere; reloaded');
+      renderContent();
+      await loadPermissions();
+      loadBoard({quiet:true});
+      return;
+    }
+    f.saving = false;
+    f.error = e.message;
+    const kind = e.status >= 500 ? 'warn' : 'error';
+    showBanner(kind, e.message, false);
+    renderContent();
+    await loadPermissions({quiet:true});
+    loadBoard({quiet:true});
+  }
+}
+async function deleteRule(idx){
+  if(!S.perm) return;
+  const rule = Array.isArray(S.perm.rules) ? S.perm.rules[idx] : null;
+  if(!rule) return;
+  const key = ruleKey(rule);
+  if(S.deleteKey !== key){
+    S.deleteKey = key;
+    renderContent();
+    return;
+  }
+  if(S.deletingKey) return;
+  S.deletingKey = key;
+  renderContent();
+  const prof = S.profile;
+  try {
+    const res = await api('/api/permissions', {method:'POST', body:{op:'delete', profile:prof, revision:S.perm.revision, rule:{action:rule.action, resource:rule.resource}}});
+    if(prof !== S.profile) return;
+    applyPermResult(res);
+    S.deleteKey = null; S.deletingKey = null;
+    toast(`Rule deleted · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    renderApp();
+    loadBoard({quiet:true});
+  } catch(e) {
+    if(prof !== S.profile) return;
+    S.deleteKey = null; S.deletingKey = null;
+    if(e.status === 409){
+      showBanner('warn', 'Profile changed elsewhere; reloaded');
+      renderContent();
+      await loadPermissions();
+      loadBoard({quiet:true});
+      return;
+    }
+    const kind = e.status >= 500 ? 'warn' : 'error';
+    showBanner(kind, e.message, false);
+    renderContent();
+    await loadPermissions({quiet:true});
+    loadBoard({quiet:true});
+  }
+}
+
+/* ---------- Phase 1 data, views and modal editor ---------- */
+function displayValue(value){
+  if(value === null || value === undefined) return 'null';
+  if(typeof value === 'string') return value;
+  return JSON.stringify(value);
+}
+function currentRevision(){
+  if(S.inv) return S.inv.revision;
+  if(S.settings) return S.settings.revision;
+  if(S.overlay) return S.overlay.revision;
+  if(S.usage) return S.usage.revision;
+  if(S.perm) return S.perm.revision;
+  if(S.board) return S.board.revision;
+  return null;
+}
+async function loadInventory(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  if(!opts.quiet){ S.invLoading = true; renderContent(); }
+  try {
+    const data = await api('/api/inventory?profile=' + encodeURIComponent(prof));
+    if(prof !== S.profile) return;
+    S.inv = data || {};
+    S.invLoading = false; S.invError = null;
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.invLoading = false; S.invError = err.message;
+  }
+  if(prof === S.profile){ renderSidebar(); renderContent(); }
+}
+async function loadSettings(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  const agent = S.settingsAgent || '';
+  if(!opts.quiet){ S.settingsLoading = true; renderContent(); }
+  try {
+    let path = '/api/settings?profile=' + encodeURIComponent(prof);
+    if(agent) path += '&agent=' + encodeURIComponent(agent);
+    const data = await api(path);
+    if(prof !== S.profile || agent !== (S.settingsAgent || '')) return;
+    S.settings = data || {};
+    S.settingsLoading = false; S.settingsError = null;
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.settingsLoading = false; S.settingsError = err.message;
+  }
+  if(prof === S.profile){ renderSidebar(); renderContent(); }
+}
+async function loadOverlay(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  if(!opts.quiet){ S.overlayLoading = true; renderContent(); }
+  try {
+    const data = await api('/api/overlay?profile=' + encodeURIComponent(prof));
+    if(prof !== S.profile) return;
+    S.overlay = data || {};
+    S.overlayLoading = false; S.overlayError = null;
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.overlayLoading = false; S.overlayError = err.message;
+  }
+  if(prof === S.profile){ renderSidebar(); renderContent(); }
+}
+async function loadUsage(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  const scope = S.usageScope || 'profile';
+  if(!opts.quiet){ S.usageLoading = true; renderContent(); }
+  try {
+    const data = await api('/api/usage?profile=' + encodeURIComponent(prof) + '&scope=' + encodeURIComponent(scope) + '&days=30');
+    if(prof !== S.profile || scope !== S.usageScope) return;
+    S.usage = data || {};
+    S.usageLoading = false; S.usageError = null;
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.usageLoading = false; S.usageError = err.message;
+  }
+  if(prof === S.profile){ renderSidebar(); renderContent(); }
+}
+async function loadPrompt(opts){
+  opts = opts || {};
+  if(!S.profile) return;
+  const prof = S.profile;
+  if(!opts.quiet){ S.promptLoading = true; renderContent(); }
+  try {
+    const data = await api('/api/prompt?profile=' + encodeURIComponent(prof));
+    if(prof !== S.profile) return;
+    S.prompt = data || {};
+    S.promptLoading = false; S.promptError = null;
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.promptLoading = false; S.promptError = err.message;
+  }
+  if(prof === S.profile){ renderSidebar(); renderContent(); }
+}
+function openPromptFile(key){
+  const prof = S.profile;
+  const loading = {kind:'loading', title:'Reading file…'};
+  openModal(loading);
+  api('/api/prompt/file?profile=' + encodeURIComponent(prof) + '&key=' + encodeURIComponent(key)).then(data => {
+    if(S.profile !== prof || S.modal !== loading) return;
+    openModal({kind:'text', title:data.label || 'Prompt file', note:(data.note || '') + (data.masked ? ' · secrets masked' : ''), text:data.text || ''});
+  }).catch(err => {
+    if(S.profile !== prof || S.modal !== loading) return;
+    closeModal(); showBanner('error', err.message, true);
+  });
+}
+async function startJob(action, payload){
+  if(!S.profile) return;
+  if(jobRunning()){ toast('A job is already running'); return; }
+  try {
+    const res = await api('/api/jobs', {method:'POST', body:Object.assign({profile:S.profile, action}, payload || {})});
+    if(!res.job) throw new Error('No job started');
+    S.job = res.job;
+    renderHeader();
+    if(['prompt','overlay','agents'].includes(S.view)) renderContent();
+    pollJob();
+  } catch(err) {
+    showBanner(err.status === 409 ? 'warn' : 'error', err.message, err.status !== 409);
+  }
+}
+async function pollJob(){
+  const job = S.job;
+  if(!job || job.status !== 'running' || S.jobPollBusy) return;
+  S.jobPollBusy = true;
+  try {
+    const res = await api('/api/job?id=' + encodeURIComponent(job.id));
+    if(S.job && S.job.id === job.id){
+      if(!res.job){
+        S.job = Object.assign({}, job, {status:'error', error:'Job result is no longer available'});
+      } else {
+        S.job = res.job;
+      }
+      if(S.job.status === 'running'){
+        renderHeader();
+        S.jobPollBusy = false;
+        setTimeout(pollJob, 450);
+        return;
+      }
+      S.jobPollBusy = false;
+      await finishJob(S.job);
+      return;
+    }
+  } catch(err) {
+    if(S.job && S.job.id === job.id){
+      S.job = Object.assign({}, job, {status:'error', error:err.message});
+      S.jobPollBusy = false;
+      await finishJob(S.job);
+      return;
+    }
+  }
+  S.jobPollBusy = false;
+}
+async function finishJob(job){
+  const mine = job.profile === S.profile;
+  if(job.status === 'error'){
+    if(mine){
+      showBanner('error', job.error || 'Job failed', false);
+      renderHeader();
+      if(['prompt','overlay','agents'].includes(S.view)) renderContent();
+    } else {
+      renderHeader();
+    }
+    return;
+  }
+  const result = job.result || {};
+  if(job.action === 'measure'){
+    if(mine){
+      toast(`Measured ${job.profile} · ${fmtNum(result.measured_prompt)} tokens`);
+      await loadBoard({quiet:true});
+      if(S.view === 'prompt') await loadPrompt({quiet:true});
+    }
+  } else if(['verify','agent-prompt','prompt-latest','plugin-text'].includes(job.action)){
+    if(mine){
+      openModal({kind:'text', title:result.title || job.label, note:result.note || '', text:result.text || ''});
+    }
+  } else if(job.action === 'overlay-install' || job.action === 'overlay-update'){
+    if(mine){
+      const reports = job.action === 'overlay-install'
+        ? (result.report ? [result.report] : [])
+        : (Array.isArray(result.updated) ? result.updated : []);
+      const warnings = [];
+      for(const r of reports){ for(const w of (Array.isArray(r.warnings) ? r.warnings : [])) warnings.push(w); }
+      let message;
+      if(job.action === 'overlay-install'){
+        const r = reports[0] || {};
+        message = `Installed ${r.kind_label || r.kind || 'asset'} ${r.id || ''} · applied ${result.applied || 'ok'}`;
+      } else if(reports.length){
+        message = `Updated ${fmtNum(reports.length)} overlay entr${reports.length === 1 ? 'y' : 'ies'} · applied ${result.applied || 'ok'}`;
+      } else {
+        message = 'No matching overlay entries to update';
+      }
+      toast(message);
+      if(warnings.length) showBanner('warn', warnings.join(' '));
+      await loadBoard({quiet:true});
+      if(S.view === 'overlay') await loadOverlay({quiet:true});
+      if(S.view === 'prompt') await loadPrompt({quiet:true});
+      if(S.inv) await loadInventory({quiet:true});
+    }
+  } else if(mine){
+    await loadBoard({quiet:true});
+  }
+  renderHeader();
+  if(mine && ['prompt','overlay','agents'].includes(S.view)) renderContent();
+}
+async function resumeJob(){
+  try {
+    const res = await api('/api/job');
+    if(res.job && res.job.status === 'running'){
+      S.job = res.job;
+      renderHeader();
+      renderContent();
+      pollJob();
+    }
+  } catch(err) {}
+}
+function submitOverlayInstall(){
+  if(jobRunning()){ toast('A job is already running'); return; }
+  const val = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+  const checked = id => { const el = document.getElementById(id); return !!(el && el.checked); };
+  const kind = val('ovKind') || 'plugins';
+  const source = val('ovSource').trim();
+  const name = val('ovName').trim();
+  const from_catalog = checked('ovCatalog');
+  const replace = checked('ovReplace');
+  if(!source && !(from_catalog && (kind === 'instructions' || kind === 'config'))){
+    showBanner('error', 'Enter a source first.', false);
+    return;
+  }
+  startJob('overlay-install', {kind, source, name:name || null, from_catalog, replace});
+}
+async function reloadProfiles(prefer){
+  const data = await api('/api/profiles');
+  S.profiles = Array.isArray(data.profiles) ? data.profiles : [];
+  S.defaultProfile = data.default != null ? data.default : null;
+  S.folder = data.folder || '';
+  const ids = S.profiles.map(p => p.id);
+  if(prefer && ids.includes(prefer)) S.profile = prefer;
+  else if(!ids.includes(S.profile)) S.profile = (S.defaultProfile && ids.includes(S.defaultProfile)) ? S.defaultProfile : (ids[0] || null);
+  writeProfileToUrl();
+}
+
+/* ---------- modal ---------- */
+function openModal(modal){ S.modal = modal; S.modalBusy = false; renderModal(); }
+function closeModal(){
+  S.modal = null;
+  S.modalBusy = false;
+  renderModal();
+}
+function renderModal(){
+  const el = document.getElementById('modal');
+  if(!el) return;
+  const m = S.modal;
+  if(!m){ el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  let body = '';
+  if(m.kind === 'profile-menu'){
+    const linked = S.defaultProfile === S.profile;
+    body = `<div class="modal-head"><h2>Profile: ${esc(S.profile)}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="pmenu">
+        <div class="hintline">Folder: ${esc(S.folder || '(unknown)')}${linked ? ' · linked to this profile' : ''}</div>
+        <button type="button" class="btn small" data-act="profile-clone">Clone to a new profile…</button>
+        <button type="button" class="btn small" data-act="profile-rename">Rename this profile…</button>
+        <button type="button" class="btn small danger" data-act="profile-delete">Delete this profile…</button>
+        <button type="button" class="btn small" data-act="profile-edit-json">Edit profile JSON…</button>
+        <button type="button" class="btn small" data-act="profile-doctor">Check profile (doctor)</button>
+        <button type="button" class="btn small" data-act="folder-link">${linked ? 'Unlink' : 'Link'} this folder ${linked ? 'from' : 'to'} ${esc(S.profile)}</button>
+      </div>`;
+  } else if(m.kind === 'prompt'){
+    body = `<div class="modal-head"><h2>${esc(m.title)}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <form id="modalForm" novalidate>
+        <div class="modal-body"><div class="field"><label for="modalInput">${esc(m.label)}</label>
+          <input id="modalInput" class="input mono" type="text" value="${esc(m.value || '')}" autocomplete="off" spellcheck="false"></div>
+          ${m.note ? `<p class="modal-note">${esc(m.note)}</p>` : ''}</div>
+        ${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ''}
+        <div class="modal-actions"><div class="right"><button type="button" class="btn small ghost" data-act="modal-close">Cancel</button>
+          <button type="submit" class="btn small primary" ${m.busy ? 'disabled' : ''}>${m.busy ? 'Working…' : esc(m.submit || 'Continue')}</button></div></div>
+      </form>`;
+  } else if(m.kind === 'setting-add'){
+    body = `<div class="modal-head"><h2>Add setting</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <form id="modalForm" novalidate>
+        <div class="modal-body">
+          <div class="field"><label for="modalKey">Setting name</label><input id="modalKey" class="input mono" type="text" placeholder="e.g. model or tool_output.max_lines" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="modalRaw">Value</label><input id="modalRaw" class="input mono" type="text" placeholder="value; numbers, booleans and JSON are parsed" autocomplete="off" spellcheck="false"></div>
+        </div>
+        ${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ''}
+        <div class="modal-actions"><div class="right"><button type="button" class="btn small ghost" data-act="modal-close">Cancel</button>
+          <button type="submit" class="btn small primary" ${m.busy ? 'disabled' : ''}>${m.busy ? 'Saving…' : 'Add setting'}</button></div></div>
+      </form>`;
+  } else if(m.kind === 'confirm'){
+    body = `<div class="modal-head"><h2>${esc(m.title)}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body"><p>${esc(m.text)}</p></div>
+      ${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ''}
+      <div class="modal-actions"><div class="right"><button type="button" class="btn small ghost" data-act="modal-close" ${m.busy ? 'disabled' : ''}>Cancel</button>
+        <button type="button" class="btn small primary" data-act="modal-confirm" ${m.busy ? 'disabled' : ''}>${m.busy ? 'Working…' : esc(m.submit || 'Confirm')}</button></div></div>`;
+  } else if(m.kind === 'editor'){
+    body = `<div class="modal-head"><h2>Edit ${esc(m.data.label || 'file')}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">
+        <textarea id="modalEditor" spellcheck="false" autocomplete="off">${esc(m.data.content || '')}</textarea>
+        <div class="modal-note">Saved through harn and applied. Profile pins live in a sidecar and are preserved. Files that look like they hold secrets are blocked from the browser.</div>
+      </div>
+      ${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ''}
+      <div class="modal-actions"><span class="faint">${esc(m.data.target || '')}${m.data.kind ? ' · ' + esc(m.data.kind) : ''}${m.data.id ? ' · ' + esc(m.data.id) : ''}</span>
+        <div class="right"><button type="button" class="btn small ghost" data-act="modal-close" ${m.busy ? 'disabled' : ''}>Cancel</button>
+          <button type="button" class="btn small primary" data-act="editor-save" ${m.busy ? 'disabled' : ''}>${m.busy ? 'Saving…' : 'Save'}</button></div></div>`;
+  } else if(m.kind === 'commands'){
+    const cmds = m.commands || [];
+    body = `<div class="modal-head"><h2>Run in the terminal</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">
+        <p>Interactive OpenCode and the TUI need the terminal. Copy a command to run here; the board does not spawn them.</p>
+        ${cmds.map(c => `<div class="cmdline"><code>${esc(c)}</code><button type="button" class="btn small" data-act="copy-text" data-copy="${esc(c)}">Copy</button></div>`).join('')}
+        <p class="modal-note">Browser edits race with an unsaved TUI draft; saving that draft can overwrite board edits.</p>
+      </div>`;
+  } else if(m.kind === 'report'){
+    body = `<div class="modal-head"><h2>${esc(m.title || 'Report')}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">${(m.lines || []).length ? m.lines.map(line => `<p>${esc(line)}</p>`).join('') : '<p>No problems found.</p>'}</div>`;
+  } else if(m.kind === 'text'){
+    body = `<div class="modal-head"><h2>${esc(m.title || 'Text')}</h2>
+      <button type="button" class="btn small ghost" data-act="copy-text" data-copy="${esc(m.text || '')}">Copy</button>
+      <button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">${m.note ? `<p class="modal-note" style="margin-top:0">${esc(m.note)}</p>` : ''}<pre class="textview">${esc(m.text || '')}</pre></div>`;
+  } else if(m.kind === 'loading'){
+    body = `<div class="modal-head"><h2>${esc(m.title || 'Working…')}</h2></div><div class="modal-body"><p>${esc(m.text || '')}</p></div>`;
+  }
+  el.innerHTML = `<div class="modal-box ${m.kind === 'editor' || m.kind === 'text' ? 'wide' : ''}" role="dialog" aria-modal="true">${body}</div>`;
+  if(m.kind === 'prompt' || m.kind === 'setting-add'){
+    const first = document.getElementById('modalInput') || document.getElementById('modalKey');
+    if(first && document.activeElement !== first) first.focus();
+  }
+}
+function modalFail(message){
+  if(!S.modal) return;
+  S.modal.busy = false; S.modal.error = message;
+  S.modalBusy = false;
+  renderModal();
+}
+function modalAgo(){ return null; }
+function copyText(text){
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(() => toast('Copied')).catch(() => window.prompt('Copy:', text));
+  } else {
+    window.prompt('Copy:', text);
+  }
+}
+
+/* ---------- assets view ---------- */
+function sourceLabel(source){
+  const map = {builtin:'builtin', profile:'profile overlay', global:'catalog', package:'package', project:'project', catalog:'catalog'};
+  return map[String(source)] || String(source || '');
+}
+function renderAssets(){
+  if(S.invLoading && !S.inv) return `<section class="card"><div class="empty">Loading assets…</div></section>`;
+  if(!S.inv){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load assets${S.invError ? ': ' + esc(S.invError) : ''}.</p><button type="button" class="btn small" data-act="inv-retry">Retry</button></div></section>`;
+  }
+  const inv = S.inv;
+  const order = ['agents','commands','skills','plugins','mcps','tools'];
+  const tabs = order.map(kind => {
+    const sec = (inv.sections || {})[kind] || {};
+    return `<button type="button" class="chip ${S.invKind === kind ? 'on' : ''}" data-act="inv-kind" data-kind="${kind}">${esc(sec.label || kind)} <span class="cc">${fmtNum(sec.on || 0)}/${fmtNum(sec.total || 0)}</span></button>`;
+  }).join('');
+  let items = (inv.items || []).filter(item => item.kind === S.invKind).slice().sort((a,b) => (Number(b.enabled) - Number(a.enabled)) || String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  let selected = items.find(item => item.id === S.invSelected) || items[0] || null;
+  if(selected) S.invSelected = selected.id;
+  const rows = items.length ? items.map(item => {
+    const key = item.kind + ':' + item.id;
+    return `<div class="assetrow ${item.id === (selected && selected.id) ? 'sel' : ''} ${item.enabled ? '' : 'off'}" role="button" tabindex="0" data-act="inv-select" data-id="${esc(item.id)}">
+      <button type="button" class="sw ${item.enabled ? 'on' : ''}" role="switch" aria-checked="${item.enabled ? 'true' : 'false'}" aria-label="${item.enabled ? 'Disable' : 'Enable'} ${esc(item.name || item.id)}" data-act="inv-toggle" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" data-disabled="${item.enabled ? 'true' : 'false'}" ${S.togglePending ? 'disabled' : ''}></button>
+      <span class="aname">${esc(item.name || item.id)}</span>
+      <span class="pill neutral">${esc(sourceLabel(item.source))}</span>
+      ${item.pinned ? '<span class="pill ask">pinned</span>' : ''}
+      <span class="ameta" title="30-day usage for this profile">${item.used == null ? '—' : fmtNum(item.used)} used</span>
+    </div>`;
+  }).join('') : `<div class="empty">No ${esc(S.invKind)} found in this profile.</div>`;
+  let detail = `<section class="card"><div class="empty">Select an asset.</div></section>`;
+  if(selected){
+    const it = selected;
+    const actions = [];
+    if(it.editable) actions.push(`<button type="button" class="btn small" data-act="editor-open" data-target="asset" data-kind="${esc(it.kind)}" data-id="${esc(it.id)}">Edit source</button>`);
+    if(it.kind === 'plugins') actions.push(`<button type="button" class="btn small" data-act="pin-plugin" data-plugin="${esc(it.name)}" data-pin="${it.pinned ? 'false' : 'true'}">${it.pinned ? 'Unpin version' : 'Pin version'}</button>`);
+    if(it.kind === 'plugins') actions.push(`<button type="button" class="btn small" data-act="plugin-prompt" data-plugin="${esc(it.id)}" ${jobRunning() || !it.enabled ? 'disabled' : ''} title="${it.enabled ? 'Show the text this plugin adds to the prompt, computed offline' : 'Turn the plugin on first'}">What it adds to prompt</button>`);
+    if(it.kind === 'agents') actions.push(`<button type="button" class="btn small" data-act="agent-prompt" data-agent="${esc(it.id)}" ${jobRunning() || !it.enabled ? 'disabled' : ''} title="${it.enabled ? 'Capture the exact system text and tools with a temporary probe plugin' : 'Turn the agent on first'}">View exact prompt</button>`);
+    if(it.kind === 'agents') actions.push(`<button type="button" class="btn small" data-act="open-agent-settings" data-agent="${esc(it.id)}">Agent settings</button>`);
+    if(it.source === 'profile' || it.kind === 'plugins' || it.kind === 'mcps') actions.push(`<button type="button" class="btn small danger" data-act="remove-asset" data-kind="${esc(it.kind)}" data-id="${esc(it.id)}" data-name="${esc(it.name || it.id)}">Remove…</button>`);
+    detail = `<section class="card">
+      <div class="detail-head"><div><h2>${esc(it.name || it.id)}</h2>
+        <div class="badges"><span class="pill neutral">${esc(it.kind)}</span><span class="pill ${it.enabled ? 'allow' : 'neutral'}">${it.enabled ? 'enabled' : 'off'}</span>
+          <span class="pill neutral">${esc(sourceLabel(it.source))}</span>${it.pinned ? '<span class="pill ask">pinned</span>' : ''}</div>
+      </div></div>
+      <p class="desc">${it.description ? esc(it.description) : '<span class="faint">No description.</span>'}</p>
+      <div class="mini-stats">
+        <div class="mstat"><div class="ml">Used (30d)</div><div class="mv">${it.used == null ? '—' : fmtNum(it.used)}</div></div>
+        <div class="mstat"><div class="ml">Kind</div><div class="mv sm">${esc(it.kind)}</div></div>
+        <div class="mstat"><div class="ml">Source</div><div class="mv sm">${esc(sourceLabel(it.source))}</div></div>
+        <div class="mstat"><div class="ml">Editable</div><div class="mv sm">${it.editable ? 'source file' : 'no'}</div></div>
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">${actions.join('')}</div>
+      <div class="info-note" style="margin-top:10px">${it.used == null ? 'Usage cannot be counted for this kind in the current window.' : 'Used counts real recorded calls or launches in the last 30 days for this profile.'}</div>
+    </section>`;
+  }
+  return `<div class="split">
+    <section class="card">
+      <div class="card-head"><h3>All assets</h3><div class="right"><span>${fmtNum(inv.items.length)} items · ${esc(S.profile)}</span></div></div>
+      <div class="tabbar">${tabs}</div>
+      <div class="alist">${rows}</div>
+      <div class="nline">Space toggles an item. Only plugins, MCP servers and profile overlay assets can be removed; everything else is turned off.</div>
+    </section>
+    ${detail}
+  </div>`;
+}
+
+/* ---------- settings view ---------- */
+function renderSettingRow(row){
+  let value;
+  if(row.own_set){
+    value = row.own_hidden ? '<b>[hidden secret]</b>' : `<b>${esc(displayValue(row.own))}</b>`;
+  } else if(row.inherited_layer){
+    value = (row.inherited_hidden ? '[hidden secret]' : esc(displayValue(row.inherited))) + `<span class="origin">${esc(row.inherited_layer)}</span>`;
+  } else {
+    value = '<span class="faint">not set</span>';
+  }
+  const blocked = row.own_hidden || (!row.own_set && row.inherited_hidden);
+  const acts = [];
+  if((row.kind === 'bool' || row.kind === 'choice') && !blocked){
+    acts.push(`<button type="button" class="btn small" data-act="setting-cycle" data-key="${esc(row.key)}">Cycle</button>`);
+  } else if(row.kind === 'free' && !blocked){
+    acts.push(`<button type="button" class="btn small" data-act="setting-edit" data-key="${esc(row.key)}">Edit</button>`);
+  }
+  if(row.own_set) acts.push(`<button type="button" class="btn small danger" data-act="setting-remove" data-key="${esc(row.key)}">Remove</button>`);
+  return `<div class="setting-row">
+    <div class="skey">${esc(row.label || row.key)}<small>${esc(row.key)}${row.about ? ' · ' + esc(row.about) : ''}</small></div>
+    <div class="sval">${value}</div>
+    <div class="sact">${acts.join('') || '<span class="faint" style="font-size:10.5px">hidden</span>'}</div>
+  </div>`;
+}
+function renderSettings(){
+  if(S.settingsLoading && !S.settings) return `<section class="card"><div class="empty">Loading settings…</div></section>`;
+  if(!S.settings){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load settings${S.settingsError ? ': ' + esc(S.settingsError) : ''}.</p><button type="button" class="btn small" data-act="settings-retry">Retry</button></div></section>`;
+  }
+  const agents = Array.isArray(S.board && S.board.agents) ? S.board.agents.map(a => a.id) : [];
+  const tabs = `<button type="button" class="chip ${!S.settingsAgent ? 'on' : ''}" data-act="settings-agent" data-agent="">Profile</button>` +
+    agents.map(id => `<button type="button" class="chip ${S.settingsAgent === id ? 'on' : ''}" data-act="settings-agent" data-agent="${esc(id)}">${esc(id)}</button>`).join('');
+  const rows = Array.isArray(S.settings.rows) ? S.settings.rows : [];
+  const groups = [];
+  for(const row of rows){ if(!groups.includes(row.group)) groups.push(row.group); }
+  const body = groups.map(group => `<div class="group-title">${esc(group)}</div>` + rows.filter(r => r.group === group).map(renderSettingRow).join('')).join('');
+  return `<section class="card">
+    <div class="card-head"><h3>${S.settings.agent ? 'Agent overrides: ' + esc(S.settings.agent) : 'Profile settings'}</h3>
+      <div class="right"><button type="button" class="btn small" data-act="setting-add">Add setting</button></div>
+    </div>
+    <div class="tabbar">${tabs}</div>
+    ${body || '<div class="empty">No settings.</div>'}
+    <div class="nline">Values show the profile override or where the inherited value comes from. Secrets stay hidden and are edited in the profile file in a terminal.</div>
+  </section>`;
+}
+
+/* ---------- overlay view ---------- */
+function renderOverlay(){
+  if(S.overlayLoading && !S.overlay) return `<section class="card"><div class="empty">Loading overlay…</div></section>`;
+  if(!S.overlay){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load overlay${S.overlayError ? ': ' + esc(S.overlayError) : ''}.</p><button type="button" class="btn small" data-act="overlay-retry">Retry</button></div></section>`;
+  }
+  const items = Array.isArray(S.overlay.items) ? S.overlay.items : [];
+  const busy = jobRunning();
+  const runningUpdate = busy && S.job && S.job.action === 'overlay-update';
+  const rows = items.length ? items.map(item => `<div class="overlay-row">
+      <span class="pill neutral">${esc(item.kind_label || item.kind)}</span>
+      <span class="oname">${esc(item.id)}</span>
+      <span class="ometa">${esc(item.origin)}${item.version ? ' · ' + esc(item.version) : ''}${item.exists ? '' : ' · missing'}</span>
+      <span class="oact">
+        ${item.editable ? `<button type="button" class="btn small" data-act="editor-open" data-target="overlay" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}">Edit file</button>` : ''}
+        <button type="button" class="btn small" data-act="overlay-update" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" ${busy ? 'disabled' : ''}>Update</button>
+        <button type="button" class="btn small danger" data-act="overlay-remove" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" data-name="${esc(item.id)}">Remove…</button>
+      </span>
+    </div>`).join('') : `<div class="empty">No overlay assets in this profile.</div>`;
+  const kinds = [['plugins','Plugins'],['agents','Agents'],['commands','Commands'],['skills','Skills'],['mcps','MCP'],['instructions','Instructions'],['config','Config patch']];
+  const options = kinds.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+  const installForm = `<section class="card">
+    <div class="card-head"><h3>Install an overlay asset</h3><div class="right"><span>Runs as a background job</span></div></div>
+    <form id="overlayInstallForm" class="ruleform" style="margin-bottom:0">
+      <div class="rf-grid">
+        <div class="field"><label for="ovKind">Kind</label><select id="ovKind" class="select" ${busy ? 'disabled' : ''}>${options}</select></div>
+        <div class="field"><label for="ovSource">Source</label><input id="ovSource" class="input mono" type="text" placeholder="github:owner/repo#main, npm package, catalog id, or inline MCP JSON" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''}></div>
+      </div>
+      <div class="rf-grid">
+        <div class="field"><label for="ovName">Name or config file (optional)</label><input id="ovName" class="input mono" type="text" placeholder="optional id; required for config/MCP" autocomplete="off" spellcheck="false" ${busy ? 'disabled' : ''}></div>
+        <div class="field" style="justify-content:flex-end"><div class="checks" style="padding-top:18px">
+          <label><input type="checkbox" id="ovCatalog" ${busy ? 'disabled' : ''}> Copy from catalog</label>
+          <label><input type="checkbox" id="ovReplace" ${busy ? 'disabled' : ''}> Replace existing</label>
+        </div></div>
+      </div>
+      <div class="rf-actions"><button type="submit" class="btn primary small" ${busy ? 'disabled' : ''}>${busy ? esc(S.job.label) + '…' : 'Install'}</button>
+        <span class="faint" style="font-size:11px;overflow-wrap:anywhere">Local file paths are not accepted as install sources. Plugins take git/npm specs; MCP takes inline JSON with a name (its command runs as your user when OpenCode connects); other kinds copy from the catalog.</span></div>
+    </form>
+  </section>`;
+  const commands = `<section class="card">
+    <div class="card-head"><h3>Overlay commands</h3></div>
+    <div class="info-list">
+      <p>The same operations from a terminal:</p>
+      <div class="cmdline"><code>harn overlay list --profile ${esc(S.profile)}</code><button type="button" class="btn small" data-act="copy-text" data-copy="harn overlay list --profile ${esc(S.profile)}">Copy</button></div>
+      <div class="cmdline"><code>harn update --profile ${esc(S.profile)}</code><button type="button" class="btn small" data-act="copy-text" data-copy="harn update --profile ${esc(S.profile)}">Copy</button></div>
+      <div class="cmdline"><code>harn overlay path --profile ${esc(S.profile)}</code><button type="button" class="btn small" data-act="copy-text" data-copy="harn overlay path --profile ${esc(S.profile)}">Copy</button></div>
+    </div>
+  </section>`;
+  return `<div class="split">
+    <section class="card">
+      <div class="card-head"><h3>Profile overlay</h3><div class="right"><span>${fmtNum(items.length)} asset${items.length === 1 ? '' : 's'}</span>
+        <button type="button" class="btn small" data-act="overlay-update-all" ${busy || !items.length ? 'disabled' : ''}>${runningUpdate ? 'Updating…' : 'Update all'}</button></div></div>
+      <div>${rows}</div>
+      <div class="nline">Assets only this profile has. Editing a file or updating refreshes the profile; removing keeps a backup. Shared MCP definitions in mcp.json still stay in the terminal editor.</div>
+    </section>
+    <div style="display:flex;flex-direction:column;gap:14px">${installForm}${commands}</div>
+  </div>`;
+}
+
+/* ---------- prompt view ---------- */
+function renderPrompt(){
+  if(S.promptLoading && !S.prompt) return `<section class="card"><div class="empty">Loading prompt…</div></section>`;
+  if(!S.prompt){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load prompt${S.promptError ? ': ' + esc(S.promptError) : ''}.</p><button type="button" class="btn small" data-act="prompt-retry">Retry</button></div></section>`;
+  }
+  const p = S.prompt;
+  const busy = jobRunning();
+  const active = busy && S.job ? S.job.action : '';
+  const actions = `<section class="card" style="margin-bottom:14px">
+    <div class="card-head"><h3>Measure &amp; inspect</h3><div class="right">${busy ? esc(S.job.label) + '…' : 'Runs in the background'}</div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn small primary" data-act="job-measure" ${busy ? 'disabled' : ''}>${active === 'measure' ? 'Measuring…' : 'Measure with one live turn'}</button>
+      <button type="button" class="btn small" data-act="job-verify" ${busy ? 'disabled' : ''}>${active === 'verify' ? 'Checking…' : 'Verify with one live turn'}</button>
+      <button type="button" class="btn small" data-act="job-prompt" data-full="0" ${busy ? 'disabled' : ''}>${active === 'prompt-latest' ? 'Reading…' : 'Read latest base prompt'}</button>
+      <button type="button" class="btn small" data-act="job-prompt" data-full="1" ${busy ? 'disabled' : ''}>${active === 'prompt-latest' ? 'Reading…' : 'Read latest assembled prompt'}</button>
+    </div>
+    <div class="nline" style="margin-top:10px">Measure and verify run one live turn through OpenCode. Prompt reads come from the latest session with paths shortened and secret-looking text blocked; plugin prompt text is computed offline from each plugin's own code. Prompt reads make no model call.</div>
+  </section>`;
+  let summary = `<section class="card" style="margin-bottom:14px"><div class="empty">Prompt size not measured yet. Press Measure with one live turn to record it.</div></section>`;
+  let parts = `<section class="card"><div class="empty">Measure the profile to see its token breakdown.</div></section>`;
+  if(p.measured){
+    const total = Number(p.total) || 0;
+    const change = Number(p.change) || 0;
+    const changeLabel = change === 0 ? 'unchanged' : `${change > 0 ? '+' : ''}${fmtNum(change)}`;
+    summary = `<div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+      <div class="card kpi"><div class="kl">Prompt tokens</div><div class="kv">${fmtNum(p.total)}</div><div class="kn">${p.estimated ? 'estimated from current profile' : 'measured live'}</div></div>
+      <div class="card kpi"><div class="kl">Measured</div><div class="kv small">${esc(fmtStamp(p.measured_at) || '—')}</div><div class="kn">${p.stale ? 'catalog, overlay or prompt files changed since measurement' : 'prompt inputs unchanged since measurement'}</div></div>
+      <div class="card kpi"><div class="kl">Change</div><div class="kv small">${esc(changeLabel)}</div><div class="kn">vs measured prompt</div></div>
+      <div class="card kpi"><div class="kl">Parts</div><div class="kv">${fmtNum(Array.isArray(p.rows) ? p.rows.length : 0)}</div><div class="kn">rows in this breakdown</div></div>
+    </div>`;
+    const rows = Array.isArray(p.rows) ? p.rows : [];
+    const body = rows.length ? rows.map(r => `<tr><td><div class="rlabel">${esc(r.title)}</div><div class="rid">${esc(r.about || '')}</div></td><td class="num">${fmtNum(r.tokens)}</td><td class="num">${total ? ((Number(r.tokens) || 0) * 100 / total).toFixed(1) + '%' : '—'}</td></tr>`).join('') : `<tr><td colspan="3"><div class="empty">No measured prompt parts.</div></td></tr>`;
+    parts = `<section class="card">
+      <div class="card-head"><h3>What the prompt is made of</h3><div class="right"><span>${p.stale || p.estimated ? 'estimate' : 'measured'}</span></div></div>
+      <div class="tblwrap"><table class="tbl"><thead><tr><th>Part</th><th class="num">Tokens</th><th class="num">Share</th></tr></thead><tbody>${body}</tbody></table></div>
+      <div class="nline">Parts come from the last measurement and the current profile. The token bar above shows the same split.</div>
+    </section>`;
+  }
+  const files = Array.isArray(p.files) ? p.files : [];
+  const fileRows = files.length ? files.map(f => `<div class="overlay-row">
+      <span class="oname">${esc(f.name)}</span>
+      <span class="ometa">${esc(f.note || '')}${f.tokens ? ' · ~' + fmtNum(f.tokens) + ' tokens' : ''}</span>
+      <span class="oact">${f.viewable === false ? '<span class="pill neutral" title="Outside the folders the browser can read">terminal only</span>' : `<button type="button" class="btn small" data-act="prompt-file" data-key="${esc(f.key)}">View</button>`}</span>
+    </div>`).join('') : `<div class="empty">No instruction or config files found.</div>`;
+  const fileSection = `<section class="card">
+    <div class="card-head"><h3>Files behind it</h3><div class="right"><span>${fmtNum(files.length)} file${files.length === 1 ? '' : 's'}</span></div></div>
+    <div>${fileRows}</div>
+    <div class="nline">Read-only view with secrets masked or blocked. Files outside harn's folders stay in the terminal. Edit profile and overlay files from Assets, Overlay or Profile.</div>
+  </section>`;
+  return `${actions}${summary}<div class="split">${parts}${fileSection}</div>`;
+}
+
+/* ---------- usage view ---------- */
+function usageCountList(map, unit){
+  const rows = Array.isArray(map) ? map : [];
+  if(!rows.length) return '<div class="empty">Nothing recorded in this window.</div>';
+  return rows.slice(0, 12).map(row => `<div class="titem">
+    <div class="trow"><span class="tname mono">${esc(row.name)}</span><span class="tnum">${fmtNum(row.calls)} <small>${esc(unit)}</small></span></div>
+    <div class="tmeta"><span class="${Number(row.failed) ? 'failtxt' : 'faint'}">${fmtNum(row.failed)} failed</span><span class="sep">·</span><span class="faint">${fmtNum(row.sessions)} session${Number(row.sessions) === 1 ? '' : 's'}</span><span class="sep">·</span><span class="faint">${esc(fmtMs(row.typical_ms))} typical</span></div>
+  </div>`).join('');
+}
+function renderUsage(){
+  if(S.usageLoading && !S.usage) return `<section class="card"><div class="empty">Loading usage…</div></section>`;
+  if(!S.usage){
+    return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load usage${S.usageError ? ': ' + esc(S.usageError) : ''}.</p><button type="button" class="btn small" data-act="usage-retry">Retry</button></div></section>`;
+  }
+  const u = S.usage;
+  const scope = S.usageScope;
+  const scopeChip = (id, label) => `<button type="button" class="chip ${scope === id ? 'on' : ''}" data-act="usage-scope" data-scope="${id}">${esc(label)}</button>`;
+  const header = `<div class="chips" style="margin-bottom:12px">${scopeChip('profile','This profile')}${scopeChip('all','All profiles')}${scopeChip('other','No profile')}<span class="faint" style="margin-left:auto;font-size:11.5px">${u.available ? fmtNum(u.days) + ' days' : 'OpenCode sessions unavailable'}</span></div>`;
+  if(!u.available){
+    const why = u.error ? ` ${esc(String(u.error))}` : '';
+    return `${header}<section class="card"><div class="empty">OpenCode sessions are unavailable. Usage cannot be shown right now.${why}</div></section>`;
+  }
+  const kpis = `<div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+    <div class="card kpi"><div class="kl">Calls</div><div class="kv">${fmtNum(u.calls)}</div><div class="kn">${fmtNum(u.days)} days</div></div>
+    <div class="card kpi"><div class="kl">Sessions</div><div class="kv">${fmtNum(u.sessions)}</div><div class="kn">counted in this scope</div></div>
+    <div class="card kpi"><div class="kl">Failed</div><div class="kv">${fmtNum(u.failed)}</div><div class="kn">recorded errors</div></div>
+    <div class="card kpi"><div class="kl">Scope</div><div class="kv small">${esc(scope === 'profile' ? S.profile : scope === 'all' ? 'all profiles' : 'no profile')}</div><div class="kn">${fmtNum(u.recent ? u.recent.length : 0)} recent calls shown</div></div>
+  </div>`;
+  const tools = `<section class="card"><div class="card-head"><h3>Tools</h3></div>${usageCountList(u.tools,'calls')}</section>`;
+  const rest = `<section class="card"><div class="card-head"><h3>Code Mode, skills, subagents</h3></div>
+    <div class="group-title">Code Mode calls</div>${usageCountList(u.code_mode,'calls')}
+    <div class="group-title">Skill loads</div>${usageCountList(u.skills,'loads')}
+    <div class="group-title">Subagent launches</div>${usageCountList(u.agents,'launches')}
+  </section>`;
+  let trim = `<section class="card"><div class="card-head"><h3>Trim &amp; pruning alert</h3></div><div class="empty">Switch to This profile to trim unused items.</div></section>`;
+  if(scope === 'profile'){
+    const alert = u.alert;
+    const items = alert && Array.isArray(alert.items) ? alert.items : [];
+    const threshold = u.threshold != null ? u.threshold : (alert ? alert.threshold : 5);
+    const itemRows = items.map(item => {
+      const key = item.kind + ':' + item.id;
+      if(!(key in S.trimChecked)) S.trimChecked[key] = ['skill','skills','mcp','mcps'].includes(item.kind);
+      const checked = !!S.trimChecked[key];
+      return `<label class="trim-row">
+        <input type="checkbox" data-act="trim-check" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" ${checked ? 'checked' : ''}>
+        <span class="mono">${esc(item.id)}</span><span class="faint">${esc(({skills:'skill',mcps:'mcp',plugins:'plugin'})[item.kind] || item.kind)}</span>
+        ${['skill','skills'].includes(item.kind) ? `<button type="button" class="btn small" data-act="usage-keep" data-skill="${esc(item.id)}" data-keep="1">Keep</button>` : ''}
+        <span class="ttok">~${fmtNum(item.tokens)} tok</span>
+      </label>`;
+    }).join('');
+    const keep = Array.isArray(u.keep) ? u.keep : [];
+    const keepRows = keep.length ? `<div class="group-title">Kept skills</div>${keep.map(skill => `<div class="trim-row"><span class="mono">${esc(skill)}</span><span class="faint">kept out of unused</span><button type="button" class="btn small" data-act="usage-keep" data-skill="${esc(skill)}" data-keep="0">Unkeep</button></div>`).join('')}` : '';
+    const alertSummary = alert
+      ? `<p class="desc">${esc(alert.percent)} unused in ${fmtNum(alert.days)} days (limit ${fmtNum(alert.threshold)}%)${alert.fires ? ' · alert firing' : alert.ready ? ' · below limit' : ' · collecting ' + fmtNum(alert.collected_days) + ' days / ' + fmtNum(alert.sessions) + ' tagged sessions'}${alert.items && alert.items.length ? ' · ~' + fmtNum(alert.tokens) + ' tokens' : ''}.</p>`
+      : '<p class="desc">No pruning estimate yet: measure the profile and collect tagged sessions.</p>';
+    trim = `<section class="card" style="grid-column:1/-1">
+      <div class="card-head"><h3>Trim &amp; pruning alert</h3><div class="right">${fmtNum(items.length)} unused</div></div>
+      ${alertSummary}
+      <form id="alertForm" style="display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <div class="field" style="margin:0"><label for="alertPercent">Alert above (%)</label><input id="alertPercent" class="input" type="number" min="0" max="100" value="${esc(String(threshold))}" style="width:90px"></div>
+        <button type="submit" class="btn small">Save alert</button>
+        <span class="faint" style="font-size:11px">0 turns it off</span>
+      </form>
+      ${items.length ? `<div class="trim-list">${itemRows}</div>
+        <div class="rf-actions"><button type="button" class="btn primary small" data-act="trim-apply">Turn off selected</button><span class="faint">Plugins start unchecked.</span></div>`
+        : `<div class="empty">No unused skills, MCP servers or plugins in this window.</div>`}
+      ${keepRows}
+      <div class="nline">Turning items off saves and applies the profile. Keep records a skill you start yourself with / so it no longer counts as unused.</div>
+    </section>`;
+  }
+  const recent = Array.isArray(u.recent) ? u.recent.slice(0, 12) : [];
+  const recentHtml = recent.length ? `<section class="card" style="margin-top:14px">
+    <div class="card-head"><h3>Recent calls</h3><div class="right"><button type="button" class="link" data-act="view" data-view="activity">Open activity</button></div></div>
+    <div class="tblwrap"><table class="tbl"><thead><tr><th>Time</th><th>Function</th><th>Session</th><th class="num">Duration</th><th>Status</th></tr></thead><tbody>
+      ${recent.map(c => `<tr><td class="time">${fmtTime(c.at)}</td><td><div class="fncell"><span class="kind ${kindClass(c.kind)}">${esc(kindLabel(c.kind))}</span><span class="fn">${esc(c.name || '—')}</span></div><span class="farg" title="${esc(c.input || '')}">${esc(c.input || '')}</span></td><td><span class="sesstitle" title="${esc(c.session || '')}">${esc(c.session || '—')}</span></td><td class="num">${esc(fmtMs(c.ms))}</td><td>${statusBadge(c.status)}</td></tr>`).join('')}
+    </tbody></table></div>
+  </section>` : '';
+  return `${header}${kpis}
+  <div class="usage-grid">
+    ${tools}${rest}${trim}
+  </div>
+  ${recentHtml}`;
+}
+
+/* ---------- Phase 1 actions ---------- */
+function resetProfileCaches(){
+  S.board = null; S.boardError = null; S.lastRefresh = null; S.boardBusy = false;
+  S.perm = null; S.permLoading = false; S.permError = null; S.ruleForm = null; S.deleteKey = null; S.deletingKey = null;
+  S.inv = null; S.invKind = 'agents'; S.invSelected = null; S.invError = null; S.invLoading = false;
+  S.settings = null; S.settingsAgent = ''; S.settingsError = null; S.settingsLoading = false;
+  S.overlay = null; S.overlayError = null; S.overlayLoading = false;
+  S.usage = null; S.usageError = null; S.usageLoading = false; S.usageScope = 'profile'; S.trimChecked = {};
+  S.prompt = null; S.promptLoading = false; S.promptError = null;
+  if(S.job && S.job.status !== 'running') S.job = null;
+  S.selectedAgent = null; S.togglePending = null; S.callFilter = 'all'; S.callQuery = ''; S.expandedCall = null;
+}
+async function activateProfile(id){
+  resetProfileCaches();
+  S.profile = id;
+  writeProfileToUrl();
+  renderApp();
+  await loadBoard();
+  if(['policies','agents','settings','overlay','prompt','usage'].includes(S.view) || S.view === 'agents') await loadViewData(S.view);
+}
+async function refreshAfterChange(){
+  await loadBoard({quiet:true});
+  if(['policies','agents','settings','overlay','prompt','usage'].includes(S.view)) await loadViewData(S.view);
+}
+function handleMutationError(error, fallback){
+  if(error.status === 409){
+    closeModal();
+    showBanner('warn', 'Profile changed elsewhere; reloaded');
+    refreshAfterChange();
+    return;
+  }
+  if(S.modal){ modalFail(error.message); return; }
+  showBanner(error.status >= 500 ? 'warn' : 'error', error.message || fallback || 'Action failed');
+}
+function openProfileMenu(){
+  if(!S.profile){ toast('No profile selected'); return; }
+  openModal({kind:'profile-menu'});
+}
+function openCommands(){
+  const id = S.profile || '<profile>';
+  openModal({kind:'commands', commands:[`harn launch ${id}`, `harn`, `harn show ${id}`, `harn board`]});
+}
+function openPrompt(title, label, value, action, payload, submit, note){
+  openModal({kind:'prompt', title, label, value:value || '', action, payload:payload || {}, submit:submit || 'Save', note:note || '', error:'', busy:false});
+}
+function openEditor(target, kind, id){
+  const prof = S.profile;
+  const q = new URLSearchParams({profile:prof, target});
+  if(kind) q.set('kind', kind);
+  if(id) q.set('id', id);
+  const loading = {kind:'loading', title:'Opening editor…'};
+  openModal(loading);
+  api('/api/editor?' + q.toString()).then(data => {
+    if(S.profile !== prof || S.modal !== loading) return;
+    openModal({kind:'editor', data, busy:false, error:''});
+  }).catch(err => {
+    if(S.profile !== prof || S.modal !== loading) return;
+    closeModal(); showBanner('error', err.message, true);
+  });
+}
+async function saveEditorModal(){
+  const m = S.modal;
+  if(!m || m.kind !== 'editor' || m.busy) return;
+  const ta = document.getElementById('modalEditor');
+  const content = ta ? ta.value : '';
+  const data = m.data;
+  m.busy = true; S.modalBusy = true; m.error = ''; m.data.content = content;
+  renderModal();
+  try {
+    const res = await api('/api/editor/save', {method:'POST', body:{
+      profile:S.profile, revision:data.revision, target:data.target,
+      kind:data.kind || null, id:data.id || null, hash:data.hash, content
+    }});
+    closeModal();
+    toast(`Saved ${data.label || 'file'} · applied ${res.applied || 'ok'}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    if(data.target === 'profile') await reloadProfiles(S.profile);
+    await loadBoard({quiet:true});
+    if(['policies','agents','settings','overlay','prompt','usage'].includes(S.view)) await loadViewData(S.view);
+  } catch(err) {
+    if(err.status === 409){
+      closeModal();
+      showBanner('warn', 'File or profile changed elsewhere; reloaded');
+      await loadBoard({quiet:true});
+      if(['policies','agents','settings','overlay','prompt','usage'].includes(S.view)) await loadViewData(S.view);
+      return;
+    }
+    m.busy = false; S.modalBusy = false; m.error = err.message;
+    renderModal();
+  }
+}
+async function runDoctor(){
+  if(!S.profile) return;
+  const prof = S.profile;
+  const loading = {kind:'loading', title:'Checking profile…', text:'Running harn doctor for ' + prof};
+  openModal(loading);
+  try {
+    const data = await api('/api/doctor?profile=' + encodeURIComponent(prof));
+    if(S.profile !== prof || S.modal !== loading) return;
+    const lines = Array.isArray(data.issues) ? data.issues.map(i => `${i.severity}: ${i.message}`) : [];
+    openModal({kind:'report', title:'Doctor: ' + prof, lines: lines.length ? lines : ['No problems found.']});
+  } catch(err) {
+    if(S.profile !== prof || S.modal !== loading) return;
+    closeModal();
+    showBanner('error', err.message, true);
+  }
+}
+async function doFolderLink(){
+  if(!S.profile) return;
+  const action = S.defaultProfile === S.profile ? 'unlink' : 'link';
+  openModal({kind:'loading', title: action === 'link' ? 'Linking folder…' : 'Unlinking folder…'});
+  try {
+    const res = await api('/api/folder/link', {method:'POST', body:{profile:S.profile, action}});
+    S.folder = res.folder || S.folder;
+    S.defaultProfile = res.linked != null ? res.linked : null;
+    closeModal();
+    toast(action === 'link' ? `${S.folder} now uses ${S.profile}` : `${S.folder} unlinked`);
+    renderSidebar(); renderHeader();
+  } catch(err) {
+    handleMutationError(err);
+  }
+}
+async function runPromptAction(m, value){
+  m.busy = true; S.modalBusy = true; m.error = '';
+  renderModal();
+  try {
+    if(m.action === 'clone'){
+      const newId = value.trim();
+      if(!newId){ m.busy = false; S.modalBusy = false; modalFail('Enter a new profile id.'); return; }
+      await api('/api/profile/clone', {method:'POST', body:{source:S.profile, revision:m.payload.revision, new_id:newId}});
+      closeModal();
+      await reloadProfiles(newId);
+      await activateProfile(newId);
+      toast(`Cloned profile to ${newId}`);
+      return;
+    }
+    if(m.action === 'rename'){
+      const newId = value.trim();
+      if(!newId){ m.busy = false; S.modalBusy = false; modalFail('Enter a new profile id.'); return; }
+      await api('/api/profile/rename', {method:'POST', body:{profile:S.profile, revision:m.payload.revision, new_id:newId}});
+      closeModal();
+      await reloadProfiles(newId);
+      await activateProfile(newId);
+      toast(`Renamed profile to ${newId}`);
+      return;
+    }
+    if(m.action === 'setting-raw'){
+      const res = await api('/api/settings/set', {method:'POST', body:{
+        profile:S.profile, revision:S.settings.revision, agent:m.payload.agent || null,
+        key:m.payload.key, raw:value, remove:false
+      }});
+      closeModal();
+      if(S.settings) S.settings.revision = res.revision;
+      toast(`Setting saved · applied ${res.applied}`);
+      if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+      await loadBoard({quiet:true});
+      await loadSettings({quiet:true});
+      return;
+    }
+    throw new Error('Unknown action');
+  } catch(err) {
+    handleMutationError(err);
+  }
+}
+async function modalSubmit(){
+  const m = S.modal;
+  if(!m || m.busy) return;
+  if(m.kind === 'prompt'){
+    const input = document.getElementById('modalInput');
+    await runPromptAction(m, input ? input.value : '');
+  } else if(m.kind === 'setting-add'){
+    const keyInp = document.getElementById('modalKey');
+    const rawInp = document.getElementById('modalRaw');
+    const key = keyInp ? keyInp.value.trim() : '';
+    const raw = rawInp ? rawInp.value : '';
+    if(!key){ modalFail('Enter a setting name.'); return; }
+    m.busy = true; S.modalBusy = true; m.error = '';
+    renderModal();
+    try {
+      const res = await api('/api/settings/set', {method:'POST', body:{
+        profile:S.profile, revision:S.settings.revision, agent:m.agent || null, key, raw, remove:false
+      }});
+      closeModal();
+      if(S.settings) S.settings.revision = res.revision;
+      toast(`Setting added · applied ${res.applied}`);
+      if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+      await loadBoard({quiet:true});
+      await loadSettings({quiet:true});
+    } catch(err) {
+      handleMutationError(err);
+    }
+  }
+}
+async function runConfirm(){
+  const m = S.modal;
+  if(!m || m.kind !== 'confirm' || m.busy) return;
+  m.busy = true; S.modalBusy = true; m.error = '';
+  renderModal();
+  try {
+    const p = m.payload || {};
+    if(m.action === 'remove-asset'){
+      const rev = S.inv ? S.inv.revision : S.board.revision;
+      const res = await api('/api/items/remove', {method:'POST', body:{profile:S.profile, revision:rev, kind:p.kind, id:p.id}});
+      closeModal();
+      toast(`Removed ${p.name || p.id} · applied ${res.applied}`);
+      if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+      await loadBoard({quiet:true});
+      await loadInventory({quiet:true});
+      return;
+    }
+    if(m.action === 'overlay-remove'){
+      const rev = S.overlay ? S.overlay.revision : S.board.revision;
+      const res = await api('/api/overlay/remove', {method:'POST', body:{profile:S.profile, revision:rev, kind:p.kind, id:p.id}});
+      closeModal();
+      toast(`Removed ${p.name || p.id} from overlay · applied ${res.applied}`);
+      if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+      await loadBoard({quiet:true});
+      await loadOverlay({quiet:true});
+      return;
+    }
+    if(m.action === 'profile-delete'){
+      await api('/api/profile/delete', {method:'POST', body:{profile:S.profile, revision:p.revision}});
+      closeModal();
+      await reloadProfiles(null);
+      if(S.profile){ await activateProfile(S.profile); } else { resetProfileCaches(); renderApp(); }
+      toast('Profile deleted; backup kept');
+      return;
+    }
+    throw new Error('Unknown action');
+  } catch(err) {
+    if(err.status === 409){
+      const action = m.action;
+      closeModal();
+      showBanner('warn', 'Profile changed elsewhere; reloaded');
+      if(action === 'profile-delete'){
+        await reloadProfiles(S.profile);
+        await refreshAfterChange();
+      } else {
+        await refreshAfterChange();
+      }
+      return;
+    }
+    handleMutationError(err);
+  }
+}
+async function invToggle(kind, id, disabled){
+  if(!S.inv || S.togglePending) return;
+  const prof = S.profile;
+  S.togglePending = kind + ':' + id;
+  renderContent();
+  try {
+    const res = await api('/api/items/toggle', {method:'POST', body:{profile:prof, revision:S.inv.revision, kind, id, disabled}});
+    if(prof !== S.profile) return;
+    S.togglePending = null;
+    S.inv.revision = res.revision;
+    toast(`${id} ${res.enabled ? 'enabled' : 'disabled'} · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadInventory({quiet:true});
+  } catch(err) {
+    if(prof !== S.profile) return;
+    S.togglePending = null;
+    if(err.status === 409){ showBanner('warn', 'Profile changed elsewhere; reloaded'); await refreshAfterChange(); }
+    else { showBanner(err.status >= 500 ? 'warn' : 'error', err.message); await loadInventory({quiet:true}); }
+  }
+}
+async function pinPlugin(name, pin){
+  if(!S.inv) return;
+  try {
+    const res = await api('/api/plugins/pin', {method:'POST', body:{profile:S.profile, revision:S.inv.revision, plugin:name, pin}});
+    S.inv.revision = res.revision;
+    toast((res.messages || []).join(', ') || (pin ? 'Pinned' : 'Unpinned'));
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadInventory({quiet:true});
+  } catch(err) { handleMutationError(err); if(!S.modal) refreshAfterChange(); }
+}
+function askRemoveAsset(kind, id, name){
+  openModal({kind:'confirm', title:'Remove asset', text:`Remove ${name || id}? A backup is kept. This changes the catalog or overlay; turning it off only affects this profile.`, action:'remove-asset', payload:{kind, id, name}, submit:'Remove', busy:false, error:''});
+}
+function askOverlayRemove(kind, id, name){
+  openModal({kind:'confirm', title:'Remove overlay asset', text:`Remove ${name || id} from this profile's overlay? A backup is kept.`, action:'overlay-remove', payload:{kind, id, name}, submit:'Remove', busy:false, error:''});
+}
+function askProfileDelete(){
+  if(!S.board){ toast('Still loading profile'); return; }
+  openModal({kind:'confirm', title:'Delete profile', text:`Delete profile ${S.profile}? OpenCode must be closed for it. A backup is kept in harn's removed folder.`, action:'profile-delete', payload:{revision:S.board.revision}, submit:'Delete profile', busy:false, error:''});
+}
+function openAgentSettings(agent){
+  S.view = 'settings'; S.settingsAgent = agent; S.settings = null; S.settingsError = null;
+  renderApp(); loadSettings();
+}
+function openSettingEdit(key){
+  const row = findSettingRow(key);
+  if(!row) return;
+  const current = row.own_set ? row.own : (row.inherited_layer ? row.inherited : '');
+  const value = current == null ? '' : (typeof current === 'string' ? current : displayValue(current));
+  openPrompt(`Edit ${row.label}`, row.key, value, 'setting-raw', {agent:S.settings.agent || '', key:row.key}, 'Save');
+}
+function findSettingRow(key){
+  return (S.settings && Array.isArray(S.settings.rows)) ? S.settings.rows.find(row => row.key === key) : null;
+}
+async function settingCycle(key){
+  const row = findSettingRow(key);
+  if(!row || !S.settings) return;
+  const current = row.own_set ? row.own : row.inherited;
+  let raw;
+  if(row.kind === 'bool'){
+    const on = current === true || current === 'true';
+    raw = on ? 'false' : 'true';
+  } else if(row.kind === 'choice'){
+    const choices = Array.isArray(row.choices) ? row.choices : [];
+    if(!choices.length) return;
+    const at = choices.indexOf(String(current == null ? '' : current));
+    raw = choices[(at + 1) % choices.length];
+  } else return;
+  try {
+    const res = await api('/api/settings/set', {method:'POST', body:{profile:S.profile, revision:S.settings.revision, agent:S.settings.agent || null, key, raw, remove:false}});
+    S.settings.revision = res.revision;
+    toast(`${row.key} saved · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadSettings({quiet:true});
+  } catch(err) { handleMutationError(err); if(!S.modal) refreshAfterChange(); }
+}
+async function settingRemove(key){
+  if(!S.settings) return;
+  try {
+    const res = await api('/api/settings/set', {method:'POST', body:{profile:S.profile, revision:S.settings.revision, agent:S.settings.agent || null, key, remove:true}});
+    S.settings.revision = res.revision;
+    toast(`${key} reset · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadSettings({quiet:true});
+  } catch(err) { handleMutationError(err); if(!S.modal) refreshAfterChange(); }
+}
+async function saveAlertForm(){
+  if(!S.usage || S.usageScope !== 'profile') return;
+  const input = document.getElementById('alertPercent');
+  if(!input) return;
+  const raw = input.value.trim();
+  let alert = raw === '' ? null : Number(raw);
+  if(alert != null && (!Number.isInteger(alert) || alert < 0 || alert > 100)){ showBanner('error', 'Alert must be 0 to 100.'); return; }
+  try {
+    const res = await api('/api/usage/alert', {method:'POST', body:{profile:S.profile, revision:S.usage.revision, alert}});
+    S.usage.revision = res.revision;
+    toast(`Alert set to ${res.threshold}%`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadUsage({quiet:true});
+  } catch(err) { handleMutationError(err); await refreshAfterChange(); }
+}
+async function usageKeep(skill, keep){
+  if(!S.usage) return;
+  try {
+    const res = await api('/api/usage/keep', {method:'POST', body:{profile:S.profile, revision:S.usage.revision, skill, keep:!!keep}});
+    S.usage.revision = res.revision;
+    toast(`${skill} ${keep ? 'kept' : 'unkept'} · applied ${res.applied}`);
+    await loadBoard({quiet:true});
+    await loadUsage({quiet:true});
+    if(S.inv) await loadInventory({quiet:true});
+  } catch(err) { handleMutationError(err); await refreshAfterChange(); }
+}
+async function trimApply(){
+  if(!S.usage || !S.usage.alert) return;
+  const items = (S.usage.alert.items || []).filter(item => S.trimChecked[item.kind + ':' + item.id]).map(item => ({kind:item.kind, id:item.id}));
+  if(!items.length){ toast('Select at least one item to turn off'); return; }
+  try {
+    const res = await api('/api/usage/trim', {method:'POST', body:{profile:S.profile, revision:S.usage.revision, items}});
+    S.usage.revision = res.revision;
+    S.trimChecked = {};
+    toast(`Turned off ${res.disabled} item${res.disabled === 1 ? '' : 's'} · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadBoard({quiet:true});
+    await loadUsage({quiet:true});
+    if(S.inv) await loadInventory({quiet:true});
+  } catch(err) { handleMutationError(err); await refreshAfterChange(); }
+}
+async function cyclePermAction(action){
+  if(!S.perm) return;
+  const row = (S.perm.matrix || []).find(item => item.action === action);
+  if(!row) return;
+  const order = ['allow','ask','deny'];
+  let next;
+  if(!row.own) next = 'allow';
+  else { const at = order.indexOf(row.own); next = at >= order.length - 1 ? null : order[at + 1]; }
+  try {
+    const body = next === null
+      ? {op:'delete', profile:S.profile, revision:S.perm.revision, rule:{action, resource:'*'}}
+      : {op:'set', profile:S.profile, revision:S.perm.revision, original:null, rule:{action, resource:'*', effect:next}};
+    const res = await api('/api/permissions', {method:'POST', body});
+    applyPermResult(res);
+    toast(`${action}: ${next === null ? 'inherits default' : next} · applied ${res.applied}`);
+    if(Array.isArray(res.warnings) && res.warnings.length) showBanner('warn', res.warnings.join(' '));
+    await loadPermissions({quiet:true});
+    await loadBoard({quiet:true});
+  } catch(err) {
+    handleMutationError(err);
+    if(!S.modal) await refreshAfterChange();
+  }
+}
+
+/* Phase 1 delegated events */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if(!el) return;
+  const act = el.dataset.act;
+  if(act === 'profile-menu') openProfileMenu();
+  else if(act === 'profile-commands') openCommands();
+  else if(act === 'modal-close') closeModal();
+  else if(act === 'modal-confirm') runConfirm();
+  else if(act === 'copy-text') copyText(el.dataset.copy || '');
+  else if(act === 'profile-clone' || act === 'profile-rename'){
+    if(!S.board){ toast('Still loading profile'); return; }
+    const clone = act === 'profile-clone';
+    openPrompt(clone ? `Clone ${S.profile}` : `Rename ${S.profile}`, clone ? 'New profile id' : 'New profile id', '', act === 'profile-clone' ? 'clone' : 'rename', {revision:S.board.revision}, clone ? 'Clone' : 'Rename', 'Lowercase letters, digits and hyphens.');
+  }
+  else if(act === 'profile-delete') askProfileDelete();
+  else if(act === 'profile-edit-json'){ closeModal(); openEditor('profile'); }
+  else if(act === 'profile-doctor'){ closeModal(); runDoctor(); }
+  else if(act === 'folder-link') doFolderLink();
+  else if(act === 'editor-save') saveEditorModal();
+  else if(act === 'editor-open') openEditor(el.dataset.target, el.dataset.kind || '', el.dataset.id || '');
+  else if(act === 'inv-kind'){ S.invKind = el.dataset.kind; S.invSelected = null; renderContent(); }
+  else if(act === 'inv-select'){ S.invSelected = el.dataset.id; renderContent(); }
+  else if(act === 'inv-toggle'){ e.stopPropagation(); invToggle(el.dataset.kind, el.dataset.id, el.dataset.disabled === 'true'); }
+  else if(act === 'inv-retry'){ S.inv = null; loadInventory(); }
+  else if(act === 'pin-plugin') pinPlugin(el.dataset.plugin, el.dataset.pin === 'true');
+  else if(act === 'remove-asset') askRemoveAsset(el.dataset.kind, el.dataset.id, el.dataset.name || '');
+  else if(act === 'open-agent-settings') openAgentSettings(el.dataset.agent);
+  else if(act === 'settings-retry'){ S.settings = null; loadSettings(); }
+  else if(act === 'settings-agent'){ S.settingsAgent = el.dataset.agent || ''; S.settings = null; S.settingsError = null; renderContent(); loadSettings(); }
+  else if(act === 'setting-cycle') settingCycle(el.dataset.key);
+  else if(act === 'setting-edit') openSettingEdit(el.dataset.key);
+  else if(act === 'setting-remove') settingRemove(el.dataset.key);
+  else if(act === 'setting-add') openModal({kind:'setting-add', agent:S.settings && S.settings.agent || '', error:'', busy:false});
+  else if(act === 'overlay-retry'){ S.overlay = null; loadOverlay(); }
+  else if(act === 'overlay-remove') askOverlayRemove(el.dataset.kind, el.dataset.id, el.dataset.name || '');
+  else if(act === 'overlay-update') startJob('overlay-update', {kind:el.dataset.kind, id:el.dataset.id});
+  else if(act === 'overlay-update-all') startJob('overlay-update', {});
+  else if(act === 'prompt-retry'){ S.prompt = null; loadPrompt(); }
+  else if(act === 'prompt-file') openPromptFile(el.dataset.key);
+  else if(act === 'job-measure') startJob('measure', {});
+  else if(act === 'job-verify') startJob('verify', {});
+  else if(act === 'job-prompt') startJob('prompt-latest', {full:el.dataset.full === '1'});
+  else if(act === 'agent-prompt') startJob('agent-prompt', {agent:el.dataset.agent});
+  else if(act === 'plugin-prompt') startJob('plugin-text', {plugin:el.dataset.plugin});
+  else if(act === 'usage-retry'){ S.usage = null; loadUsage(); }
+  else if(act === 'usage-scope'){ S.usageScope = el.dataset.scope || 'profile'; S.usage = null; S.trimChecked = {}; renderContent(); loadUsage(); }
+  else if(act === 'trim-check'){ /* handled on click below before rerender */ }
+  else if(act === 'trim-apply') trimApply();
+  else if(act === 'usage-keep') usageKeep(el.dataset.skill, el.dataset.keep === '1');
+  else if(act === 'perm-cycle') cyclePermAction(el.dataset.action);
+  if(act === 'trim-check'){ }
+});
+document.addEventListener('click', e => {
+  const t = e.target;
+  if(t && t.matches && t.matches('input[type="checkbox"][data-act="trim-check"]')){
+    const key = t.dataset.kind + ':' + t.dataset.id;
+    S.trimChecked[key] = t.checked;
+  }
+}, true);
+document.addEventListener('submit', e => {
+  const t = e.target;
+  if(!t) return;
+  if(t.id === 'modalForm'){
+    e.preventDefault();
+    modalSubmit();
+  } else if(t.id === 'alertForm'){
+    e.preventDefault();
+    saveAlertForm();
+  } else if(t.id === 'overlayInstallForm'){
+    e.preventDefault();
+    submitOverlayInstall();
+  }
+});
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && S.modal){
+    e.preventDefault();
+    closeModal();
+  }
+});
+
+/* ---------- content rendering ---------- */
+function renderContent(){
+  const el = document.getElementById('content');
+  if(!el) return;
+  const ae = document.activeElement;
+  const keep = ae && ae.id === 'callSearch' ? {id:'callSearch', s: ae.selectionStart, e: ae.selectionEnd} : null;
+  let html = '';
+  if(S.bootError){
+    html = `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load profiles: ${esc(S.bootError)}</p><button type="button" class="btn small" data-act="boot-retry">Retry</button></div></section>`;
+  } else if(!S.profile){
+    html = `<section class="card"><div class="empty">No profiles found. Create a profile, then reopen the board.</div></section>`;
+  } else if(S.view === 'policies'){
+    html = renderPolicies();
+  } else if(S.view === 'agents'){
+    html = renderAssets();
+  } else if(S.view === 'settings'){
+    html = renderSettings();
+  } else if(S.view === 'overlay'){
+    html = renderOverlay();
+  } else if(S.view === 'prompt'){
+    html = renderPrompt();
+  } else if(S.view === 'usage'){
+    html = renderUsage();
+  } else if(!S.board){
+    html = S.boardError
+      ? `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load the board: ${esc(S.boardError)}</p><button type="button" class="btn small" data-act="refresh">Retry</button></div></section>`
+      : `<section class="card"><div class="empty">Loading board…</div></section>`;
+  } else if(S.view === 'activity'){
+    html = renderActivity();
+  } else {
+    html = renderOverview();
+  }
+  el.innerHTML = html;
+  if(keep){
+    const inp = document.getElementById(keep.id);
+    if(inp){
+      inp.focus();
+      try { inp.setSelectionRange(keep.s, keep.e); } catch(e) {}
+    }
+  }
+}
+
+/* ---------- boot and polling ---------- */
+async function start(){
+  S.bootError = null;
+  renderApp();
+  let data;
+  try {
+    data = await api('/api/profiles');
+  } catch(err) {
+    S.bootError = err.message;
+    S.profiles = [];
+    renderApp();
+    return;
+  }
+  S.profiles = Array.isArray(data.profiles) ? data.profiles : [];
+  S.defaultProfile = data.default != null ? data.default : null;
+  const ids = S.profiles.map(p => p.id);
+  const wanted = new URLSearchParams(location.search).get('profile');
+  if(wanted && ids.includes(wanted)) S.profile = wanted;
+  else if(S.defaultProfile && ids.includes(S.defaultProfile)) S.profile = S.defaultProfile;
+  else S.profile = ids[0] || null;
+  const wantedView = new URLSearchParams(location.search).get('view');
+  if(wantedView && VIEWS.includes(wantedView)) S.view = wantedView;
+  writeProfileToUrl();
+  renderApp();
+  if(S.profile){
+    await loadBoard();
+    if(['policies','agents','settings','overlay','prompt','usage'].includes(S.view)) await loadViewData(S.view);
+    await resumeJob();
+  }
+  startPolling();
+}
+function startPolling(){
+  if(pollStarted) return;
+  pollStarted = true;
+  setInterval(() => {
+    if(document.visibilityState !== 'visible') return;
+    if(!S.token || !S.profile || S.ruleForm || S.boardBusy) return;
+    loadBoard({quiet:true});
+  }, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if(document.visibilityState === 'visible' && S.token && S.profile && !S.ruleForm && !S.boardBusy) loadBoard({quiet:true});
+  });
+}
+function renderMissingToken(){
+  document.body.innerHTML = `<div class="missing"><div class="card"><h1>harn board</h1><p>Missing access token. Reopen the URL that harn board printed.</p></div></div>`;
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if(!el) return;
+  const act = el.dataset.act;
+  if(act === 'view'){
+    const view = el.dataset.view;
+    setView(view, el.dataset.filter || null);
+  } else if(act === 'profile'){
+    selectProfile(el.dataset.profile);
+  } else if(act === 'theme'){
+    cycleTheme();
+  } else if(act === 'refresh'){
+    manualRefresh();
+  } else if(act === 'toggle-agent'){
+    toggleAgent(el.dataset.agent);
+  } else if(act === 'select-agent'){
+    S.selectedAgent = el.dataset.agent;
+    renderContent();
+  } else if(act === 'call-filter'){
+    S.callFilter = el.dataset.filter || 'all';
+    S.expandedCall = null;
+    renderContent();
+  } else if(act === 'expand-call'){
+    const k = el.dataset.key;
+    S.expandedCall = S.expandedCall === k ? null : k;
+    renderContent();
+  } else if(act === 'rule-add'){
+    openAddRule();
+  } else if(act === 'rule-edit'){
+    openEditRule(Number(el.dataset.idx));
+  } else if(act === 'rule-cancel'){
+    if(S.ruleForm && S.ruleForm.saving) return;
+    S.ruleForm = null;
+    renderSidebar();
+    renderContent();
+    if(S.profile) loadBoard({quiet:true});
+  } else if(act === 'rule-delete'){
+    deleteRule(Number(el.dataset.idx));
+  } else if(act === 'rule-delete-cancel'){
+    if(S.deletingKey) return;
+    S.deleteKey = null;
+    renderContent();
+  } else if(act === 'perm-retry'){
+    S.permLoading = true; S.permError = null; S.perm = null;
+    renderContent();
+    loadPermissions();
+  } else if(act === 'banner-dismiss'){
+    S.banner = null;
+    renderBanner();
+  } else if(act === 'boot-retry'){
+    start();
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if(!t) return;
+  if(t.id === 'callSearch'){
+    S.callQuery = t.value || '';
+    updateActivityRows();
+  } else if(t.id === 'rule-resource' && S.ruleForm){
+    S.ruleForm.resource = t.value || '';
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if(!t) return;
+  if(t.id === 'rule-action' && S.ruleForm){
+    S.ruleForm.action = t.value;
+  } else if(t.name === 'effect' && S.ruleForm){
+    S.ruleForm.effect = t.value;
+    const seg = t.closest('.effectseg');
+    if(seg) seg.querySelectorAll('.effectopt').forEach(l => {
+      const inp = l.querySelector('input');
+      l.classList.toggle('on', !!(inp && inp.checked));
+    });
+  }
+});
+document.addEventListener('submit', e => {
+  if(e.target && e.target.id === 'ruleForm'){
+    e.preventDefault();
+    saveRule();
+  }
+});
+document.addEventListener('keydown', e => {
+  if(e.key !== 'Enter' && e.key !== ' ') return;
+  const t = e.target;
+  if(!t || !t.matches) return;
+  if(t.matches('button, input, select, textarea, a')) return;
+  if(t.matches('.agentrow[data-act], tr.click[data-act]')){
+    e.preventDefault();
+    t.click();
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if(e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if(t && ((t.matches && t.matches('input, textarea, select')) || t.isContentEditable)) return;
+  if(e.key === 'r'){
+    e.preventDefault();
+    manualRefresh();
+  } else if(e.key === 't'){
+    e.preventDefault();
+    cycleTheme();
+  } else if(/^[1-8]$/.test(e.key) && !S.ruleForm && !S.modal){
+    e.preventDefault();
+    setView(VIEWS[Number(e.key) - 1]);
+  }
+});
+
+/* ---------- init ---------- */
+(function init(){
+  S.token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  applyTheme();
+  if(!S.token){ renderMissingToken(); return; }
+  start();
+})();
+</script>
+</body>
+</html>

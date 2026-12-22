@@ -755,7 +755,7 @@ fn copy_asset(source: &Path, target: &Path, kind: OverlayKind) -> Result<()> {
     Ok(())
 }
 
-fn looks_like_plugin_spec(source: &str) -> bool {
+pub fn looks_like_plugin_spec(source: &str) -> bool {
     source.starts_with("github:")
         || source.starts_with("git+")
         || source.starts_with("http://")

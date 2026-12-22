@@ -4,9 +4,10 @@
 does not duplicate profile logic.
 
 ```
+core  <-  store  <-  harness-opencode
 core  <-  harness-opencode
 core  <-  tui
-core + harness-opencode + tui  <-  app (harn)
+core + store + harness-opencode + tui  <-  app (harn)
 ```
 
 ## Crates
@@ -14,7 +15,8 @@ core + harness-opencode + tui  <-  app (harn)
 | Crate | Owns | Must not know |
 |---|---|---|
 | `harnesser-core` | domain, ports, services, profile store, state, locks | OpenCode, Ratatui |
-| `harnesser-opencode` | scan, plan, apply, policy map, launch spec, packages | UI, CLI |
+| `harnesser-store` | harness-neutral SQLite activity store, sync upserts and usage/activity queries | OpenCode, Pi, UI, CLI |
+| `harnesser-opencode` | scan, plan, apply, policy map, launch spec, packages, OpenCode-to-store activity sync | UI, CLI |
 | `harnesser-tui` | Ratatui rendering and keys | filesystem scan, policy |
 | `harnesser` | CLI, composition root, process launch | rendering details |
 
@@ -44,6 +46,10 @@ a fork of the core.
 The TUI and the CLI both link `harnesser-core` directly; there is no IPC
 protocol between them. Inspection commands accept `--json` as a stable
 interface for scripts and automated checks (see [protocol.md](protocol.md)).
+`harn board` serves its read models and serialized writes on localhost; slow
+operations (measure, verify, agent prompt capture, prompt reads and overlay
+install/update) run as one-at-a-time background jobs using a fresh `Core`
+over the same roots, with errors redacted before reaching the browser.
 
 `Plan` is pure: materialized files, managed directories, filtered config values, warnings.
 `apply` executes a plan; it does not decide what the plan should be. This makes
@@ -62,6 +68,8 @@ profiles/<id>.json                  repo source (portable)
 ~/.harnesser/opencode/<id>/         generated config dir
 ~/.cache/harnesser/plugin-store/<id>/<name>/
                                     pinned plugin copies
+~/.local/state/harnesser/activity/store.db
+                                    private SQLite activity store (redacted calls)
 ~/.local/state/harnesser/running/   pid state
 ~/.local/state/harnesser/locks/     per-profile write lock
 ```
@@ -70,6 +78,13 @@ profiles/<id>.json                  repo source (portable)
 profile JSON: they reference absolute paths and installed versions. The profile
 store merges the sidecar on load and splits it on save, so profiles can be
 shared between machines.
+
+The activity store is a cache, not a source of truth. Each harness adapter
+syncs its own sessions into the normalized `sessions` and `calls` tables;
+OpenCode remains authoritative for OpenCode. The board reads the store, so a
+refresh does not scan a large harness database. Redaction happens in the
+adapter before rows are written, and the database file and folder are private
+(`0600` inside `0700`).
 
 ## Apply modes
 

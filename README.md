@@ -30,6 +30,7 @@ harn                  # the TUI
 harn launch lean      # launch OpenCode with a profile
 harn use lean         # make it this folder's profile, then just `harn launch`
 harn usage            # what your agents really used, per profile
+harn board            # browser dashboard: TUI controls, prompts and jobs
 harn upgrade          # update harn from GitHub Releases
 ```
 

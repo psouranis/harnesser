@@ -291,6 +291,91 @@ harn usage --days 7
 harn usage webfetch                  # the latest 50 calls of one tool, skill or agent
 ```
 
+### Dashboard
+
+`harn board` starts a local dashboard in your browser with the TUI's controls:
+profile management, assets, settings, permissions, usage pruning, overlay
+assets, prompt views, background jobs and an in-browser editor.
+
+- **Overview:** prompt split, unused share, live and recent calls, agents,
+  latest function calls with a stacked time graph, and the call table.
+- **Assets:** every agent, command, skill, plugin, MCP server and tool in one
+  profile. Toggle anything on or off, inspect its description, source and
+  30-day usage, edit a file-backed source, pin or unpin a plugin, and remove
+  plugins, MCP servers or profile overlay assets (a backup is kept). Shared
+  overlay MCP definitions in `mcp.json` stay in the terminal editor.
+- **Activity:** a daily calls carpet and filterable, searchable function calls.
+- **Prompt:** the measured prompt breakdown and the instruction and config
+  files behind it. Measure with one live turn, verify with one live turn,
+  read the latest session's base or assembled prompt with paths shortened and
+  secret-looking text blocked, and view prompt files read-only with secrets
+  masked or blocked. Prompt files are readable only inside harn's own folders
+  and fixed AGENTS/CLAUDE instruction files; other configured paths stay
+  terminal-only. Assets also expose an agent's exact captured prompt and the
+  text a plugin adds to the prompt.
+- **Usage:** switch between this profile, all profiles, and sessions no
+  profile ran; turn off unused skills, MCP servers and plugins; mark skills
+  you start yourself with `/` as kept, and set the pruning alert threshold.
+- **Policies:** edit profile permission rules and see each action's inherited
+  default from the overlay or catalog. Click Cycle on an action to change its
+  wildcard rule between allow, ask, deny and inherit.
+- **Settings:** profile and per-agent overrides with provenance from the
+  profile, overlay, catalog or agent file. Toggle booleans, cycle choices,
+  edit or add dotted keys and remove overrides. Values that look like secrets
+  stay hidden and cannot be saved from the browser.
+- **Overlay:** list profile-only assets, edit their text files, install new
+  assets as background jobs, update recorded sources and remove them with a
+  backup. The browser installs git/npm plugin specs, inline JSON MCP
+  definitions, or catalog copies; local file paths are not accepted as
+  install sources. An inline MCP definition is saved as normal profile MCP
+  config and its command runs as your user when OpenCode connects. MCP
+  servers share `mcp.json`, so edit that file in a terminal.
+- **Profile menu:** clone, rename and delete (delete and rename require
+  OpenCode closed for that profile), run doctor, link or unlink the folder
+  `harn board` was started from, edit the profile JSON, and copy `harn` or
+  `harn launch <id>` commands. Clone and rename never replace an existing
+  profile, and warnings and doctor messages shorten home paths.
+- **Editor:** edits profile JSON and file-backed overlay or catalog assets
+  inside harn's own folders, up to 256 KiB. Saves check the profile revision
+  and file hash, keep plugin pins in their sidecar, and apply the profile;
+  asset saves leave the profile JSON untouched. Binary, oversized and
+  out-of-folder files are refused, and files that look secret-bearing are
+  blocked with a note to use a terminal editor. Secret detection is best
+  effort; do not edit secrets through a browser.
+
+Measure, verify, agent prompt capture, plugin prompt text and overlay
+install/update run as background jobs, one at a time, while the board keeps
+showing progress in the header. Measure and verify run one live turn through
+OpenCode; agent prompt capture uses the same temporary probe plugin as
+`harn agent-prompt` and makes no model call; plugin prompt text is computed
+offline from the plugin's own code. Prompt and file reads make no model call.
+
+Interactive OpenCode, the TUI and `$EDITOR` are not spawned by the board.
+Copy their commands from Run or Profile. Local overlay installs, launching
+OpenCode and opening the TUI stay in the terminal with `harn install`,
+`harn launch`, `harn` or `harn overlay`.
+
+The board listens only on `127.0.0.1` and prints a URL with a per-run token in
+the fragment. Anyone with that URL can read the dashboard and change profiles
+while it runs; Ctrl-C stops it. It listens on port `3000` by default; `--port <n>`
+picks another port and `--port 0` picks any free port. The URL with its token is
+printed in the terminal; harn does not hand the token to a browser process for you.
+
+OpenCode does not record which permission rule matched, blocked attempts, or
+which primary agent ran a call. The dashboard shows only what is recorded:
+recent calls, failures, subagent launches, and live calls only when OpenCode
+marks a call `running`. A browser edit during an unsaved TUI change can still
+be overwritten when that TUI draft is saved.
+
+The board reads from a small SQLite activity store that harn keeps at
+`~/.local/state/harnesser/activity/store.db` (or under `$XDG_STATE_HOME`). It caches
+redacted calls and session titles copied from OpenCode, keeps about a year,
+and syncs incrementally: new calls are read by row id and calls OpenCode
+still marks `running` are refreshed until they finish. OpenCode's own
+database stays the source of truth. Deleting the store file is safe; the next
+refresh rebuilds it, which takes longer once and then returns to fast reads.
+The file and its folder are private (`0600` and `0700`).
+
 ### Assets
 
 Agents, Commands, Skills, Plugins, MCP, and Tools list what the profile can
@@ -436,8 +521,9 @@ format and methodology.
 
 ## CLI reference
 
-Every command accepts `--json` for the protocol envelope described in
-[protocol.md](protocol.md).
+Inspection commands accept `--json` for the protocol envelope described in
+[protocol.md](protocol.md); `harn board`, `harn launch` and the TUI are
+interactive.
 
 | Command | Purpose |
 |---|---|
@@ -450,6 +536,7 @@ Every command accepts `--json` for the protocol envelope described in
 | `harn launch [id] [dir] [-- args]` | apply and launch OpenCode with a profile, by default the folder's own |
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
 | `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | what agents used, the latest calls of one thing, or a profile's pruning alert |
+| `harn board [--port <n>]` | open the local browser dashboard for agents, calls and permission rules |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |

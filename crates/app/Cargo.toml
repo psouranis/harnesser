@@ -13,7 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 harnesser-core.workspace = true
+harnesser-store.workspace = true
 harnesser-opencode.workspace = true
 harnesser-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

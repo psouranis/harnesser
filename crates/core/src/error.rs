@@ -25,6 +25,7 @@ pub enum Error {
         found: String,
     },
     Locked(String),
+    Conflict(String),
     NotRunning(String),
     Protocol(String),
     InvalidInput(String),
@@ -56,6 +57,7 @@ impl Error {
             Self::HarnessNotFound(_) => "harness_not_found",
             Self::HarnessMismatch { .. } => "harness_mismatch",
             Self::Locked(_) => "locked",
+            Self::Conflict(_) => "conflict",
             Self::NotRunning(_) => "not_running",
             Self::Protocol(_) => "protocol",
             Self::InvalidInput(_) => "invalid_input",
@@ -87,6 +89,7 @@ impl fmt::Display for Error {
                 "profile {profile} targets harness {found}, expected {expected}"
             ),
             Self::Locked(id) => write!(f, "profile {id} is busy"),
+            Self::Conflict(message) => write!(f, "conflict: {message}"),
             Self::NotRunning(id) => write!(f, "profile {id} is not running"),
             Self::Protocol(message) => write!(f, "protocol error: {message}"),
             Self::InvalidInput(message) => write!(f, "invalid input: {message}"),

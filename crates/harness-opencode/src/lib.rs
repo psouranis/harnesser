@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod adapters;
 mod apply;
 mod config;

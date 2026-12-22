@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/store",
     "crates/harness-opencode",
     "crates/tui",
     "crates/app",
@@ -17,6 +18,7 @@ license = "MIT"
 
 [workspace.dependencies]
 harnesser-core = { path = "crates/core" }
+harnesser-store = { path = "crates/store" }
 harnesser-opencode = { path = "crates/harness-opencode" }
 harnesser-tui = { path = "crates/tui" }
 serde = { version = "=1.0.228", features = ["derive"] }

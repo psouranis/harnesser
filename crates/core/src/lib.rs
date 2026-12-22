@@ -89,6 +89,11 @@ impl Core {
         self.store.load(id)
     }
 
+    /// Profile and revision from the same on-disk read.
+    pub fn profile_with_revision(&self, id: &str) -> Result<(Profile, u64)> {
+        self.store.load_with_revision(id)
+    }
+
     pub fn save_profile(&self, id: &str, profile: &Profile) -> Result<()> {
         self.store.save(id, profile)
     }
@@ -97,17 +102,78 @@ impl Core {
     pub fn clone_profile(&self, from: &str, to: &str) -> Result<()> {
         validate_id(from)?;
         validate_id(to)?;
+        let _locks = LockGuard::acquire_all(&self.roots.lock_dir(), &[from, to])?;
+        self.clone_profile_locked(from, to)
+    }
+
+    fn clone_profile_locked(&self, from: &str, to: &str) -> Result<()> {
         if self.store.exists(to) {
             return Err(Error::InvalidInput(format!("profile {to} already exists")));
         }
         let profile = self.store.load(from)?;
-        self.store.save(to, &profile)?;
+        self.store.save_new(to, &profile)?;
         let source = self.roots.overlay_dir(from);
         let dest = self.roots.overlay_dir(to);
         if source.is_dir() {
+            if dest.exists() {
+                return Err(Error::InvalidInput(format!(
+                    "profile {to} overlay already exists"
+                )));
+            }
             util::copy_dir_all(&source, &dest)?;
         }
         Ok(())
+    }
+
+    /// Clone a profile only if the source still has `expected` as its
+    /// revision, under both profiles' write locks.
+    pub fn clone_profile_checked(&self, from: &str, expected: u64, to: &str) -> Result<()> {
+        validate_id(from)?;
+        validate_id(to)?;
+        let _locks = LockGuard::acquire_all(&self.roots.lock_dir(), &[from, to])?;
+        if self.store.revision(from)? != expected {
+            return Err(Error::Conflict(format!(
+                "profile {from} changed since it was read"
+            )));
+        }
+        self.clone_profile_locked(from, to)
+    }
+
+    /// Rename a profile only if it is not running and has not changed since
+    /// it was read, under both profiles' write locks.
+    pub fn rename_profile_checked(&self, old: &str, expected: u64, new: &str) -> Result<()> {
+        validate_id(old)?;
+        validate_id(new)?;
+        let _locks = LockGuard::acquire_all(&self.roots.lock_dir(), &[old, new])?;
+        if self.store.revision(old)? != expected {
+            return Err(Error::Conflict(format!(
+                "profile {old} changed since it was read"
+            )));
+        }
+        if self.running_for(old)?.is_some() {
+            return Err(Error::InvalidInput(format!(
+                "profile {old} is running; close OpenCode first"
+            )));
+        }
+        self.rename_profile_locked(old, new)
+    }
+
+    /// Delete a profile only if it is not running and has not changed since
+    /// it was read.
+    pub fn delete_profile_checked(&self, id: &str, expected: u64) -> Result<PathBuf> {
+        validate_id(id)?;
+        let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
+        if self.store.revision(id)? != expected {
+            return Err(Error::Conflict(format!(
+                "profile {id} changed since it was read"
+            )));
+        }
+        if self.running_for(id)?.is_some() {
+            return Err(Error::InvalidInput(format!(
+                "profile {id} is running; close OpenCode first"
+            )));
+        }
+        self.delete_profile_locked(id)
     }
 
     /// Rename the profile JSON, sidecar extras, overlay, and generated config
@@ -115,34 +181,57 @@ impl Core {
     pub fn rename_profile(&self, old: &str, new: &str) -> Result<()> {
         validate_id(old)?;
         validate_id(new)?;
+        let _locks = LockGuard::acquire_all(&self.roots.lock_dir(), &[old, new])?;
+        self.rename_profile_locked(old, new)
+    }
+
+    fn rename_profile_locked(&self, old: &str, new: &str) -> Result<()> {
         if !self.store.exists(old) {
             return Err(Error::ProfileNotFound(old.to_string()));
         }
         if self.store.exists(new) {
             return Err(Error::InvalidInput(format!("profile {new} already exists")));
         }
+        let old_overlay = self.roots.overlay_dir(old);
+        let new_overlay = self.roots.overlay_dir(new);
+        if old_overlay.is_dir() && new_overlay.exists() {
+            return Err(Error::InvalidInput(format!("profile {new} already exists")));
+        }
         let old_json = self.store.path(old);
         let new_json = self.store.path(new);
-        std::fs::rename(&old_json, &new_json)
-            .map_err(|err| Error::io(format!("rename {}", old_json.display()), err))?;
+        match std::fs::hard_link(&old_json, &new_json) {
+            Ok(()) => {
+                if let Err(err) = std::fs::remove_file(&old_json) {
+                    let _ = std::fs::remove_file(&new_json);
+                    return Err(Error::io(format!("rename {}", old_json.display()), err));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::InvalidInput(format!("profile {new} already exists")));
+            }
+            Err(err) => {
+                return Err(Error::io(
+                    format!("rename {} -> {}", old_json.display(), new_json.display()),
+                    err,
+                ))
+            }
+        }
         let extras_dir = self.roots.state_dir.join("profile-extras");
         let old_extra = extras_dir.join(format!("{old}.json"));
         if old_extra.exists() {
-            let _ = std::fs::rename(&old_extra, extras_dir.join(format!("{new}.json")));
+            let _ = move_file_no_replace(&old_extra, &extras_dir.join(format!("{new}.json")));
         }
         let measured = self.roots.state_dir.join("context");
-        let _ = std::fs::rename(
-            measured.join(format!("{old}.json")),
-            measured.join(format!("{new}.json")),
+        let _ = move_file_no_replace(
+            &measured.join(format!("{old}.json")),
+            &measured.join(format!("{new}.json")),
         );
         let tags = self.roots.state_dir.join("sessions");
-        let _ = std::fs::rename(
-            tags.join(format!("{old}.jsonl")),
-            tags.join(format!("{new}.jsonl")),
+        let _ = move_file_no_replace(
+            &tags.join(format!("{old}.jsonl")),
+            &tags.join(format!("{new}.jsonl")),
         );
-        let old_overlay = self.roots.overlay_dir(old);
         if old_overlay.is_dir() {
-            let new_overlay = self.roots.overlay_dir(new);
             std::fs::rename(&old_overlay, &new_overlay)
                 .map_err(|err| Error::io(format!("rename {}", old_overlay.display()), err))?;
         }
@@ -159,6 +248,11 @@ impl Core {
     /// Move a profile, its extras, and its overlay to the removed backup.
     pub fn delete_profile(&self, id: &str) -> Result<PathBuf> {
         validate_id(id)?;
+        let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
+        self.delete_profile_locked(id)
+    }
+
+    fn delete_profile_locked(&self, id: &str) -> Result<PathBuf> {
         if !self.store.exists(id) {
             return Err(Error::ProfileNotFound(id.to_string()));
         }
@@ -254,6 +348,52 @@ impl Core {
         let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
         self.store.save(id, profile)?;
         self.apply_saved(id, mode)
+    }
+
+    /// Current revision stamp for optimistic concurrency on profile edits.
+    pub fn profile_revision(&self, id: &str) -> Result<u64> {
+        self.store.revision(id)
+    }
+
+    /// Run a profile/overlay mutation under the profile lock and optionally
+    /// apply the profile before releasing the lock, so writes cannot
+    /// interleave between the mutation and apply.
+    pub fn locked_operation<T>(
+        &self,
+        id: &str,
+        operation: impl FnOnce() -> Result<(T, bool)>,
+    ) -> Result<(T, Option<ApplyReport>)> {
+        validate_id(id)?;
+        let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
+        let (value, apply) = operation()?;
+        let report = if apply {
+            Some(self.apply_saved(id, ApplyMode::Full)?)
+        } else {
+            None
+        };
+        Ok((value, report))
+    }
+
+    /// Edit the latest profile on disk if it still has `expected` as its
+    /// revision, save it, and apply it (live while the profile is running).
+    /// A stale revision or a failed edit leaves the profile untouched.
+    pub fn edit_profile(
+        &self,
+        id: &str,
+        expected: u64,
+        edit: impl FnOnce(&mut Profile) -> Result<()>,
+    ) -> Result<ApplyReport> {
+        validate_id(id)?;
+        let _lock = LockGuard::acquire(&self.roots.lock_dir(), id)?;
+        if self.store.revision(id)? != expected {
+            return Err(Error::Conflict(format!(
+                "profile {id} changed since it was read"
+            )));
+        }
+        let mut profile = self.store.load(id)?;
+        edit(&mut profile)?;
+        self.store.save(id, &profile)?;
+        self.apply_saved(id, ApplyMode::Full)
     }
 
     fn apply_saved(&self, id: &str, mode: ApplyMode) -> Result<ApplyReport> {
@@ -410,10 +550,20 @@ impl Core {
     }
 }
 
+fn move_file_no_replace(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<()> {
+    std::fs::hard_link(old, new)?;
+    if let Err(err) = std::fs::remove_file(old) {
+        let _ = std::fs::remove_file(new);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::domain::{PermissionEffect, PluginPin};
+    use std::path::{Path, PathBuf};
 
     struct Nothing;
 
@@ -437,7 +587,11 @@ mod tests {
             })
         }
         fn apply(&self, _: &Plan, _: ApplyMode) -> Result<ApplyReport> {
-            unreachable!()
+            Ok(ApplyReport {
+                changed: vec![],
+                warnings: vec![],
+                reload: ReloadHint::None,
+            })
         }
         fn launch_spec(&self, _: &Plan, _: &LaunchRequest) -> Result<LaunchSpec> {
             unreachable!()
@@ -472,6 +626,142 @@ mod tests {
         assert!(backed_up);
         let plan = core.plan("keep", None).unwrap();
         assert_eq!(plan.profile_id, "keep");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn temp_core(name: &str) -> (Core, PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "harn-core-{name}-{}-{}",
+            std::process::id(),
+            util::now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        (Core::new(Roots::for_home(&home), Box::new(Nothing)), home)
+    }
+
+    #[test]
+    fn revision_is_stable_until_the_profile_changes() {
+        let (core, home) = temp_core("revision");
+        core.save_profile("lean", &Profile::default()).unwrap();
+        let first = core.profile_revision("lean").unwrap();
+        assert_eq!(first, core.profile_revision("lean").unwrap());
+        let (loaded, same) = core.profile_with_revision("lean").unwrap();
+        assert_eq!(first, same);
+        assert_eq!(loaded.description, "");
+        let mut profile = loaded;
+        profile.description = "changed".into();
+        core.save_profile("lean", &profile).unwrap();
+        assert_ne!(first, core.profile_revision("lean").unwrap());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn edit_profile_rejects_a_stale_revision_without_writing() {
+        let (core, home) = temp_core("stale");
+        core.save_profile("lean", &Profile::default()).unwrap();
+        let revision = core.profile_revision("lean").unwrap();
+        let path = core.roots().profiles_dir.join("lean.json");
+        let before = std::fs::read(&path).unwrap();
+        let err = core
+            .edit_profile("lean", revision + 1, |profile| {
+                profile.set_permission("shell", "*", Some(PermissionEffect::Allow));
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        assert!(core.profile("lean").unwrap().permissions.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn edit_profile_writes_nothing_when_the_edit_fails() {
+        let (core, home) = temp_core("editfail");
+        core.save_profile("lean", &Profile::default()).unwrap();
+        let revision = core.profile_revision("lean").unwrap();
+        let path = core.roots().profiles_dir.join("lean.json");
+        let before = std::fs::read(&path).unwrap();
+        let result = core.edit_profile("lean", revision, |profile| {
+            profile.set_permission("shell", "*", Some(PermissionEffect::Allow));
+            Err(Error::InvalidInput("nope".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        assert_eq!(revision, core.profile_revision("lean").unwrap());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn edit_profile_changes_rules_and_keeps_plugin_pins() {
+        let (core, home) = temp_core("editok");
+        let pin = PluginPin {
+            name: "p".into(),
+            spec: "github:p".into(),
+            version: "1".into(),
+            dir: home.join("pins/p"),
+            hash: "abc".into(),
+            source: None,
+        };
+        core.save_profile(
+            "lean",
+            &Profile {
+                plugins: vec![pin.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let revision = core.profile_revision("lean").unwrap();
+        core.edit_profile("lean", revision, |profile| {
+            profile.set_permission("shell", "git status", Some(PermissionEffect::Allow));
+            profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
+            profile.set_permission("shell", "git status", Some(PermissionEffect::Deny));
+            Ok(())
+        })
+        .unwrap();
+        let saved = core.profile("lean").unwrap();
+        assert_eq!(saved.plugins, vec![pin]);
+        let rules: Vec<(&str, &str, PermissionEffect)> = saved
+            .permissions
+            .iter()
+            .map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect))
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                ("shell", "*", PermissionEffect::Ask),
+                ("shell", "git status", PermissionEffect::Deny),
+            ]
+        );
+        assert!(core
+            .roots()
+            .state_dir
+            .join("profile-extras/lean.json")
+            .is_file());
+        let raw: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(core.roots().profiles_dir.join("lean.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(raw.get("plugins").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn clearing_all_rules_omits_the_permissions_field() {
+        let (core, home) = temp_core("editclear");
+        let mut profile = Profile::default();
+        profile.set_permission("shell", "*", Some(PermissionEffect::Allow));
+        core.save_profile("lean", &profile).unwrap();
+        let revision = core.profile_revision("lean").unwrap();
+        core.edit_profile("lean", revision, |profile| {
+            profile.set_permission("shell", "*", None);
+            Ok(())
+        })
+        .unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(core.roots().profiles_dir.join("lean.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(raw.get("permissions").is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

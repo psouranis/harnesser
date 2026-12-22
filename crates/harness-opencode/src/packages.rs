@@ -161,7 +161,39 @@ pub fn pin_profile(
     profile_id: &str,
     only: Option<&str>,
 ) -> harnesser_core::Result<Vec<String>> {
-    let mut profile = core.profile(profile_id)?;
+    let _lock = harnesser_core::LockGuard::acquire(&core.roots().lock_dir(), profile_id)?;
+    let profile = core.profile(profile_id)?;
+    let (pinned, messages) = prepare_pins(core, profile_id, &profile, only)?;
+    let mut next = profile;
+    apply_pins(&mut next, pinned, only);
+    core.save_profile(profile_id, &next)?;
+    Ok(messages)
+}
+
+/// Pin under the profile lock, revision check and apply, returning the
+/// messages and the apply report.
+pub fn pin_profile_checked(
+    core: &harnesser_core::Core,
+    profile_id: &str,
+    expected: u64,
+    only: Option<&str>,
+) -> harnesser_core::Result<(Vec<String>, harnesser_core::ports::ApplyReport)> {
+    let mut messages = Vec::new();
+    let report = core.edit_profile(profile_id, expected, |profile| {
+        let (pinned, msgs) = prepare_pins(core, profile_id, profile, only)?;
+        apply_pins(profile, pinned, only);
+        messages = msgs;
+        Ok(())
+    })?;
+    Ok((messages, report))
+}
+
+fn prepare_pins(
+    core: &harnesser_core::Core,
+    profile_id: &str,
+    profile: &harnesser_core::domain::Profile,
+    only: Option<&str>,
+) -> harnesser_core::Result<(Vec<harnesser_core::domain::PluginPin>, Vec<String>)> {
     let store_dir = core.roots().cache_dir.join("plugin-store");
     let mut pinned = Vec::new();
     let mut messages = Vec::new();
@@ -219,14 +251,20 @@ pub fn pin_profile(
     if pinned.is_empty() {
         return Err(harnesser_core::Error::InvalidInput("nothing to pin".into()));
     }
+    Ok((pinned, messages))
+}
+
+fn apply_pins(
+    profile: &mut harnesser_core::domain::Profile,
+    pinned: Vec<harnesser_core::domain::PluginPin>,
+    only: Option<&str>,
+) {
     if only.is_none() {
         profile.plugins = pinned;
     } else {
         profile.plugins.retain(|pin| pin.name != pinned[0].name);
         profile.plugins.push(pinned[0].clone());
     }
-    core.save_profile(profile_id, &profile)?;
-    Ok(messages)
 }
 
 /// Skills a plugin ships, as (id, description), sorted by id.

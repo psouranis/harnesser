@@ -380,7 +380,7 @@ pub fn agent_facts(item: &Item) -> (&'static str, Option<String>) {
     (mode, field("model "))
 }
 
-fn part_text(title: &str) -> (String, String) {
+pub fn prompt_part_text(title: &str) -> (String, String) {
     if title.starts_with('/') {
         // Two files can share a name, so keep the folder.
         let mut parts = title.rsplit('/');
@@ -406,6 +406,89 @@ fn part_text(title: &str) -> (String, String) {
         _ => (title, "Part of the prompt."),
     };
     (name.to_string(), about.to_string())
+}
+
+/// The catch-all permission effect an action inherits from the overlay or
+/// catalog config, without a profile rule.
+pub fn inherited_effect(
+    overlay: &Value,
+    catalog: &Value,
+    action: &str,
+) -> Option<(&'static str, PermissionEffect)> {
+    [("Overlay", overlay), ("Catalog", catalog)]
+        .into_iter()
+        .find_map(|(layer, config)| {
+            config
+                .get("permissions")?
+                .as_array()?
+                .iter()
+                .rev()
+                .find(|rule| {
+                    let field = |name: &str| rule.get(name).and_then(Value::as_str);
+                    matches!(field("action"), Some(found) if found == action || found == "*")
+                        && field("resource") == Some("*")
+                })
+                .and_then(|rule| serde_json::from_value(rule.get("effect")?.clone()).ok())
+                .map(|effect| (layer, effect))
+        })
+}
+
+/// Setting rows for a profile, with profile, overlay and catalog provenance.
+pub fn settings_for(profile: &Profile, overlay: &Value, catalog: &Value) -> Vec<SettingRow> {
+    let inherited = |key: &str| {
+        [("Overlay", overlay), ("Catalog", catalog)]
+            .into_iter()
+            .find_map(|(layer, config)| Some((layer, text::lookup(config, key)?.clone())))
+    };
+    setting_list(SETTINGS, &profile.settings, inherited)
+        .into_iter()
+        .filter(|row| {
+            !matches!(
+                row.key.as_str(),
+                "$schema" | "permissions" | "policies" | "agents"
+            )
+        })
+        .collect()
+}
+
+/// Setting rows for one agent override.
+pub fn agent_settings_for(
+    profile: &Profile,
+    inventory: &Inventory,
+    overlay: &Value,
+    catalog: &Value,
+    agent: &str,
+) -> Vec<SettingRow> {
+    let empty = serde_json::Map::new();
+    let own = profile
+        .agents
+        .get(agent)
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let item = inventory.find(ItemKind::Agent, agent);
+    let inherited = |key: &str| {
+        let shared = [("Overlay", overlay), ("Catalog", catalog)]
+            .into_iter()
+            .find_map(|(layer, config)| {
+                Some((layer, config.get("agents")?.get(agent)?.get(key)?.clone()))
+            });
+        shared.or_else(|| {
+            let item = item?;
+            let value = match key {
+                "model" => agent_facts(item).1?,
+                "mode" if item.path.is_some() => match agent_facts(item).0 {
+                    "both" => "all".to_string(),
+                    mode => mode.to_string(),
+                },
+                "description" if item.path.is_some() && !item.description.is_empty() => {
+                    item.description.clone()
+                }
+                _ => return None,
+            };
+            Some(("Agent file", Value::String(value)))
+        })
+    };
+    setting_list(AGENT_SETTINGS, own, inherited)
 }
 
 impl App<'_> {
@@ -603,25 +686,7 @@ impl App<'_> {
 
     /// The catch-all effect an action gets without a rule in this profile.
     pub fn inherited_effect(&self, action: &str) -> Option<(&'static str, PermissionEffect)> {
-        [
-            ("Overlay", &self.overlay_config),
-            ("Catalog", &self.catalog_config),
-        ]
-        .into_iter()
-        .find_map(|(layer, config)| {
-            config
-                .get("permissions")?
-                .as_array()?
-                .iter()
-                .rev()
-                .find(|rule| {
-                    let field = |name: &str| rule.get(name).and_then(Value::as_str);
-                    matches!(field("action"), Some(found) if found == action || found == "*")
-                        && field("resource") == Some("*")
-                })
-                .and_then(|rule| serde_json::from_value(rule.get("effect")?.clone()).ok())
-                .map(|effect| (layer, effect))
-        })
+        inherited_effect(&self.overlay_config, &self.catalog_config, action)
     }
 
     pub fn effect(&self, action: &str) -> Option<PermissionEffect> {
@@ -631,60 +696,17 @@ impl App<'_> {
     }
 
     pub fn setting_rows(&self) -> Vec<SettingRow> {
-        let inherited = |key: &str| {
-            [
-                ("Overlay", &self.overlay_config),
-                ("Catalog", &self.catalog_config),
-            ]
-            .into_iter()
-            .find_map(|(layer, config)| Some((layer, text::lookup(config, key)?.clone())))
-        };
-        setting_list(SETTINGS, &self.profile.settings, inherited)
-            .into_iter()
-            .filter(|row| {
-                !matches!(
-                    row.key.as_str(),
-                    "$schema" | "permissions" | "policies" | "agents"
-                )
-            })
-            .collect()
+        settings_for(&self.profile, &self.overlay_config, &self.catalog_config)
     }
 
     pub fn agent_setting_rows(&self, agent: &str) -> Vec<SettingRow> {
-        let empty = serde_json::Map::new();
-        let own = self
-            .profile
-            .agents
-            .get(agent)
-            .and_then(Value::as_object)
-            .unwrap_or(&empty);
-        let item = self.inventory.find(ItemKind::Agent, agent);
-        let inherited = |key: &str| {
-            let shared = [
-                ("Overlay", &self.overlay_config),
-                ("Catalog", &self.catalog_config),
-            ]
-            .into_iter()
-            .find_map(|(layer, config)| {
-                Some((layer, config.get("agents")?.get(agent)?.get(key)?.clone()))
-            });
-            shared.or_else(|| {
-                let item = item?;
-                let value = match key {
-                    "model" => agent_facts(item).1?,
-                    "mode" if item.path.is_some() => match agent_facts(item).0 {
-                        "both" => "all".to_string(),
-                        mode => mode.to_string(),
-                    },
-                    "description" if item.path.is_some() && !item.description.is_empty() => {
-                        item.description.clone()
-                    }
-                    _ => return None,
-                };
-                Some(("Agent file", Value::String(value)))
-            })
-        };
-        setting_list(AGENT_SETTINGS, own, inherited)
+        agent_settings_for(
+            &self.profile,
+            &self.inventory,
+            &self.overlay_config,
+            &self.catalog_config,
+            agent,
+        )
     }
 
     fn prompt_rows(&self) -> Vec<Row> {
@@ -694,7 +716,7 @@ impl App<'_> {
                 let Some(segment @ (HARNESS | INSTRUCTIONS)) = segment_of(title) else {
                     continue;
                 };
-                let (title, about) = part_text(title);
+                let (title, about) = prompt_part_text(title);
                 rows.push(Row::Part {
                     title,
                     about,

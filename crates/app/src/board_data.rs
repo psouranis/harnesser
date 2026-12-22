@@ -2559,6 +2559,226 @@ pub fn run_job(core: &Core, profile: &str, job: &JobKind) -> Result<Value> {
     }
 }
 
+fn source_key(source: Source) -> &'static str {
+    match source {
+        Source::Global => "catalog",
+        Source::Compatibility => "compatibility",
+        Source::Project => "project",
+        Source::Package => "package",
+        Source::Builtin => "builtin",
+        Source::Profile => "profile overlay",
+    }
+}
+
+fn query_terms(query: &str) -> Result<Vec<String>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if query.chars().count() > 100
+        || query
+            .chars()
+            .any(|ch| ch.is_control() && !ch.is_whitespace())
+    {
+        return Err(Error::InvalidInput("search query is too long".into()));
+    }
+    Ok(query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect())
+}
+
+fn matches_terms(haystack: &str, terms: &[String]) -> bool {
+    let lower = haystack.to_lowercase();
+    terms.iter().all(|term| lower.contains(term))
+}
+
+fn push_result(results: &mut Vec<Value>, value: Value) {
+    if results.len() < 80 {
+        results.push(value);
+    }
+}
+
+/// Search this profile's assets, settings, policies, overlay, prompt files
+/// and profiles without exposing local paths or secret values.
+pub fn search_view(core: &Core, profile: &str, query: &str) -> Result<Value> {
+    let terms = query_terms(query)?;
+    let mut results = Vec::new();
+    let query = query.trim();
+    if terms.is_empty() {
+        return Ok(json!({ "query": query, "results": results }));
+    }
+    let saved = core.profile(profile)?;
+    for summary in core.profiles()? {
+        if matches_terms(&format!("{} {}", summary.id, summary.description), &terms) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "profile",
+                    "id": summary.id,
+                    "title": summary.id,
+                    "subtitle": if summary.description.is_empty() {
+                        "profile".to_string()
+                    } else {
+                        format!("profile · {}", summary.description)
+                    },
+                }),
+            );
+        }
+    }
+    let inventory = core.inventory_for(profile)?;
+    for item in &inventory.items {
+        let haystack = format!(
+            "{} {} {} {} {} {:?}",
+            item.id,
+            item.name,
+            item.kind.singular(),
+            item.kind.label(),
+            item.description,
+            item.source
+        );
+        if matches_terms(&haystack, &terms) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "asset",
+                    "kind": item.kind.key(),
+                    "id": item.id,
+                    "title": item.name,
+                    "subtitle": format!(
+                        "{} · {} · {}",
+                        item.kind.singular(),
+                        source_key(item.source),
+                        if saved.item_disabled(item) { "off" } else { "enabled" }
+                    ),
+                }),
+            );
+        }
+    }
+    let roots = core.roots();
+    let overlay_config = harnesser_tui::read_configs(&roots.overlay_dir(profile));
+    let catalog_config = harnesser_tui::read_configs(&roots.opencode_config_dir);
+    for row in harnesser_tui::settings_for(&saved, &overlay_config, &catalog_config) {
+        if matches_terms(&format!("{} {} {}", row.key, row.label, row.about), &terms) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "setting",
+                    "key": row.key,
+                    "title": row.label,
+                    "subtitle": format!("setting · {}", row.key),
+                }),
+            );
+        }
+    }
+    for agent in saved.agents.keys() {
+        if matches_terms(&format!("agent settings {} overrides", agent), &terms) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "agent-settings",
+                    "agent": agent,
+                    "title": format!("Agent settings: {agent}"),
+                    "subtitle": "per-agent overrides",
+                }),
+            );
+        }
+    }
+    let actions = available_actions(&saved);
+    let mut seen_actions = BTreeSet::new();
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    for action in &actions {
+        let id = action["id"].as_str().unwrap_or_default().to_string();
+        let label = action["label"].as_str().unwrap_or(&id).to_string();
+        labels.insert(id.clone(), label.clone());
+        if matches_terms(&format!("policy permissions {} {}", id, label), &terms)
+            && seen_actions.insert(id.clone())
+        {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "policy",
+                    "action": id,
+                    "title": label,
+                    "subtitle": format!("policy action · {}", id),
+                }),
+            );
+        }
+    }
+    for rule in &saved.permissions {
+        let label = labels
+            .get(&rule.action)
+            .map(String::as_str)
+            .unwrap_or(&rule.action);
+        if matches_terms(
+            &format!(
+                "rule {} {} {} {}",
+                rule.action,
+                rule.resource,
+                rule.effect.label(),
+                label
+            ),
+            &terms,
+        ) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "policy",
+                    "action": rule.action,
+                    "title": format!("Rule: {} → {}", rule.action, rule.resource),
+                    "subtitle": format!("permission rule · {}", rule.effect.label()),
+                }),
+            );
+        }
+    }
+    for item in overlay::list(core, profile)? {
+        let spec = harnesser_tui::safe_source(&item.entry.spec);
+        if matches_terms(
+            &format!(
+                "overlay {} {} {} {}",
+                item.entry.kind.singular(),
+                item.entry.kind.label(),
+                item.entry.id,
+                spec
+            ),
+            &terms,
+        ) {
+            push_result(
+                &mut results,
+                json!({
+                    "type": "overlay",
+                    "kind": item.entry.kind.key(),
+                    "id": item.entry.id,
+                    "title": item.entry.id,
+                    "subtitle": format!(
+                        "overlay {} · {}",
+                        item.entry.kind.singular(),
+                        item.entry.source.label()
+                    ),
+                }),
+            );
+        }
+    }
+    for file in harnesser_tui::prompt_files(core, profile, &catalog_config) {
+        if matches_terms(&format!("prompt file {} {}", file.name, file.note), &terms) {
+            let key = prompt_file_key(&file);
+            let viewable = prompt_file_allowed(core, profile, &file.path).is_some();
+            push_result(
+                &mut results,
+                json!({
+                    "type": "prompt-file",
+                    "key": key,
+                    "title": file.name,
+                    "subtitle": format!("prompt file · {}", file.note),
+                    "viewable": viewable,
+                }),
+            );
+        }
+    }
+    Ok(json!({ "query": query, "results": results }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3856,6 +4076,59 @@ mod tests {
         )));
         assert!(!message.contains(&home.display().to_string()), "{message}");
         assert!(message.contains("…/file"), "{message}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn search_view_finds_profile_data_without_paths_or_secrets() {
+        let (core, home) = temp_core("search");
+        let mut profile = Profile {
+            description: "Searchable profile".into(),
+            ..Default::default()
+        };
+        profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
+        core.save_profile("default", &profile).unwrap();
+        let catalog = core.roots().opencode_config_dir.clone();
+        std::fs::create_dir_all(&catalog).unwrap();
+        std::fs::write(catalog.join("AGENTS.md"), "prompt instructions\n").unwrap();
+        let plugin = core.roots().overlay_dir("default").join("plugins/demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("index.js"), "export default {}\n").unwrap();
+
+        let results = search_view(&core, "default", "coder").unwrap();
+        let rows = results["results"].as_array().unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row["type"] == "asset" && row["id"] == "coder"));
+        let shell = search_view(&core, "default", "shell").unwrap();
+        let shell_rows = shell["results"].as_array().unwrap();
+        assert!(shell_rows
+            .iter()
+            .any(|row| row["type"] == "policy" && row["action"] == "shell"));
+        assert!(shell_rows
+            .iter()
+            .any(|row| row["type"] == "setting" && row["key"] == "shell"));
+        let prompt = search_view(&core, "default", "AGENTS").unwrap();
+        assert!(prompt["results"].as_array().unwrap().iter().any(|row| {
+            row["type"] == "prompt-file" && row["title"] == "AGENTS.md" && row["viewable"] == true
+        }));
+        let overlay = search_view(&core, "default", "demo").unwrap();
+        assert!(overlay["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["type"] == "asset" && row["id"] == "demo" }));
+        for value in [&results, &shell, &prompt, &overlay] {
+            let text = value.to_string();
+            assert!(!text.contains(&home.display().to_string()), "{text}");
+        }
+        let empty = search_view(&core, "default", "   ").unwrap();
+        assert!(empty["results"].as_array().unwrap().is_empty());
+        let long = "x".repeat(101);
+        assert!(matches!(
+            search_view(&core, "default", &long),
+            Err(Error::InvalidInput(_))
+        ));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

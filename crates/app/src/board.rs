@@ -804,6 +804,7 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
             | "/api/usage/alert"
             | "/api/prompt"
             | "/api/prompt/file"
+            | "/api/search"
             | "/api/job"
             | "/api/jobs"
     );
@@ -1019,6 +1020,15 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
             ("GET", "/api/prompt") => (|| {
                 let profile = query_profile(&request)?;
                 board_data::prompt_view(core, &profile, util::now_unix()).map_err(FlowError::Core)
+            })(),
+            ("GET", "/api/search") => (|| {
+                let profile = query_profile(&request)?;
+                let query = request
+                    .query
+                    .get("q")
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                board_data::search_view(core, &profile, query).map_err(FlowError::Core)
             })(),
             ("GET", "/api/prompt/file") => (|| {
                 let profile = query_profile(&request)?;
@@ -2050,6 +2060,37 @@ mod tests {
             .overlay_dir("default")
             .join("mcp.json")
             .is_file());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn phase3_search_route_finds_profile_items_safely() {
+        let (core, home) = temp_core("searchapi");
+        core.save_profile("default", &Profile::default()).unwrap();
+        let ctx = context();
+        let (status, body) = request(
+            &core,
+            &ctx,
+            &get(&ctx, "/api/search?profile=default&q=coder"),
+        );
+        assert_eq!(status, 200, "{body}");
+        let results = body_json(&body);
+        assert!(results["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["type"] == "asset" && row["id"] == "coder" }));
+        assert!(!body.contains(&home.display().to_string()), "{body}");
+        let (status, body) = request(&core, &ctx, &get(&ctx, "/api/search?profile=default&q="));
+        assert_eq!(status, 200);
+        assert!(body_json(&body)["results"].as_array().unwrap().is_empty());
+        let long = "x".repeat(101);
+        let (status, _) = request(
+            &core,
+            &ctx,
+            &get(&ctx, &format!("/api/search?profile=default&q={long}")),
+        );
+        assert_eq!(status, 400);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

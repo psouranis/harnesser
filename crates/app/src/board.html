@@ -504,6 +504,17 @@ main{padding:18px 22px 30px;min-width:0}
 .checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 .checks input{accent-color:var(--focus)}
 .jobpill{max-width:260px;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle}
+.filterbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.search.wide{width:min(380px,100%)}
+.find-results{margin-top:10px;display:flex;flex-direction:column;max-height:52vh;overflow:auto}
+.find-row{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line-soft);padding:8px 6px;cursor:pointer;border-radius:4px}
+.find-row:hover,.find-row:focus-visible{background:var(--hover)}
+.find-row .find-main{display:flex;flex-direction:column;min-width:0;gap:1px}
+.find-row .find-main b{font-size:12.5px;color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.find-row .find-main small{font-size:11px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.helprow{display:grid;grid-template-columns:92px minmax(0,1fr);gap:12px;padding:6px 0;border-bottom:1px solid var(--line-soft);font-size:12px;align-items:center}
+.helprow code{color:var(--focus);font-weight:650;white-space:nowrap}
+.helprow:last-child{border-bottom:0}
 @media (max-width:900px){.usage-grid{grid-template-columns:minmax(0,1fr)}}
 
 </style>
@@ -537,7 +548,7 @@ main{padding:18px 22px 30px;min-width:0}
       <div class="side-spacer"></div>
       <div class="side-card">
         <div class="runtime"><span>Local board</span><span class="rmuted" id="refreshStamp">· refreshed —</span></div>
-        <div class="keys"><span><kbd>1</kbd>-<kbd>8</kbd> view</span><span><kbd>r</kbd> refresh</span><span><kbd>t</kbd> theme</span></div>
+        <div class="keys"><span><kbd>1</kbd>-<kbd>8</kbd> view</span><span><kbd>/</kbd> find</span><span><kbd>?</kbd> help</span><span><kbd>r</kbd> refresh</span><span><kbd>t</kbd> theme</span></div>
       </div>
     </aside>
     <main>
@@ -580,6 +591,8 @@ const S = {
   usage:null, usageScope:'profile', usageLoading:false, usageError:null,
   trimChecked:{},
   prompt:null, promptLoading:false, promptError:null,
+  invQuery:'', settingsQuery:'', permQuery:'', overlayQuery:'',
+  findQuery:'', findResults:[], findLoading:false, findError:'', findSeq:0, findTruncated:false,
   job:null, jobPollBusy:false,
   modal:null, modalBusy:false
 };
@@ -835,7 +848,8 @@ function renderHeader(){
   const controls = document.getElementById('controls');
   if(!m.id || S.bootError){ controls.innerHTML = ''; return; }
   const job = jobRunning() ? `<span class="pill ask jobpill" title="${esc(S.job.label)}" aria-live="polite">${esc(S.job.label)}…</span>` : '';
-  controls.innerHTML = `${job}<button type="button" class="btn small" data-act="profile-menu">Profile ▾</button>
+  controls.innerHTML = `${job}<button type="button" class="btn small" data-act="find" title="Find anything (/)">Find /</button>
+    <button type="button" class="btn small" data-act="profile-menu">Profile ▾</button>
     <button type="button" class="btn small" data-act="profile-commands">Run ▾</button>
     <button type="button" class="btn small" data-act="refresh" ${S.boardBusy ? 'disabled' : ''}>${S.boardBusy ? 'Refreshing…' : 'Refresh'}</button>`;
 }
@@ -881,6 +895,8 @@ function selectProfile(id){
   S.overlay = null; S.overlayError = null; S.overlayLoading = false;
   S.usage = null; S.usageError = null; S.usageLoading = false; S.usageScope = 'profile'; S.trimChecked = {};
   S.prompt = null; S.promptLoading = false; S.promptError = null;
+  S.invQuery = ''; S.settingsQuery = ''; S.permQuery = ''; S.overlayQuery = '';
+  S.findQuery = ''; S.findResults = []; S.findLoading = false; S.findError = ''; S.findSeq++; S.findTruncated = false;
   if(S.job && S.job.status !== 'running') S.job = null;
   writeProfileToUrl();
   renderApp();
@@ -1564,7 +1580,13 @@ function renderPolicies(){
   const maxRes = Number(limits.max_resource) > 0 ? Number(limits.max_resource) : null;
   const atMax = maxRules != null && rules.length >= maxRules;
   const labelFor = id => { const a = actions.find(x => x.id === id); return a && a.label ? a.label : id; };
-  const rows = rules.map((r, i) => {
+  const polQ = (S.permQuery || '').trim();
+  const polTerms = polQ.toLowerCase().split(/\s+/).filter(Boolean);
+  const polMatch = hay => polTerms.every(term => String(hay).toLowerCase().includes(term));
+  const visibleRules = polTerms.length
+    ? rules.map((r, i) => ({r, i})).filter(({r}) => polMatch(`${r.action} ${labelFor(r.action)} ${r.resource} ${r.effect}`))
+    : rules.map((r, i) => ({r, i}));
+  const rows = visibleRules.map(({r, i}) => {
     const key = ruleKey(r);
     const confirming = S.deleteKey === key;
     const deleting = S.deletingKey === key;
@@ -1586,12 +1608,12 @@ function renderPolicies(){
       <td><div class="rowacts">${acts}</div></td>
     </tr>`;
   }).join('');
-  const table = rules.length
+  const table = visibleRules.length
     ? `<div class="tblwrap"><table class="tbl rules-tbl">
         <thead><tr><th class="num">#</th><th>Action</th><th>Resource</th><th>Effect</th><th>Actions</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>`
-    : `<div class="empty">No profile rules. OpenCode defaults apply.</div>`;
+    : `<div class="empty">${polTerms.length ? `No rules match "${esc(polQ)}".` : 'No profile rules. OpenCode defaults apply.'}</div>`;
   const limitParts = [];
   if(maxRules != null) limitParts.push(`up to ${fmtNum(maxRules)} rules`);
   if(maxRes != null) limitParts.push(`resource up to ${fmtNum(maxRes)} characters`);
@@ -1601,9 +1623,12 @@ function renderPolicies(){
   const liveTxt = p.running
     ? 'OpenCode is running, so saved rules apply <b>live</b>.'
     : 'OpenCode is not running, so saved rules apply on the next full start (<b>full</b>).';
-  const matrixRows = Array.isArray(p.matrix) ? p.matrix : [];
+  const allMatrixRows = Array.isArray(p.matrix) ? p.matrix : [];
+  const matrixRows = polTerms.length
+    ? allMatrixRows.filter(row => polMatch(`${row.action} ${row.label || ''} ${row.own || ''} ${row.effective || ''} ${row.inherited ? row.inherited.effect + ' ' + row.inherited.layer : ''}`))
+    : allMatrixRows;
   const matrix = matrixRows.length ? `<section class="card" style="margin-bottom:14px">
-    <div class="card-head"><h3>Action defaults</h3><div class="right"><span>click an action to cycle its wildcard rule: allow, ask, deny, inherit</span></div></div>
+    <div class="card-head"><h3>Action defaults</h3><div class="right"><span>${polTerms.length ? `${fmtNum(matrixRows.length)} of ${fmtNum(allMatrixRows.length)} actions` : 'click an action to cycle its wildcard rule: allow, ask, deny, inherit'}</span></div></div>
     <div class="tblwrap"><table class="tbl">
       <thead><tr><th>Action</th><th>Inherited</th><th>Profile wildcard</th><th>Effective</th><th></th></tr></thead>
       <tbody>${matrixRows.map(row => {
@@ -1617,9 +1642,13 @@ function renderPolicies(){
   return `${matrix}<div class="split pol-split">
     <section class="card">
       <div class="card-head"><h3>Profile permission rules</h3>
-        <div class="right"><span>${fmtNum(rules.length)}${maxRules != null ? ' of ' + fmtNum(maxRules) : ''} rule${rules.length === 1 ? '' : 's'}</span>
+        <div class="right"><span>${polTerms.length ? `${fmtNum(visibleRules.length)} of ${fmtNum(rules.length)}` : fmtNum(rules.length)}${maxRules != null ? ' of ' + fmtNum(maxRules) : ''} rule${rules.length === 1 ? '' : 's'}</span>
           <button type="button" class="btn primary small" data-act="rule-add" ${addDisabled ? 'disabled' : ''} title="${esc(addTitle)}">Add rule</button>
         </div>
+      </div>
+      <div class="filterbar">
+        <input class="search wide" id="permSearch" type="search" placeholder="Filter rules and actions by name, resource or effect…" aria-label="Filter policies" value="${esc(S.permQuery || '')}" autocomplete="off">
+        ${polQ ? `<button type="button" class="btn small ghost" data-act="perm-clear">Clear</button>` : ''}
       </div>
       ${ruleFormHTML()}
       ${table}
@@ -1867,6 +1896,122 @@ async function loadPrompt(opts){
   }
   if(prof === S.profile){ renderSidebar(); renderContent(); }
 }
+const FIND_VIEWS = [
+  {type:'view', view:'overview', title:'Overview', subtitle:'Prompt cost, live and recent calls, agents'},
+  {type:'view', view:'agents', title:'Assets', subtitle:'Toggle, inspect, edit or remove assets'},
+  {type:'view', view:'activity', title:'Activity', subtitle:'Function calls, failures and sessions'},
+  {type:'view', view:'prompt', title:'Prompt', subtitle:'Measure, verify and prompt files'},
+  {type:'view', view:'usage', title:'Usage', subtitle:'Usage scopes, trim, keep and alert'},
+  {type:'view', view:'policies', title:'Policies', subtitle:'Permission rules and action defaults'},
+  {type:'view', view:'settings', title:'Settings', subtitle:'Profile and agent overrides'},
+  {type:'view', view:'overlay', title:'Overlay', subtitle:'Profile-only assets, install and update'},
+];
+const FIND_ACTIONS = [
+  {type:'action', action:'measure', title:'Measure prompt with one live turn', subtitle:'background job'},
+  {type:'action', action:'verify', title:'Verify with one live turn', subtitle:'background job'},
+  {type:'action', action:'prompt-base', title:'Read latest base prompt', subtitle:'from latest session'},
+  {type:'action', action:'prompt-full', title:'Read latest assembled prompt', subtitle:'from latest session'},
+  {type:'action', action:'doctor', title:'Run doctor', subtitle:'check profile'},
+  {type:'action', action:'editor-profile', title:'Edit profile JSON', subtitle:'in-browser editor'},
+  {type:'action', action:'commands', title:'Run in terminal commands', subtitle:'copy launch/TUI commands'},
+];
+let findTimer = null;
+function findStatic(query){
+  const terms = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if(!terms.length) return [];
+  const match = hay => terms.every(term => String(hay).toLowerCase().includes(term));
+  return [...FIND_VIEWS, ...FIND_ACTIONS].filter(row => match(`${row.title} ${row.subtitle || ''}`));
+}
+function findTypeLabel(r){
+  const map = {asset:'asset', setting:'setting', 'agent-settings':'agent', policy:'policy', overlay:'overlay', profile:'profile', 'prompt-file':'prompt', view:'view', action:'action'};
+  return map[r.type] || r.type || '';
+}
+function findResultsHTML(){
+  const rows = Array.isArray(S.findResults) ? S.findResults : [];
+  const err = S.findError ? `<div class="modal-err" role="alert">${esc(S.findError)}</div>` : '';
+  if(!rows.length){
+    const msg = !S.findQuery.trim() ? 'Type to search assets, settings, policies, overlay, prompt files, profiles and actions.' : (S.findLoading ? 'Searching…' : 'No matches.');
+    return `${err}<div class="empty">${esc(msg)}</div>`;
+  }
+  return `${err}${rows.map((r, i) => `<button type="button" class="find-row" data-act="find-pick" data-index="${i}">
+    <span class="pill neutral">${esc(findTypeLabel(r))}</span>
+    <span class="find-main"><b>${esc(r.title || r.id || '')}</b><small>${esc(r.subtitle || '')}</small></span>
+    ${r.type === 'prompt-file' && r.viewable === false ? '<span class="pill neutral">terminal only</span>' : ''}
+  </button>`).join('')}${S.findTruncated ? '<div class="nline">Showing the first matches in each category; narrow the search to see more.</div>' : ''}${S.findLoading ? '<div class="empty">Searching…</div>' : ''}`;
+}
+function updateFindResults(){
+  const el = document.getElementById('findResults');
+  if(el) el.innerHTML = findResultsHTML();
+}
+function openFind(){
+  if(!S.profile){ toast('No profile selected'); return; }
+  S.findQuery = ''; S.findResults = []; S.findLoading = false; S.findError = ''; S.findSeq++; S.findTruncated = false;
+  openModal({kind:'find'});
+  const inp = document.getElementById('findInput');
+  if(inp) inp.focus();
+}
+function openHelp(){ openModal({kind:'help'}); }
+function scheduleFind(){
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => { searchFind(); }, 140);
+}
+async function searchFind(){
+  const query = S.findQuery.trim();
+  const seq = ++S.findSeq;
+  if(!query){
+    S.findResults = []; S.findLoading = false; S.findError = ''; S.findTruncated = false;
+    updateFindResults();
+    return;
+  }
+  const local = findStatic(query);
+  S.findResults = local; S.findLoading = true; S.findError = ''; S.findTruncated = false;
+  updateFindResults();
+  try {
+    const data = await api('/api/search?profile=' + encodeURIComponent(S.profile) + '&q=' + encodeURIComponent(query));
+    if(seq !== S.findSeq || S.findQuery.trim() !== query || !S.modal || S.modal.kind !== 'find') return;
+    S.findResults = local.concat(Array.isArray(data.results) ? data.results : []);
+    S.findTruncated = !!data.truncated;
+    S.findLoading = false; S.findError = '';
+  } catch(err) {
+    if(seq !== S.findSeq || S.findQuery.trim() !== query || !S.modal || S.modal.kind !== 'find') return;
+    S.findResults = local; S.findLoading = false; S.findTruncated = false; S.findError = err.message;
+  }
+  updateFindResults();
+}
+async function pickFindResult(index){
+  const r = (Array.isArray(S.findResults) ? S.findResults : [])[index];
+  if(!r) return;
+  closeModal();
+  if(r.type === 'view'){
+    if(r.view === 'agents' && r.kind){ S.invKind = r.kind; S.invQuery = ''; }
+    setView(r.view);
+  } else if(r.type === 'profile'){
+    selectProfile(r.id);
+  } else if(r.type === 'action'){
+    if(r.action === 'measure' || r.action === 'verify') startJob(r.action, {});
+    else if(r.action === 'prompt-base') startJob('prompt-latest', {full:false});
+    else if(r.action === 'prompt-full') startJob('prompt-latest', {full:true});
+    else if(r.action === 'doctor') runDoctor();
+    else if(r.action === 'editor-profile') openEditor('profile');
+    else if(r.action === 'commands') openCommands();
+  } else if(r.type === 'asset'){
+    S.invKind = r.kind || S.invKind; S.invQuery = ''; S.invSelected = (r.kind || '') + ':' + r.id;
+    setView('agents');
+  } else if(r.type === 'setting'){
+    S.settingsAgent = ''; S.settingsQuery = r.key || ''; S.settings = null; S.settingsError = null;
+    setView('settings');
+  } else if(r.type === 'agent-settings'){
+    S.settingsAgent = r.agent || ''; S.settingsQuery = ''; S.settings = null; S.settingsError = null;
+    setView('settings');
+  } else if(r.type === 'policy'){
+    S.permQuery = r.action || ''; setView('policies');
+  } else if(r.type === 'overlay'){
+    S.overlayQuery = r.id || ''; setView('overlay');
+  } else if(r.type === 'prompt-file'){
+    setView('prompt');
+    if(r.viewable !== false) openPromptFile(r.key);
+  }
+}
 function openPromptFile(key){
   const prof = S.profile;
   const loading = {kind:'loading', title:'Reading file…'};
@@ -1988,6 +2133,42 @@ async function resumeJob(){
     }
   } catch(err) {}
 }
+function updateOverlayFormKind(){
+  const kindEl = document.getElementById('ovKind');
+  if(!kindEl) return;
+  const kind = kindEl.value || 'plugins';
+  const source = document.getElementById('ovSource');
+  const name = document.getElementById('ovName');
+  const catalog = document.getElementById('ovCatalog');
+  if(!source || !name || !catalog) return;
+  const busy = jobRunning();
+  const forceCatalog = ['agents','commands','skills','mcps','instructions','config'].includes(kind);
+  const forced = catalog.dataset.forced === 'true';
+  if(forceCatalog){
+    catalog.dataset.forced = 'true';
+    catalog.checked = kind !== 'mcps';
+  } else {
+    if(forced) catalog.checked = false;
+    catalog.dataset.forced = 'false';
+  }
+  catalog.disabled = busy || forceCatalog;
+  if(kind === 'mcps'){
+    source.placeholder = 'Inline JSON: {"type":"local","command":["npx","-y","server"]}';
+    name.placeholder = 'Server name (required)';
+  } else if(kind === 'config'){
+    source.placeholder = '(not used for catalog config copies)';
+    name.placeholder = 'Config file: opencode.json, opencode.jsonc, cli.json or tui.json';
+  } else if(kind === 'instructions'){
+    source.placeholder = '(not needed for catalog instructions)';
+    name.placeholder = '(name not used)';
+  } else if(kind === 'plugins'){
+    source.placeholder = 'github:owner/repo#main, npm package@1.0, or catalog id with Copy from catalog';
+    name.placeholder = 'Optional overlay id (required for MCP only)';
+  } else {
+    source.placeholder = 'Catalog item id or name';
+    name.placeholder = 'Optional new overlay id';
+  }
+}
 function submitOverlayInstall(){
   if(jobRunning()){ toast('A job is already running'); return; }
   const val = id => { const el = document.getElementById(id); return el ? el.value : ''; };
@@ -2088,6 +2269,24 @@ function renderModal(){
   } else if(m.kind === 'report'){
     body = `<div class="modal-head"><h2>${esc(m.title || 'Report')}</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
       <div class="modal-body">${(m.lines || []).length ? m.lines.map(line => `<p>${esc(line)}</p>`).join('') : '<p>No problems found.</p>'}</div>`;
+  } else if(m.kind === 'find'){
+    body = `<div class="modal-head"><h2>Find</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">
+        <input id="findInput" class="input mono" type="search" placeholder="Search assets, settings, policies, overlay, prompt files, profiles and actions…" aria-label="Find anything" value="${esc(S.findQuery || '')}" autocomplete="off" spellcheck="false">
+        <div class="nline" style="margin-top:8px">Type to search. Enter opens the first result.</div>
+        <div id="findResults" class="find-results">${findResultsHTML()}</div>
+      </div>`;
+  } else if(m.kind === 'help'){
+    body = `<div class="modal-head"><h2>Keyboard &amp; tips</h2><button type="button" class="btn small ghost x" data-act="modal-close">Close</button></div>
+      <div class="modal-body">
+        <div class="helprow"><code>1 – 8</code><span>Switch view: Overview, Assets, Activity, Prompt, Usage, Policies, Settings, Overlay</span></div>
+        <div class="helprow"><code>/</code><span>Find assets, settings, policies, overlay entries, prompt files, profiles and actions</span></div>
+        <div class="helprow"><code>r</code><span>Refresh the current profile and view</span></div>
+        <div class="helprow"><code>t</code><span>Cycle theme: espresso, dracula, latte</span></div>
+        <div class="helprow"><code>?</code><span>Open this help</span></div>
+        <div class="helprow"><code>Esc</code><span>Close a modal or cancel an editor</span></div>
+        <div class="nline">Use Space or Enter on focused controls. Background jobs run one at a time and show in the header. Auto-refresh pauses while a modal is open, a job is running, or you are typing.</div>
+      </div>`;
   } else if(m.kind === 'text'){
     body = `<div class="modal-head"><h2>${esc(m.title || 'Text')}</h2>
       <button type="button" class="btn small ghost" data-act="copy-text" data-copy="${esc(m.text || '')}">Copy</button>
@@ -2097,8 +2296,8 @@ function renderModal(){
     body = `<div class="modal-head"><h2>${esc(m.title || 'Working…')}</h2></div><div class="modal-body"><p>${esc(m.text || '')}</p></div>`;
   }
   el.innerHTML = `<div class="modal-box ${m.kind === 'editor' || m.kind === 'text' ? 'wide' : ''}" role="dialog" aria-modal="true">${body}</div>`;
-  if(m.kind === 'prompt' || m.kind === 'setting-add'){
-    const first = document.getElementById('modalInput') || document.getElementById('modalKey');
+  if(m.kind === 'prompt' || m.kind === 'setting-add' || m.kind === 'find'){
+    const first = document.getElementById('modalInput') || document.getElementById('modalKey') || document.getElementById('findInput');
     if(first && document.activeElement !== first) first.focus();
   }
 }
@@ -2122,6 +2321,7 @@ function sourceLabel(source){
   const map = {builtin:'builtin', profile:'profile overlay', global:'catalog', package:'package', project:'project', catalog:'catalog'};
   return map[String(source)] || String(source || '');
 }
+function assetKey(item){ return item.kind + ':' + item.id; }
 function renderAssets(){
   if(S.invLoading && !S.inv) return `<section class="card"><div class="empty">Loading assets…</div></section>`;
   if(!S.inv){
@@ -2133,19 +2333,25 @@ function renderAssets(){
     const sec = (inv.sections || {})[kind] || {};
     return `<button type="button" class="chip ${S.invKind === kind ? 'on' : ''}" data-act="inv-kind" data-kind="${kind}">${esc(sec.label || kind)} <span class="cc">${fmtNum(sec.on || 0)}/${fmtNum(sec.total || 0)}</span></button>`;
   }).join('');
-  let items = (inv.items || []).filter(item => item.kind === S.invKind).slice().sort((a,b) => (Number(b.enabled) - Number(a.enabled)) || String(a.name || a.id).localeCompare(String(b.name || b.id)));
-  let selected = items.find(item => item.id === S.invSelected) || items[0] || null;
-  if(selected) S.invSelected = selected.id;
+  const invQ = (S.invQuery || '').trim();
+  const invTerms = invQ.toLowerCase().split(/\s+/).filter(Boolean);
+  const invMatch = hay => invTerms.every(term => String(hay).toLowerCase().includes(term));
+  let items = (inv.items || []).slice().sort((a,b) => (Number(b.enabled) - Number(a.enabled)) || String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  items = invTerms.length
+    ? items.filter(item => invMatch(`${item.id} ${item.name || ''} ${item.description || ''} ${sourceLabel(item.source)} ${item.kind} ${item.kind === 'plugins' && item.pinned ? 'pinned' : ''}`))
+    : items.filter(item => item.kind === S.invKind);
+  let selected = items.find(item => assetKey(item) === S.invSelected) || items[0] || null;
+  if(selected) S.invSelected = assetKey(selected);
   const rows = items.length ? items.map(item => {
-    const key = item.kind + ':' + item.id;
-    return `<div class="assetrow ${item.id === (selected && selected.id) ? 'sel' : ''} ${item.enabled ? '' : 'off'}" role="button" tabindex="0" data-act="inv-select" data-id="${esc(item.id)}">
+    return `<div class="assetrow ${assetKey(item) === (selected && assetKey(selected)) ? 'sel' : ''} ${item.enabled ? '' : 'off'}" role="button" tabindex="0" data-act="inv-select" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}">
       <button type="button" class="sw ${item.enabled ? 'on' : ''}" role="switch" aria-checked="${item.enabled ? 'true' : 'false'}" aria-label="${item.enabled ? 'Disable' : 'Enable'} ${esc(item.name || item.id)}" data-act="inv-toggle" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" data-disabled="${item.enabled ? 'true' : 'false'}" ${S.togglePending ? 'disabled' : ''}></button>
       <span class="aname">${esc(item.name || item.id)}</span>
+      <span class="pill neutral">${esc(item.kind)}</span>
       <span class="pill neutral">${esc(sourceLabel(item.source))}</span>
       ${item.pinned ? '<span class="pill ask">pinned</span>' : ''}
       <span class="ameta" title="30-day usage for this profile">${item.used == null ? '—' : fmtNum(item.used)} used</span>
     </div>`;
-  }).join('') : `<div class="empty">No ${esc(S.invKind)} found in this profile.</div>`;
+  }).join('') : `<div class="empty">${invTerms.length ? `No assets match "${esc(invQ)}".` : `No ${esc(S.invKind)} found in this profile.`}</div>`;
   let detail = `<section class="card"><div class="empty">Select an asset.</div></section>`;
   if(selected){
     const it = selected;
@@ -2174,8 +2380,13 @@ function renderAssets(){
   }
   return `<div class="split">
     <section class="card">
-      <div class="card-head"><h3>All assets</h3><div class="right"><span>${fmtNum(inv.items.length)} items · ${esc(S.profile)}</span></div></div>
+      <div class="card-head"><h3>All assets</h3><div class="right"><span>${invTerms.length ? `${fmtNum(items.length)} match${items.length === 1 ? '' : 'es'}` : `${fmtNum(inv.items.length)} items`} · ${esc(S.profile)}</span></div></div>
       <div class="tabbar">${tabs}</div>
+      <div class="filterbar">
+        <input class="search wide" id="invSearch" type="search" placeholder="Filter all assets by name, id, description or source…" aria-label="Filter assets" value="${esc(S.invQuery || '')}" autocomplete="off">
+        ${invQ ? `<button type="button" class="btn small ghost" data-act="inv-clear">Clear</button>` : ''}
+        ${invQ ? '<span class="faint" style="font-size:11px">searching all kinds</span>' : ''}
+      </div>
       <div class="alist">${rows}</div>
       <div class="nline">Space toggles an item. Only plugins, MCP servers and profile overlay assets can be removed; everything else is turned off.</div>
     </section>
@@ -2215,16 +2426,26 @@ function renderSettings(){
   const agents = Array.isArray(S.board && S.board.agents) ? S.board.agents.map(a => a.id) : [];
   const tabs = `<button type="button" class="chip ${!S.settingsAgent ? 'on' : ''}" data-act="settings-agent" data-agent="">Profile</button>` +
     agents.map(id => `<button type="button" class="chip ${S.settingsAgent === id ? 'on' : ''}" data-act="settings-agent" data-agent="${esc(id)}">${esc(id)}</button>`).join('');
-  const rows = Array.isArray(S.settings.rows) ? S.settings.rows : [];
+  const allRows = Array.isArray(S.settings.rows) ? S.settings.rows : [];
+  const setQ = (S.settingsQuery || '').trim();
+  const setTerms = setQ.toLowerCase().split(/\s+/).filter(Boolean);
+  const setMatch = hay => setTerms.every(term => String(hay).toLowerCase().includes(term));
+  const rows = setTerms.length
+    ? allRows.filter(row => setMatch(`${row.key} ${row.label || ''} ${row.about || ''} ${row.group || ''}`))
+    : allRows;
   const groups = [];
   for(const row of rows){ if(!groups.includes(row.group)) groups.push(row.group); }
   const body = groups.map(group => `<div class="group-title">${esc(group)}</div>` + rows.filter(r => r.group === group).map(renderSettingRow).join('')).join('');
   return `<section class="card">
     <div class="card-head"><h3>${S.settings.agent ? 'Agent overrides: ' + esc(S.settings.agent) : 'Profile settings'}</h3>
-      <div class="right"><button type="button" class="btn small" data-act="setting-add">Add setting</button></div>
+      <div class="right"><span>${setTerms.length ? `${fmtNum(rows.length)} match${rows.length === 1 ? '' : 'es'}` : ''}</span><button type="button" class="btn small" data-act="setting-add">Add setting</button></div>
     </div>
     <div class="tabbar">${tabs}</div>
-    ${body || '<div class="empty">No settings.</div>'}
+    <div class="filterbar">
+      <input class="search wide" id="settingsSearch" type="search" placeholder="Filter settings by key, label or description…" aria-label="Filter settings" value="${esc(S.settingsQuery || '')}" autocomplete="off">
+      ${setQ ? `<button type="button" class="btn small ghost" data-act="settings-clear">Clear</button>` : ''}
+    </div>
+    ${body || `<div class="empty">${setTerms.length ? `No settings match "${esc(setQ)}".` : 'No settings.'}</div>`}
     <div class="nline">Values show the profile override or where the inherited value comes from. Secrets stay hidden and are edited in the profile file in a terminal.</div>
   </section>`;
 }
@@ -2235,7 +2456,13 @@ function renderOverlay(){
   if(!S.overlay){
     return `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load overlay${S.overlayError ? ': ' + esc(S.overlayError) : ''}.</p><button type="button" class="btn small" data-act="overlay-retry">Retry</button></div></section>`;
   }
-  const items = Array.isArray(S.overlay.items) ? S.overlay.items : [];
+  const allItems = Array.isArray(S.overlay.items) ? S.overlay.items : [];
+  const ovQ = (S.overlayQuery || '').trim();
+  const ovTerms = ovQ.toLowerCase().split(/\s+/).filter(Boolean);
+  const ovMatch = hay => ovTerms.every(term => String(hay).toLowerCase().includes(term));
+  const items = ovTerms.length
+    ? allItems.filter(item => ovMatch(`${item.id} ${item.kind_label || ''} ${item.kind || ''} ${item.origin || ''} ${item.version || ''}`))
+    : allItems;
   const busy = jobRunning();
   const runningUpdate = busy && S.job && S.job.action === 'overlay-update';
   const rows = items.length ? items.map(item => `<div class="overlay-row">
@@ -2247,7 +2474,7 @@ function renderOverlay(){
         <button type="button" class="btn small" data-act="overlay-update" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" ${busy ? 'disabled' : ''}>Update</button>
         <button type="button" class="btn small danger" data-act="overlay-remove" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}" data-name="${esc(item.id)}">Remove…</button>
       </span>
-    </div>`).join('') : `<div class="empty">No overlay assets in this profile.</div>`;
+    </div>`).join('') : `<div class="empty">${ovTerms.length ? `No overlay assets match "${esc(ovQ)}".` : 'No overlay assets in this profile.'}</div>`;
   const kinds = [['plugins','Plugins'],['agents','Agents'],['commands','Commands'],['skills','Skills'],['mcps','MCP'],['instructions','Instructions'],['config','Config patch']];
   const options = kinds.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
   const installForm = `<section class="card">
@@ -2279,8 +2506,10 @@ function renderOverlay(){
   </section>`;
   return `<div class="split">
     <section class="card">
-      <div class="card-head"><h3>Profile overlay</h3><div class="right"><span>${fmtNum(items.length)} asset${items.length === 1 ? '' : 's'}</span>
-        <button type="button" class="btn small" data-act="overlay-update-all" ${busy || !items.length ? 'disabled' : ''}>${runningUpdate ? 'Updating…' : 'Update all'}</button></div></div>
+      <div class="card-head"><h3>Profile overlay</h3><div class="right"><span>${ovTerms.length ? `${fmtNum(items.length)} match${items.length === 1 ? '' : 'es'} of ${fmtNum(allItems.length)}` : `${fmtNum(allItems.length)} asset${allItems.length === 1 ? '' : 's'}`}</span>
+        <button type="button" class="btn small" data-act="overlay-update-all" ${busy || !allItems.length ? 'disabled' : ''}>${runningUpdate ? 'Updating…' : 'Update all'}</button></div></div>
+      <div class="filterbar"><input class="search wide" id="overlaySearch" type="search" placeholder="Filter overlay entries by kind, id or source…" aria-label="Filter overlay" value="${esc(S.overlayQuery || '')}" autocomplete="off">
+        ${ovQ ? `<button type="button" class="btn small ghost" data-act="overlay-clear">Clear</button>` : ''}</div>
       <div>${rows}</div>
       <div class="nline">Assets only this profile has. Editing a file or updating refreshes the profile; removing keeps a backup. Shared MCP definitions in mcp.json still stay in the terminal editor.</div>
     </section>
@@ -2434,6 +2663,8 @@ function resetProfileCaches(){
   S.overlay = null; S.overlayError = null; S.overlayLoading = false;
   S.usage = null; S.usageError = null; S.usageLoading = false; S.usageScope = 'profile'; S.trimChecked = {};
   S.prompt = null; S.promptLoading = false; S.promptError = null;
+  S.invQuery = ''; S.settingsQuery = ''; S.permQuery = ''; S.overlayQuery = '';
+  S.findQuery = ''; S.findResults = []; S.findLoading = false; S.findError = ''; S.findSeq++; S.findTruncated = false;
   if(S.job && S.job.status !== 'running') S.job = null;
   S.selectedAgent = null; S.togglePending = null; S.callFilter = 'all'; S.callQuery = ''; S.expandedCall = null;
 }
@@ -2713,7 +2944,7 @@ function askProfileDelete(){
   openModal({kind:'confirm', title:'Delete profile', text:`Delete profile ${S.profile}? OpenCode must be closed for it. A backup is kept in harn's removed folder.`, action:'profile-delete', payload:{revision:S.board.revision}, submit:'Delete profile', busy:false, error:''});
 }
 function openAgentSettings(agent){
-  S.view = 'settings'; S.settingsAgent = agent; S.settings = null; S.settingsError = null;
+  S.view = 'settings'; S.settingsAgent = agent; S.settingsQuery = ''; S.settings = null; S.settingsError = null;
   renderApp(); loadSettings();
 }
 function openSettingEdit(key){
@@ -2831,7 +3062,10 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if(!el) return;
   const act = el.dataset.act;
-  if(act === 'profile-menu') openProfileMenu();
+  if(act === 'find') openFind();
+  else if(act === 'help') openHelp();
+  else if(act === 'find-pick') pickFindResult(Number(el.dataset.index));
+  else if(act === 'profile-menu') openProfileMenu();
   else if(act === 'profile-commands') openCommands();
   else if(act === 'modal-close') closeModal();
   else if(act === 'modal-confirm') runConfirm();
@@ -2847,20 +3081,23 @@ document.addEventListener('click', e => {
   else if(act === 'folder-link') doFolderLink();
   else if(act === 'editor-save') saveEditorModal();
   else if(act === 'editor-open') openEditor(el.dataset.target, el.dataset.kind || '', el.dataset.id || '');
-  else if(act === 'inv-kind'){ S.invKind = el.dataset.kind; S.invSelected = null; renderContent(); }
-  else if(act === 'inv-select'){ S.invSelected = el.dataset.id; renderContent(); }
+  else if(act === 'inv-kind'){ S.invKind = el.dataset.kind; S.invQuery = ''; S.invSelected = null; renderContent(); }
+  else if(act === 'inv-clear'){ S.invQuery = ''; S.invSelected = null; renderContent(); }
+  else if(act === 'inv-select'){ S.invSelected = el.dataset.kind + ':' + el.dataset.id; renderContent(); }
   else if(act === 'inv-toggle'){ e.stopPropagation(); invToggle(el.dataset.kind, el.dataset.id, el.dataset.disabled === 'true'); }
   else if(act === 'inv-retry'){ S.inv = null; loadInventory(); }
   else if(act === 'pin-plugin') pinPlugin(el.dataset.plugin, el.dataset.pin === 'true');
   else if(act === 'remove-asset') askRemoveAsset(el.dataset.kind, el.dataset.id, el.dataset.name || '');
   else if(act === 'open-agent-settings') openAgentSettings(el.dataset.agent);
   else if(act === 'settings-retry'){ S.settings = null; loadSettings(); }
-  else if(act === 'settings-agent'){ S.settingsAgent = el.dataset.agent || ''; S.settings = null; S.settingsError = null; renderContent(); loadSettings(); }
+  else if(act === 'settings-agent'){ S.settingsAgent = el.dataset.agent || ''; S.settingsQuery = ''; S.settings = null; S.settingsError = null; renderContent(); loadSettings(); }
+  else if(act === 'settings-clear'){ S.settingsQuery = ''; renderContent(); }
   else if(act === 'setting-cycle') settingCycle(el.dataset.key);
   else if(act === 'setting-edit') openSettingEdit(el.dataset.key);
   else if(act === 'setting-remove') settingRemove(el.dataset.key);
   else if(act === 'setting-add') openModal({kind:'setting-add', agent:S.settings && S.settings.agent || '', error:'', busy:false});
   else if(act === 'overlay-retry'){ S.overlay = null; loadOverlay(); }
+  else if(act === 'overlay-clear'){ S.overlayQuery = ''; renderContent(); }
   else if(act === 'overlay-remove') askOverlayRemove(el.dataset.kind, el.dataset.id, el.dataset.name || '');
   else if(act === 'overlay-update') startJob('overlay-update', {kind:el.dataset.kind, id:el.dataset.id});
   else if(act === 'overlay-update-all') startJob('overlay-update', {});
@@ -2877,6 +3114,7 @@ document.addEventListener('click', e => {
   else if(act === 'trim-apply') trimApply();
   else if(act === 'usage-keep') usageKeep(el.dataset.skill, el.dataset.keep === '1');
   else if(act === 'perm-cycle') cyclePermAction(el.dataset.action);
+  else if(act === 'perm-clear'){ S.permQuery = ''; renderContent(); }
   if(act === 'trim-check'){ }
 });
 document.addEventListener('click', e => {
@@ -2900,7 +3138,16 @@ document.addEventListener('submit', e => {
     submitOverlayInstall();
   }
 });
+document.addEventListener('click', e => {
+  const modalEl = document.getElementById('modal');
+  if(modalEl && e.target === modalEl && S.modal && !S.modalBusy) closeModal();
+});
 document.addEventListener('keydown', e => {
+  if(S.modal && e.key === 'Enter' && e.target && e.target.id === 'findInput'){
+    e.preventDefault();
+    if(Array.isArray(S.findResults) && S.findResults.length) pickFindResult(0);
+    return;
+  }
   if(e.key === 'Escape' && S.modal){
     e.preventDefault();
     closeModal();
@@ -2912,7 +3159,10 @@ function renderContent(){
   const el = document.getElementById('content');
   if(!el) return;
   const ae = document.activeElement;
-  const keep = ae && ae.id === 'callSearch' ? {id:'callSearch', s: ae.selectionStart, e: ae.selectionEnd} : null;
+  const keep = [];
+  if(ae && ['callSearch','invSearch','settingsSearch','permSearch','overlaySearch'].includes(ae.id)){
+    keep.push({id:ae.id, s:ae.selectionStart, e:ae.selectionEnd});
+  }
   let html = '';
   if(S.bootError){
     html = `<section class="card"><div class="empty"><p style="margin:0 0 10px">Could not load profiles: ${esc(S.bootError)}</p><button type="button" class="btn small" data-act="boot-retry">Retry</button></div></section>`;
@@ -2940,13 +3190,14 @@ function renderContent(){
     html = renderOverview();
   }
   el.innerHTML = html;
-  if(keep){
-    const inp = document.getElementById(keep.id);
+  for(const entry of keep){
+    const inp = document.getElementById(entry.id);
     if(inp){
       inp.focus();
-      try { inp.setSelectionRange(keep.s, keep.e); } catch(e) {}
+      try { inp.setSelectionRange(entry.s, entry.e); } catch(e) {}
     }
   }
+  if(S.view === 'overlay') updateOverlayFormKind();
 }
 
 /* ---------- boot and polling ---------- */
@@ -2980,16 +3231,22 @@ async function start(){
   }
   startPolling();
 }
+function canAutoRefresh(){
+  if(!S.token || !S.profile || S.ruleForm || S.boardBusy || S.modal || jobRunning()) return false;
+  const t = document.activeElement;
+  if(t && t.matches && t.matches('input, textarea, select')) return false;
+  return true;
+}
 function startPolling(){
   if(pollStarted) return;
   pollStarted = true;
   setInterval(() => {
     if(document.visibilityState !== 'visible') return;
-    if(!S.token || !S.profile || S.ruleForm || S.boardBusy) return;
+    if(!canAutoRefresh()) return;
     loadBoard({quiet:true});
   }, 5000);
   document.addEventListener('visibilitychange', () => {
-    if(document.visibilityState === 'visible' && S.token && S.profile && !S.ruleForm && !S.boardBusy) loadBoard({quiet:true});
+    if(document.visibilityState === 'visible' && canAutoRefresh()) loadBoard({quiet:true});
   });
 }
 function renderMissingToken(){
@@ -3056,6 +3313,22 @@ document.addEventListener('input', e => {
   if(t.id === 'callSearch'){
     S.callQuery = t.value || '';
     updateActivityRows();
+  } else if(t.id === 'invSearch'){
+    S.invQuery = t.value || '';
+    S.invSelected = null;
+    renderContent();
+  } else if(t.id === 'settingsSearch'){
+    S.settingsQuery = t.value || '';
+    renderContent();
+  } else if(t.id === 'permSearch'){
+    S.permQuery = t.value || '';
+    renderContent();
+  } else if(t.id === 'overlaySearch'){
+    S.overlayQuery = t.value || '';
+    renderContent();
+  } else if(t.id === 'findInput'){
+    S.findQuery = t.value || '';
+    scheduleFind();
   } else if(t.id === 'rule-resource' && S.ruleForm){
     S.ruleForm.resource = t.value || '';
   }
@@ -3063,7 +3336,9 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if(!t) return;
-  if(t.id === 'rule-action' && S.ruleForm){
+  if(t.id === 'ovKind'){
+    updateOverlayFormKind();
+  } else if(t.id === 'rule-action' && S.ruleForm){
     S.ruleForm.action = t.value;
   } else if(t.name === 'effect' && S.ruleForm){
     S.ruleForm.effect = t.value;
@@ -3095,7 +3370,11 @@ document.addEventListener('keydown', e => {
   if(e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
   const t = e.target;
   if(t && ((t.matches && t.matches('input, textarea, select')) || t.isContentEditable)) return;
-  if(e.key === 'r'){
+  if(e.key === '/'){
+    if(!S.modal && !S.ruleForm){ e.preventDefault(); openFind(); }
+  } else if(e.key === '?'){
+    if(!S.modal){ e.preventDefault(); openHelp(); }
+  } else if(e.key === 'r'){
     e.preventDefault();
     manualRefresh();
   } else if(e.key === 't'){

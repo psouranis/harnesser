@@ -343,6 +343,13 @@ assets, prompt views, background jobs and an in-browser editor.
   blocked with a note to use a terminal editor. Secret detection is best
   effort; do not edit secrets through a browser.
 
+Press `/` or use Find to search profiles, views, actions, assets, settings,
+policies, overlay entries and prompt files. Assets, Activity, Policies,
+Settings and Overlay have per-view filters; the Assets filter searches across
+all kinds. Keyboard shortcuts are `1`-`8` for views, `r` for refresh, `t` for
+the theme, `/` for Find, `?` for help and `Esc` to close a modal. Auto-refresh
+pauses while a modal is open, a job is running, or you are typing.
+
 Measure, verify, agent prompt capture, plugin prompt text and overlay
 install/update run as background jobs, one at a time, while the board keeps
 showing progress in the header. Measure and verify run one live turn through

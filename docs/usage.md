@@ -582,6 +582,47 @@ tool calls, tokens, and per-case stdout/stderr logs. See
 [../evals/README.md](../evals/README.md) and [eval.md](eval.md) for the suite
 format and methodology.
 
+## OpenAI-compatible gateway
+
+```sh
+harn openai --port 8091 --workspace /work --timeout 600
+```
+
+`harn openai` (alias `harn serve-openai`) serves an OpenAI-compatible
+`GET /v1/models` and `POST /v1/chat/completions` endpoint. It lets a
+ChatGPT-like frontend such as OpenWebUI pick harn presets without owning any
+harness logic, model credentials or agent selection:
+
+- each `/v1/models` entry is a `harness/profile/agent/model` preset built from
+  the profiles, each profile's enabled catalog agents, and the models in the
+  catalog (built-in OpenCode agents are not listed);
+- a request's `model` picks the preset; `harness` is the adapter selected by
+  that profile (`Harness::chat`, gated by `Capability::Chat`). The current
+  OpenCode adapter runs `opencode run --standalone --format json` with the
+  preset's `--agent` and `--model`;
+- `stream: true` returns OpenAI chat-completion chunks over SSE; otherwise a
+  regular JSON completion is returned. Usage tokens come from the harness;
+- workspace selection is fixed by `--workspace` (default: current directory),
+  and each turn is bounded by `--timeout` seconds (or
+  `HARNESSER_OPENAI_TIMEOUT_SECONDS`, default 600).
+
+A conversation maps to a harness session and the map is kept in
+`~/.local/state/harnesser/openai/sessions.json`. The key uses an explicit
+`conversation_id`, `chat_id`, `metadata.conversation_id` or
+`metadata.chat_id` when the client sends one (scoped by `user`/`metadata.user_id`
+when present); otherwise it hashes the preset, system prompt and first user
+message. The first turn sends the client's system instructions and any prior
+transcript to a new session; later turns send only the latest user message to
+the remembered session. A turn that hits an existing OpenCode session resumes
+it even after harn restarts.
+
+A non-loopback bind requires an API key via `--api-key` or
+`HARNESSER_OPENAI_API_KEY` (or `HARNESSER_API_KEY`); requests use
+`Authorization: Bearer <key>` or `X-API-KEY`. `GET /health` stays
+unauthenticated. Pi currently supports the basic profile lifecycle only and
+does not claim `Capability::Chat`, so Pi profiles are not exposed by the
+gateway yet.
+
 ## CLI reference
 
 Inspection commands accept `--json` for the protocol envelope described in
@@ -600,6 +641,7 @@ interactive.
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
 | `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | tools, MCP servers, agents, skills and Code Mode calls, the latest calls of one thing, or a profile's pruning alert |
 | `harn board [--port <n>]` | open the local browser dashboard for agents, calls and permission rules |
+| `harn openai [--host host] [--port 8091] [--api-key key] [--workspace dir] [--timeout seconds]` | OpenAI-compatible `/v1` gateway over profile/agent/model presets |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |
@@ -628,6 +670,7 @@ interactive.
 ~/.harnesser/opencode/<id>/               generated complete OpenCode config copy
 ~/.local/state/harnesser/profile-extras/  machine-local pins and short_skills
 ~/.local/state/harnesser/context/         saved context measurements
+~/.local/state/harnesser/openai/          OpenAI gateway conversation→session map
 ~/.local/state/harnesser/removed/         backups and removed assets
 ~/.local/state/harnesser/running/         active profile process state
 ~/.local/state/harnesser/locks/           per-profile apply locks

@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod adapters;
 mod apply;
+mod chat;
 mod config;
 pub mod context;
 pub mod estimate;
@@ -24,7 +25,8 @@ pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
 use harnesser_core::ports::{
-    ApplyMode, ApplyReport, FilePlan, Harness, LaunchRequest, LaunchSpec, Plan, ScanContext,
+    ApplyMode, ApplyReport, ChatOutcome, ChatRequest, FilePlan, Harness, LaunchRequest, LaunchSpec,
+    Plan, ScanContext,
 };
 use harnesser_core::Result;
 use std::path::Path;
@@ -60,6 +62,14 @@ impl Harness for OpenCodeHarness {
 
     fn verify_after_launch(&self, plan: &Plan) -> Result<()> {
         plan::verify_cli_plugins(plan)
+    }
+
+    fn chat(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<ChatOutcome> {
+        chat::run(request, on_delta)
     }
 
     fn remove(&self, config_dir: &Path, item: &Item, backup_dir: &Path) -> Result<RemovalReport> {

@@ -35,6 +35,7 @@ make install
 ```sh
 harn                  # the TUI
 harn board            # local browser dashboard
+harn openai           # OpenAI-compatible /v1 gateway over profile presets
 harn launch lean      # launch OpenCode with a profile
 harn use lean         # make this folder use that profile
 harn usage            # what agents used, per profile

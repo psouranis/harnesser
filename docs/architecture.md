@@ -36,6 +36,11 @@ pub trait Harness: Send + Sync {
     ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
+    fn chat(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<ChatOutcome>;
 }
 ```
 
@@ -43,10 +48,11 @@ Only OpenCode and Pi implement it today. Core holds a registry of adapters and
 selects one per profile (`profile.harness`); profile-less operations use the
 first registered/default adapter. A second harness is a new adapter crate
 registered with `Core::with_harnesses`, not a fork of the core. OpenCode
-implements all capabilities; Pi implements basic profile lifecycle
+implements all capabilities, including `Chat` (`opencode run` JSON events);
+Pi implements basic profile lifecycle
 (scan/plan/apply/launch) for AGENTS.md, skills and prompt templates, and
-declares the OpenCode-specific capabilities (usage, context, verify, eval,
-overlay, packages, source) unsupported. App/TUI commands that call those
+declares the OpenCode-specific capabilities (chat, usage, context, verify,
+eval, overlay, packages, source) unsupported. App/TUI commands that call those
 capability modules still need to move behind adapter methods before Pi gets
 the full harn UI feature set.
 
@@ -59,6 +65,12 @@ interface for scripts and automated checks (see [protocol.md](protocol.md)).
 operations (measure, verify, agent prompt capture, prompt reads and overlay
 install/update) run as one-at-a-time background jobs using a fresh `Core`
 over the same roots, with errors redacted before reaching the browser.
+
+`harn openai` serves the OpenAI-compatible facade on its own listener,
+delegating chat turns to the profile's adapter via `Harness::chat` so
+OpenWebUI or another frontend never talks to OpenCode or model providers
+directly. Its conversation→session state is persisted beside other harn
+state.
 
 `Plan` is pure: materialized files, managed directories, filtered config values, warnings.
 `apply` executes a plan; it does not decide what the plan should be. This makes

@@ -3,6 +3,7 @@ use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct ScanContext {
@@ -38,6 +39,21 @@ pub trait Harness: Send + Sync {
     /// Adds whatever records which profile a session runs under.
     fn tag_sessions(&self, _plan: &mut Plan, _profile: &str, _state_dir: &std::path::Path) {}
 
+    /// Runs one chat turn through this harness, streaming assistant text
+    /// chunks to `on_delta`. Adapters that cannot map the catalog's agents
+    /// and models onto a non-interactive chat client leave the default
+    /// unsupported error and `supports(Chat)` false.
+    fn chat(
+        &self,
+        _request: &ChatRequest,
+        _on_delta: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<ChatOutcome> {
+        Err(crate::Error::InvalidInput(format!(
+            "{} does not support chat completions",
+            self.id()
+        )))
+    }
+
     /// Optional adapter-specific features exposed by the CLI/TUI. The basic
     /// profile lifecycle (scan/plan/apply/launch) is always supported.
     fn supports(&self, _capability: Capability) -> bool {
@@ -48,6 +64,7 @@ pub trait Harness: Send + Sync {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
+    Chat,
     Usage,
     Context,
     Prompt,
@@ -63,6 +80,7 @@ pub enum Capability {
 impl Capability {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Chat => "chat completions",
             Self::Usage => "usage reporting",
             Self::Context => "context measurement",
             Self::Prompt => "prompt inspection",
@@ -158,4 +176,34 @@ pub struct LaunchSpec {
     /// Generated config directory for this launch; recorded in running state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
+}
+
+/// One prompt to send through a harness's non-interactive chat client.
+#[derive(Clone, Debug)]
+pub struct ChatRequest {
+    pub profile: String,
+    pub config_dir: PathBuf,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    /// Harness-native session id to continue, when the caller has one.
+    pub session: Option<String>,
+    pub prompt: String,
+    pub workspace: PathBuf,
+    pub timeout: Duration,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChatUsage {
+    pub input: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChatOutcome {
+    pub text: String,
+    pub session_id: Option<String>,
+    pub usage: ChatUsage,
+    pub finish_reason: String,
 }

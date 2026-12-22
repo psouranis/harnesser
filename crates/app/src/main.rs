@@ -10,6 +10,7 @@ use serde_json::Value;
 mod board;
 mod board_data;
 mod eval;
+mod openai;
 mod prompt;
 mod upgrade;
 
@@ -69,6 +70,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
     match command {
         "tui" => harnesser_tui::run(&core).map(|_| 0),
         "board" => handle_board(&core, &rest),
+        "openai" | "serve-openai" => handle_openai(&core, &rest),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(0)
@@ -1131,6 +1133,15 @@ fn handle_board(core: &Core, rest: &[String]) -> Result<i32> {
     Ok(0)
 }
 
+fn handle_openai(core: &Core, rest: &[String]) -> Result<i32> {
+    if flag_present(rest, "--json") {
+        return Err(Error::InvalidInput("openai has no --json output".into()));
+    }
+    let config = openai::Config::from_args(rest)?;
+    openai::serve(core, config)?;
+    Ok(0)
+}
+
 /// `harn usage`: what agents used, or the latest calls of one thing.
 fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     use std::fmt::Write as _;
@@ -1697,6 +1708,9 @@ usage:
   harn                              open the TUI
   harn tui                          open the TUI
   harn board [--port <n>]           open the local browser dashboard
+  harn openai [--host host] [--port 8091] [--api-key key] [--workspace dir] [--timeout seconds]
+                                    OpenAI-compatible /v1 endpoint over profiles;
+                                    model = harness/profile/agent/model preset
   harn list                         list profiles
   harn inventory [--profile <id>]   list catalog or merged profile inventory
   harn show <id>                    show a profile

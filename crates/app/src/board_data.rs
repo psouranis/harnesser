@@ -550,7 +550,7 @@ pub fn toggle_agent(
 pub fn permissions(core: &Core, profile: &str) -> Result<Value> {
     let (saved, revision) = core.profile_with_revision(profile)?;
     let overlay_config = harnesser_tui::read_configs(&core.roots().overlay_dir(profile));
-    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&core.roots().catalog_dir);
     let actions = available_actions(&saved);
     let matrix: Vec<Value> = actions
         .iter()
@@ -791,11 +791,11 @@ fn pick_text_file(path: &Path) -> Option<PathBuf> {
 fn allowed_roots(core: &Core, profile: &str) -> Vec<PathBuf> {
     let roots = core.roots();
     [
-        roots.opencode_config_dir.clone(),
+        roots.catalog_dir.clone(),
         roots.overlay_dir(profile),
         core.inventory_for(profile)
             .map(|inventory| inventory.source_dir)
-            .unwrap_or_else(|_| roots.opencode_config_dir.clone()),
+            .unwrap_or_else(|_| roots.catalog_dir.clone()),
     ]
     .into_iter()
     .filter_map(|root| fs::canonicalize(root).ok())
@@ -1195,7 +1195,7 @@ pub fn settings_view(core: &Core, profile: &str, agent: Option<&str>) -> Result<
     let (saved, revision) = core.profile_with_revision(profile)?;
     let inventory = core.inventory_for(profile)?;
     let overlay_config = harnesser_tui::read_configs(&core.roots().overlay_dir(profile));
-    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&core.roots().catalog_dir);
     let (rows, defs, agent_name) = match agent {
         Some(agent) => {
             inventory
@@ -1579,7 +1579,7 @@ pub fn changes_view(core: &Core, profile: &str) -> Result<Value> {
     let (saved, revision) = core.profile_with_revision(profile)?;
     let inventory = core.inventory_for(profile)?;
     let overlay_config = harnesser_tui::read_configs(&core.roots().overlay_dir(profile));
-    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&core.roots().catalog_dir);
 
     let mut disabled = Vec::new();
     for kind in ItemKind::ALL {
@@ -2548,7 +2548,7 @@ fn prompt_file_key(file: &harnesser_tui::FileRow) -> String {
 }
 
 fn prompt_file_by_key(core: &Core, profile: &str, key: &str) -> Option<harnesser_tui::FileRow> {
-    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&core.roots().catalog_dir);
     harnesser_tui::prompt_files(core, profile, &catalog_config)
         .into_iter()
         .find(|file| prompt_file_key(file) == key)
@@ -2589,7 +2589,7 @@ fn prompt_file_edit_target(
     if !instruction {
         return None;
     }
-    let catalog = fs::canonicalize(&core.roots().opencode_config_dir).ok()?;
+    let catalog = fs::canonicalize(&core.roots().catalog_dir).ok()?;
     let overlay = fs::canonicalize(core.roots().overlay_dir(profile)).ok();
     let in_catalog = canonical.starts_with(&catalog);
     let in_overlay = overlay.is_some_and(|root| canonical.starts_with(root));
@@ -2669,7 +2669,7 @@ fn prompt_file_allowed(core: &Core, profile: &str, path: &Path) -> Option<PathBu
     }
     let roots = core.roots();
     let allowed_roots = [
-        roots.opencode_config_dir.clone(),
+        roots.catalog_dir.clone(),
         roots.overlay_dir(profile),
         roots.profiles_dir.clone(),
         roots.generated_dir(core.harness_id(), profile),
@@ -2716,9 +2716,9 @@ pub fn prompt_view(core: &Core, profile: &str, _now: u64) -> Result<Value> {
     let (saved, revision) = core.profile_with_revision(profile)?;
     let inventory = core.inventory_for(profile)?;
     let roots = core.roots();
-    let catalog_config = harnesser_tui::read_configs(&roots.opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&roots.catalog_dir);
     let prompt_files = harnesser_tui::prompt_files(core, profile, &catalog_config);
-    let mut newest = harnesser_tui::newest_change(&roots.opencode_config_dir, 0)
+    let mut newest = harnesser_tui::newest_change(&roots.catalog_dir, 0)
         .max(harnesser_tui::newest_change(&roots.overlay_dir(profile), 0));
     let mut files = Vec::new();
     for file in &prompt_files {
@@ -3433,7 +3433,7 @@ pub fn search_view(core: &Core, profile: &str, query: &str) -> Result<Value> {
     }
     let roots = core.roots();
     let overlay_config = harnesser_tui::read_configs(&roots.overlay_dir(profile));
-    let catalog_config = harnesser_tui::read_configs(&roots.opencode_config_dir);
+    let catalog_config = harnesser_tui::read_configs(&roots.catalog_dir);
     for row in harnesser_tui::settings_for(&saved, &overlay_config, &catalog_config) {
         if matches_terms(&format!("{} {} {}", row.key, row.label, row.about), &terms) {
             push_result(
@@ -4162,10 +4162,7 @@ mod tests {
     fn editor_reads_and_saves_allowed_text_without_rewriting_the_profile() {
         let (core, home) = temp_core("editor");
         core.save_profile("default", &Profile::default()).unwrap();
-        let skill = core
-            .roots()
-            .opencode_config_dir
-            .join("skills/docs/SKILL.md");
+        let skill = core.roots().catalog_dir.join("skills/docs/SKILL.md");
         std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
         std::fs::write(&skill, "---\ndescription: docs\n---\nbody\n").unwrap();
         let read = editor_read(&core, "default", "asset", Some("skills"), Some("docs")).unwrap();
@@ -4412,7 +4409,7 @@ mod tests {
         profile.usage.keep.insert("docs".into());
         profile.usage.alert_percent = Some(8);
         core.save_profile("default", &profile).unwrap();
-        let catalog = core.roots().opencode_config_dir.clone();
+        let catalog = core.roots().catalog_dir.clone();
         std::fs::create_dir_all(&catalog).unwrap();
         std::fs::write(
             catalog.join("opencode.json"),
@@ -4712,7 +4709,7 @@ mod tests {
             .settings
             .insert("api_key".into(), json!("sk-supersecretvalue"));
         core.save_profile("default", &profile).unwrap();
-        let catalog = core.roots().opencode_config_dir.clone();
+        let catalog = core.roots().catalog_dir.clone();
         std::fs::create_dir_all(&catalog).unwrap();
         let instructions = catalog.join("AGENTS.md");
         std::fs::write(&instructions, "hello from instructions\n").unwrap();
@@ -4783,10 +4780,10 @@ mod tests {
         // symlinks escaping the roots are refused too.
         let outside = home.join("outside.md");
         std::fs::write(&outside, "outside text\n").unwrap();
-        let escaped = core.roots().opencode_config_dir.join("escaped.md");
+        let escaped = core.roots().catalog_dir.join("escaped.md");
         std::os::unix::fs::symlink(&outside, &escaped).unwrap();
         std::fs::write(
-            core.roots().opencode_config_dir.join("opencode.json"),
+            core.roots().catalog_dir.join("opencode.json"),
             json!({"instructions": [outside.display().to_string(), escaped.display().to_string()]})
                 .to_string(),
         )
@@ -4831,7 +4828,7 @@ mod tests {
         let (core, home) = temp_core("promptedit");
         let profile = Profile::default();
         core.save_profile("default", &profile).unwrap();
-        let catalog = core.roots().opencode_config_dir.clone();
+        let catalog = core.roots().catalog_dir.clone();
         std::fs::create_dir_all(&catalog).unwrap();
         let instructions = catalog.join("AGENTS.md");
         std::fs::write(&instructions, "old instructions\n").unwrap();
@@ -5146,7 +5143,7 @@ mod tests {
         };
         profile.set_permission("shell", "*", Some(PermissionEffect::Ask));
         core.save_profile("default", &profile).unwrap();
-        let catalog = core.roots().opencode_config_dir.clone();
+        let catalog = core.roots().catalog_dir.clone();
         std::fs::create_dir_all(&catalog).unwrap();
         std::fs::write(catalog.join("AGENTS.md"), "prompt instructions\n").unwrap();
         let plugin = core.roots().overlay_dir("default").join("plugins/demo");

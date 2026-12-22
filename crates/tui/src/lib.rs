@@ -31,7 +31,7 @@ use crossterm::terminal::{
 use harnesser_core::domain::{
     Disabled, Inventory, ItemKind, PermissionEffect, Profile, ProfileSummary, Source,
 };
-use harnesser_core::ports::ApplyMode;
+use harnesser_core::ports::{ApplyMode, Capability};
 use harnesser_core::{folders, Core, Error, OverlayKind, Result};
 use harnesser_opencode::context::{self, Measurement};
 use harnesser_opencode::overlay::{self, OverlayListItem};
@@ -417,6 +417,15 @@ impl<'a> App<'a> {
         self.failed = false;
     }
 
+    fn supports(&self, capability: Capability) -> bool {
+        self.core
+            .profile(&self.profile_id)
+            .ok()
+            .and_then(|profile| self.core.harness_for(&profile.harness).ok())
+            .map(|harness| harness.supports(capability))
+            .unwrap_or(false)
+    }
+
     fn fail(&mut self, message: impl std::fmt::Display) {
         self.status = message.to_string();
         self.failed = true;
@@ -447,10 +456,15 @@ impl<'a> App<'a> {
             .profiles
             .iter()
             .filter_map(|summary| {
+                let profile = self.core.profile(&summary.id).ok()?;
+                let harness = self.core.harness_for(&profile.harness).ok()?;
+                if !harness.supports(Capability::Context) {
+                    return None;
+                }
                 Some((summary.id.clone(), context::load(self.core, &summary.id)?))
             })
             .collect();
-        let catalog = self.core.roots().opencode_config_dir.clone();
+        let catalog = self.core.roots().catalog_dir.clone();
         self.catalog_changed = newest_change(&catalog, 0);
         self.catalog_config = read_configs(&catalog);
         self.worlds = self

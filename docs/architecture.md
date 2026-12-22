@@ -17,6 +17,7 @@ core + store + harness-opencode + tui  <-  app (harn)
 | `harnesser-core` | domain, ports, services, profile store, state, locks | OpenCode, Ratatui |
 | `harnesser-store` | harness-neutral SQLite activity store, sync upserts and usage/activity queries | OpenCode, Pi, UI, CLI |
 | `harnesser-opencode` | scan, plan, apply, policy map, launch spec, packages, OpenCode-to-store activity sync | UI, CLI |
+| `harnesser-pi` | Pi agent directory: shared catalog to AGENTS.md, skills, prompt templates; Pi model/settings launch; capability gate for OpenCode-only features | OpenCode, UI, CLI |
 | `harnesser-tui` | Ratatui rendering and keys | filesystem scan, policy |
 | `harnesser` | CLI, composition root, process launch | rendering details |
 
@@ -38,8 +39,16 @@ pub trait Harness: Send + Sync {
 }
 ```
 
-Only OpenCode implements it today. A second harness is a new adapter crate, not
-a fork of the core.
+Only OpenCode and Pi implement it today. Core holds a registry of adapters and
+selects one per profile (`profile.harness`); profile-less operations use the
+first registered/default adapter. A second harness is a new adapter crate
+registered with `Core::with_harnesses`, not a fork of the core. OpenCode
+implements all capabilities; Pi implements basic profile lifecycle
+(scan/plan/apply/launch) for AGENTS.md, skills and prompt templates, and
+declares the OpenCode-specific capabilities (usage, context, verify, eval,
+overlay, packages, source) unsupported. App/TUI commands that call those
+capability modules still need to move behind adapter methods before Pi gets
+the full harn UI feature set.
 
 ## Frontends
 

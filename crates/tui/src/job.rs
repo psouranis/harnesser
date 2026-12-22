@@ -3,10 +3,12 @@
 
 use crate::reader::SourceView;
 use crate::{text, App, Mode};
+use harnesser_core::ports::Capability;
 use harnesser_core::Core;
 use harnesser_opencode::{
     context, implsrc, preview, prompt, prune, usage, verify, OpenCodeHarness,
 };
+use harnesser_pi::PiHarness;
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
@@ -81,8 +83,14 @@ impl App<'_> {
         let (send, done) = mpsc::channel();
         let roots = self.core.roots().clone();
         std::thread::spawn(move || {
-            let core = Core::new(roots, Box::new(OpenCodeHarness));
-            let result = work(&core).unwrap_or_else(|err| Done::Failed(err.to_string()));
+            let result = match Core::with_harnesses(
+                roots,
+                vec![Box::new(OpenCodeHarness), Box::new(PiHarness)],
+            ) {
+                Ok(core) => work(&core),
+                Err(err) => Err(err),
+            }
+            .unwrap_or_else(|err| Done::Failed(err.to_string()));
             let _ = send.send(result);
         });
         self.status.clear();
@@ -106,6 +114,13 @@ impl App<'_> {
     }
 
     pub fn start_measure(&mut self) {
+        if !self.supports(Capability::Context) {
+            self.fail(format!(
+                "{} is not supported by this profile's harness",
+                Capability::Context.label()
+            ));
+            return;
+        }
         if !self.save_if_changed() {
             return;
         }
@@ -118,6 +133,13 @@ impl App<'_> {
     }
 
     pub fn start_verify(&mut self) {
+        if !self.supports(Capability::Verify) {
+            self.fail(format!(
+                "{} is not supported by this profile's harness",
+                Capability::Verify.label()
+            ));
+            return;
+        }
         if !self.save_if_changed() {
             return;
         }
@@ -132,6 +154,13 @@ impl App<'_> {
     }
 
     pub fn start_agent_prompt(&mut self, agent: String) {
+        if !self.supports(Capability::Preview) {
+            self.fail(format!(
+                "{} is not supported by this profile's harness",
+                Capability::Preview.label()
+            ));
+            return;
+        }
         if !self.save_if_changed() {
             return;
         }
@@ -148,6 +177,10 @@ impl App<'_> {
     /// Reads past sessions without getting in the way: no spinner, and the
     /// old numbers stay until the new ones arrive.
     pub fn start_usage(&mut self) {
+        if !self.supports(Capability::Usage) {
+            self.owned = Some(Ok(usage::Owned::default()));
+            return;
+        }
         let (send, done) = mpsc::channel();
         let database = usage::database(&self.core.roots().home);
         let state = self.core.roots().state_dir.clone();
@@ -175,6 +208,13 @@ impl App<'_> {
     }
 
     pub fn start_calls(&mut self, kind: usage::Kind, name: String) {
+        if !self.supports(Capability::Usage) {
+            self.fail(format!(
+                "{} is not supported by this profile's harness",
+                Capability::Usage.label()
+            ));
+            return;
+        }
         let database = usage::database(&self.core.roots().home);
         self.start(format!("Reading the latest {name} calls"), move |_| {
             let calls = usage::recent(&database, kind, &name, 200)?;
@@ -190,6 +230,13 @@ impl App<'_> {
     }
 
     pub fn start_prompt(&mut self, full: bool) {
+        if !self.supports(Capability::Prompt) {
+            self.fail(format!(
+                "{} is not supported by this profile's harness",
+                Capability::Prompt.label()
+            ));
+            return;
+        }
         self.start("Reading the latest prompt".to_string(), move |_| {
             let session = prompt::resolve(None)?;
             let data = prompt::fetch(&session)?;

@@ -4,6 +4,7 @@
 use crate::board_data::{self, RuleEdit};
 use harnesser_core::{util, Core, Error, OverlayKind, Result};
 use harnesser_opencode::OpenCodeHarness;
+use harnesser_pi::PiHarness;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -679,8 +680,9 @@ fn start_job(
     let roots = core.roots().clone();
     let job_profile = profile.clone();
     std::thread::spawn(move || {
-        let core = Core::new(roots, Box::new(OpenCodeHarness));
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let core =
+                Core::with_harnesses(roots, vec![Box::new(OpenCodeHarness), Box::new(PiHarness)])?;
             board_data::run_job(&core, &job_profile, &kind)
         }))
         .unwrap_or_else(|_| Err(Error::InvalidInput("job stopped unexpectedly".into())));

@@ -27,5 +27,10 @@ pub fn build(plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec> {
         args,
         env,
         cwd: request.directory.clone(),
+        unset_env: vec![
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            "OPENCODE_CLI_CONFIG_CONTENT".to_string(),
+        ],
+        config_dir: Some(plan.dest.clone()),
     })
 }

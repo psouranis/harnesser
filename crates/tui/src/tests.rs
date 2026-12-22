@@ -92,6 +92,8 @@ impl Harness for FakeHarness {
             args: vec![],
             env: BTreeMap::new(),
             cwd: None,
+            unset_env: vec![],
+            config_dir: None,
         })
     }
 
@@ -104,6 +106,10 @@ impl Harness for FakeHarness {
             config_files: vec![],
             warnings: vec![],
         })
+    }
+
+    fn supports(&self, _capability: harnesser_core::ports::Capability) -> bool {
+        true
     }
 }
 
@@ -471,7 +477,7 @@ fn permissions_cycle_and_take_exceptions() {
 #[test]
 fn settings_show_where_values_come_from() {
     let (core, temp) = core();
-    let catalog = &core.roots().opencode_config_dir;
+    let catalog = &core.roots().catalog_dir;
     std::fs::create_dir_all(catalog).unwrap();
     std::fs::write(
         catalog.join("opencode.jsonc"),
@@ -884,7 +890,7 @@ fn other_profiles_are_judged_by_their_own_assets() {
 #[test]
 fn text_settings_stay_text_and_secrets_stay_hidden() {
     let (core, temp) = core();
-    let catalog = &core.roots().opencode_config_dir;
+    let catalog = &core.roots().catalog_dir;
     std::fs::create_dir_all(catalog).unwrap();
     std::fs::write(
         catalog.join("opencode.json"),

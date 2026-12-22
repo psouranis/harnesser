@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 harnesser-core.workspace = true
 harnesser-opencode.workspace = true
+harnesser-pi.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 serde_json.workspace = true

@@ -22,32 +22,72 @@ pub use roots::Roots;
 pub use service::profiles::{validate_id, ProfileStore};
 pub use state::{LockGuard, StateStore};
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
 pub struct Core {
     roots: Roots,
-    harness: Box<dyn Harness>,
+    harnesses: BTreeMap<String, Box<dyn Harness>>,
+    default_harness: String,
     store: ProfileStore,
     state: StateStore,
     overlays: OverlayStore,
 }
 
 impl Core {
+    /// Core backed by a single harness (its id is also the default).
     pub fn new(roots: Roots, harness: Box<dyn Harness>) -> Self {
+        let id = harness.id().to_string();
+        Self::with_default_harness(roots, vec![harness], &id)
+            .expect("a single harness is a valid registry")
+    }
+
+    /// Core backed by several harness adapters. Profiles choose one by
+    /// `profile.harness`; the first registered is used when no profile is
+    /// involved (`inventory`, `remove`).
+    pub fn with_harnesses(roots: Roots, harnesses: Vec<Box<dyn Harness>>) -> Result<Self> {
+        let default = harnesses
+            .first()
+            .map(|harness| harness.id().to_string())
+            .ok_or_else(|| Error::InvalidInput("no harness adapters registered".into()))?;
+        Self::with_default_harness(roots, harnesses, &default)
+    }
+
+    pub fn with_default_harness(
+        roots: Roots,
+        harnesses: Vec<Box<dyn Harness>>,
+        default_harness: &str,
+    ) -> Result<Self> {
+        let mut registered: BTreeMap<String, Box<dyn Harness>> = BTreeMap::new();
+        for harness in harnesses {
+            let id = harness.id().to_string();
+            if id.trim().is_empty() {
+                return Err(Error::InvalidInput("harness adapter id is empty".into()));
+            }
+            if registered.insert(id.clone(), harness).is_some() {
+                return Err(Error::InvalidInput(format!(
+                    "harness adapter {id} registered twice"
+                )));
+            }
+        }
+        if !registered.contains_key(default_harness) {
+            return Err(Error::HarnessNotFound(default_harness.to_string()));
+        }
         let store = ProfileStore::new(
             roots.profiles_dir.clone(),
             roots.state_dir.join("profile-extras"),
         );
         let state = StateStore::new(roots.running_dir());
         let overlays = OverlayStore::new(roots.overlay_root());
-        Self {
+        Ok(Self {
             roots,
-            harness,
+            harnesses: registered,
+            default_harness: default_harness.to_string(),
             store,
             state,
             overlays,
-        }
+        })
     }
 
     pub fn roots(&self) -> &Roots {
@@ -58,25 +98,45 @@ impl Core {
         &self.overlays
     }
 
-    pub fn harness_id(&self) -> &'static str {
-        self.harness.id()
+    /// The default harness used by profile-less operations.
+    pub fn harness_id(&self) -> &str {
+        &self.default_harness
+    }
+
+    pub fn harness_ids(&self) -> Vec<&str> {
+        self.harnesses.keys().map(String::as_str).collect()
+    }
+
+    pub fn harness_for(&self, id: &str) -> Result<&dyn Harness> {
+        self.harnesses
+            .get(id)
+            .map(|harness| harness.as_ref())
+            .ok_or_else(|| Error::HarnessNotFound(id.to_string()))
+    }
+
+    pub fn has_harness(&self, id: &str) -> bool {
+        self.harnesses.contains_key(id)
     }
 
     pub fn inventory(&self) -> Result<Inventory> {
-        self.harness.scan(&ScanContext {
+        let harness = self.harness_for(&self.default_harness)?;
+        harness.scan(&ScanContext {
             home: self.roots.home.clone(),
-            config_dir: self.roots.opencode_config_dir.clone(),
+            config_dir: self.roots.catalog_dir.clone(),
             overlay_dir: None,
         })
     }
 
     /// Inventory merged with the profile's private overlay, if it has one.
+    /// Uses the harness adapter named by the profile.
     pub fn inventory_for(&self, id: &str) -> Result<Inventory> {
         validate_id(id)?;
+        let profile = self.store.load(id)?;
+        let harness = self.harness_for(&profile.harness)?;
         let overlay = self.roots.overlay_dir(id);
-        self.harness.scan(&ScanContext {
+        harness.scan(&ScanContext {
             home: self.roots.home.clone(),
-            config_dir: self.roots.opencode_config_dir.clone(),
+            config_dir: self.roots.catalog_dir.clone(),
             overlay_dir: Some(overlay),
         })
     }
@@ -192,6 +252,7 @@ impl Core {
         if self.store.exists(new) {
             return Err(Error::InvalidInput(format!("profile {new} already exists")));
         }
+        let old_profile = self.store.load(old)?;
         let old_overlay = self.roots.overlay_dir(old);
         let new_overlay = self.roots.overlay_dir(new);
         if old_overlay.is_dir() && new_overlay.exists() {
@@ -235,8 +296,9 @@ impl Core {
             std::fs::rename(&old_overlay, &new_overlay)
                 .map_err(|err| Error::io(format!("rename {}", old_overlay.display()), err))?;
         }
-        let old_generated = self.roots.generated_dir(self.harness.id(), old);
-        let new_generated = self.roots.generated_dir(self.harness.id(), new);
+        let harness = self.harness_for(&old_profile.harness)?;
+        let old_generated = self.roots.generated_dir(harness.id(), old);
+        let new_generated = self.roots.generated_dir(harness.id(), new);
         if old_generated.is_dir() && !new_generated.exists() {
             let _ = std::fs::rename(&old_generated, &new_generated);
         }
@@ -398,7 +460,7 @@ impl Core {
 
     fn apply_saved(&self, id: &str, mode: ApplyMode) -> Result<ApplyReport> {
         let running = self.running_for(id)?.is_some();
-        let (_, _, plan) = self.plan_for(id, None)?;
+        let (profile, _, plan) = self.plan_for(id, None)?;
         let mode = if running {
             ApplyMode::Live
         } else if mode == ApplyMode::Live && !plan.dest.exists() {
@@ -406,7 +468,7 @@ impl Core {
         } else {
             mode
         };
-        self.harness.apply(&plan, mode)
+        self.harness_for(&profile.harness)?.apply(&plan, mode)
     }
 
     pub fn doctor(&self, id: Option<&str>) -> Result<DoctorReport> {
@@ -461,7 +523,8 @@ impl Core {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o700))
             .map_err(|err| Error::io(format!("chmod {}", backup.display()), err))?;
-        self.harness.remove(&inventory.source_dir, &item, &backup)
+        let harness = self.harness_for(&self.default_harness)?;
+        harness.remove(&inventory.source_dir, &item, &backup)
     }
 
     pub fn launch(&self, id: &str, request: LaunchRequest) -> Result<i32> {
@@ -472,21 +535,21 @@ impl Core {
                 running.pid
             )));
         }
-        let (_, _, plan) = self.plan_for(id, None)?;
-        self.harness.apply(&plan, ApplyMode::Full)?;
-        let spec = self.harness.launch_spec(&plan, &request)?;
+        let (profile, _, plan) = self.plan_for(id, None)?;
+        let harness = self.harness_for(&profile.harness)?;
+        harness.apply(&plan, ApplyMode::Full)?;
+        let spec = harness.launch_spec(&plan, &request)?;
         let code = self.spawn(id, spec)?;
-        self.harness.verify_after_launch(&plan)?;
+        harness.verify_after_launch(&plan)?;
         Ok(code)
     }
 
     fn spawn(&self, id: &str, spec: LaunchSpec) -> Result<i32> {
         let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.args)
-            .envs(&spec.env)
-            .env_remove("OPENCODE_CONFIG_CONTENT")
-            .env_remove("OPENCODE_CLI_CONFIG_CONTENT");
+        command.args(&spec.args).envs(&spec.env);
+        for key in &spec.unset_env {
+            command.env_remove(key);
+        }
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
@@ -499,12 +562,7 @@ impl Core {
         let state = RunningState {
             profile: id.to_string(),
             pid: child.id(),
-            config_dir: PathBuf::from(
-                spec.env
-                    .get("OPENCODE_CONFIG_DIR")
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+            config_dir: spec.config_dir.clone().unwrap_or_default(),
             started_at_unix: util::now_unix(),
         };
         if let Err(err) = self.state.write(&state) {
@@ -525,27 +583,24 @@ impl Core {
         if let Some(disabled) = disabled {
             profile.disabled = disabled;
         }
-        if profile.harness != self.harness.id() {
-            return Err(Error::HarnessMismatch {
-                profile: id.to_string(),
-                expected: self.harness.id().to_string(),
-                found: profile.harness,
-            });
-        }
-        let inventory = self.inventory_for(id)?;
-        let dest = self.roots.generated_dir(self.harness.id(), id);
+        let harness = self.harness_for(&profile.harness)?;
+        let overlay = self.roots.overlay_dir(id);
+        let inventory = harness.scan(&ScanContext {
+            home: self.roots.home.clone(),
+            config_dir: self.roots.catalog_dir.clone(),
+            overlay_dir: Some(overlay.clone()),
+        })?;
+        let dest = self.roots.generated_dir(harness.id(), id);
         if !dest.starts_with(self.roots.generated_root()) {
             return Err(Error::UnsafePath(format!(
                 "generated directory escapes ~/.harnesser: {}",
                 dest.display()
             )));
         }
-        let overlay = self.roots.overlay_dir(id);
         let overlay = overlay.is_dir().then_some(overlay.as_path());
-        let mut plan = self.harness.plan(&profile, &inventory, &dest, overlay)?;
+        let mut plan = harness.plan(&profile, &inventory, &dest, overlay)?;
         plan.profile_id = id.to_string();
-        self.harness
-            .tag_sessions(&mut plan, id, &self.roots.state_dir);
+        harness.tag_sessions(&mut plan, id, &self.roots.state_dir);
         Ok((profile, inventory, plan))
     }
 }
@@ -599,6 +654,75 @@ mod tests {
         fn remove(&self, _: &Path, _: &Item, _: &Path) -> Result<RemovalReport> {
             unreachable!()
         }
+    }
+
+    struct Named(&'static str);
+
+    impl Harness for Named {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn scan(&self, _: &ScanContext) -> Result<Inventory> {
+            Ok(Inventory {
+                harness: self.0.to_string(),
+                ..Inventory::default()
+            })
+        }
+        fn plan(&self, _: &Profile, _: &Inventory, dest: &Path, _: Option<&Path>) -> Result<Plan> {
+            Ok(Plan {
+                profile_id: String::new(),
+                harness: self.0.into(),
+                dest: dest.to_path_buf(),
+                links: vec![],
+                files: vec![],
+                managed_dirs: vec![],
+                overrides: serde_json::json!({}),
+                warnings: vec![],
+            })
+        }
+        fn apply(&self, _: &Plan, _: ApplyMode) -> Result<ApplyReport> {
+            Ok(ApplyReport {
+                changed: vec![],
+                warnings: vec![],
+                reload: ReloadHint::None,
+            })
+        }
+        fn launch_spec(&self, _: &Plan, _: &LaunchRequest) -> Result<LaunchSpec> {
+            unreachable!()
+        }
+        fn remove(&self, _: &Path, _: &Item, _: &Path) -> Result<RemovalReport> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn profiles_dispatch_to_their_registered_harness() {
+        let home = std::env::temp_dir().join(format!("harn-core-harnesses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let core = Core::with_harnesses(
+            Roots::for_home(&home),
+            vec![Box::new(Named("opencode")), Box::new(Named("pi"))],
+        )
+        .unwrap();
+        assert_eq!(core.harness_id(), "opencode");
+        assert_eq!(core.harness_ids(), vec!["opencode", "pi"]);
+        core.save_profile("default", &Profile::default()).unwrap();
+        let mut pi_profile = Profile::default();
+        pi_profile.harness = "pi".into();
+        core.save_profile("pi", &pi_profile).unwrap();
+        assert_eq!(core.inventory().unwrap().harness, "opencode");
+        assert_eq!(core.inventory_for("default").unwrap().harness, "opencode");
+        assert_eq!(core.inventory_for("pi").unwrap().harness, "pi");
+        assert_eq!(core.plan("pi", None).unwrap().harness, "pi");
+        let mut unknown = Profile::default();
+        unknown.harness = "unknown".into();
+        core.save_profile("unknown", &unknown).unwrap();
+        assert!(matches!(
+            core.plan("unknown", None),
+            Err(Error::HarnessNotFound(id)) if id == "unknown"
+        ));
+        assert!(Core::with_harnesses(Roots::for_home(&home), vec![]).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

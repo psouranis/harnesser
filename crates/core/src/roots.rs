@@ -8,7 +8,7 @@ pub struct Roots {
     pub profiles_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub state_dir: PathBuf,
-    pub opencode_config_dir: PathBuf,
+    pub catalog_dir: PathBuf,
 }
 
 impl Roots {
@@ -35,7 +35,8 @@ impl Roots {
                 .unwrap_or_else(|| cache_home.join("harnesser")),
             state_dir: env_path("HARNESSER_STATE_DIR")
                 .unwrap_or_else(|| state_home.join("harnesser")),
-            opencode_config_dir: env_path("HARNESSER_OPENCODE_CONFIG_DIR")
+            catalog_dir: env_path("HARNESSER_CATALOG_DIR")
+                .or_else(|| env_path("HARNESSER_OPENCODE_CONFIG_DIR"))
                 .unwrap_or_else(|| home.join(".harnesser/catalog")),
             config_dir,
             home,
@@ -49,7 +50,7 @@ impl Roots {
             profiles_dir: home.join(".config/harnesser/profiles"),
             cache_dir: home.join(".cache/harnesser"),
             state_dir: home.join(".local/state/harnesser"),
-            opencode_config_dir: home.join(".harnesser/catalog"),
+            catalog_dir: home.join(".harnesser/catalog"),
             home,
         }
     }
@@ -106,7 +107,7 @@ mod tests {
     fn source_catalog_lives_under_dot_harnesser() {
         let roots = Roots::for_home("/home/me");
         assert_eq!(
-            roots.opencode_config_dir,
+            roots.catalog_dir,
             PathBuf::from("/home/me/.harnesser/catalog")
         );
     }

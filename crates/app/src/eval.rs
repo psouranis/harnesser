@@ -220,6 +220,14 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
             "profile {profile} is running; stop it before evaluating it"
         )));
     }
+    let selected = core.profile(&profile)?;
+    let harness = core.harness_for(&selected.harness)?;
+    if !harness.supports(harnesser_core::ports::Capability::Eval) {
+        return Err(Error::InvalidInput(format!(
+            "accuracy/speed evals are not supported by the {} harness",
+            selected.harness
+        )));
+    }
     let stamp = now_unix();
     let suite_name = if suite.name.is_empty() {
         suite_path

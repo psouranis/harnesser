@@ -73,4 +73,8 @@ impl Harness for OpenCodeHarness {
             contents: tags::plugin(profile, &file).into_bytes(),
         });
     }
+
+    fn supports(&self, _capability: harnesser_core::ports::Capability) -> bool {
+        true
+    }
 }

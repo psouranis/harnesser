@@ -129,11 +129,10 @@ impl App<'_> {
                     path
                 })
             }
-            Row::Item(item) if item.kind == ItemKind::Mcp => {
-                Some(item.path.unwrap_or_else(|| {
-                    self.core.roots().opencode_config_dir.join("opencode.jsonc")
-                }))
-            }
+            Row::Item(item) if item.kind == ItemKind::Mcp => Some(
+                item.path
+                    .unwrap_or_else(|| self.core.roots().catalog_dir.join("opencode.jsonc")),
+            ),
             Row::Item(item) => item.path,
             Row::Overlay(index) => {
                 let path = &self.overlay_entries[index].path;
@@ -326,7 +325,7 @@ pub fn prompt_files(
         }
     };
     let overlay = roots.overlay_dir(profile);
-    let catalog = &roots.opencode_config_dir;
+    let catalog = &roots.catalog_dir;
     add(
         "AGENTS.md",
         "Instructions for this profile only",

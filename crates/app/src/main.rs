@@ -1,9 +1,10 @@
 use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warning};
 use harnesser_core::folders;
-use harnesser_core::ports::{ApplyMode, LaunchRequest};
+use harnesser_core::ports::{ApplyMode, Capability, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
 use harnesser_opencode::{context, prune, usage, OpenCodeHarness};
+use harnesser_pi::PiHarness;
 use serde::Serialize;
 use serde_json::Value;
 mod board;
@@ -18,6 +19,19 @@ use std::path::{Path, PathBuf};
 
 fn self_profile() -> String {
     "default".to_string()
+}
+
+fn require_capability(core: &Core, profile: &str, capability: Capability) -> Result<()> {
+    let profile = core.profile(profile)?;
+    let harness = core.harness_for(&profile.harness)?;
+    if !harness.supports(capability) {
+        return Err(Error::InvalidInput(format!(
+            "{} is not supported by the {} harness",
+            capability.label(),
+            profile.harness
+        )));
+    }
+    Ok(())
 }
 
 fn main() {
@@ -38,7 +52,10 @@ fn main() {
 }
 
 fn run(raw: Vec<String>) -> Result<i32> {
-    let core = Core::new(Roots::from_env(), Box::new(OpenCodeHarness));
+    let core = Core::with_harnesses(
+        Roots::from_env(),
+        vec![Box::new(OpenCodeHarness), Box::new(PiHarness)],
+    )?;
     let Some(command) = raw.first().map(String::as_str) else {
         if std::io::stdout().is_terminal() {
             return harnesser_tui::run(&core).map(|_| 0);
@@ -251,12 +268,14 @@ fn run(raw: Vec<String>) -> Result<i32> {
         }
         "verify" => {
             let id = positional(&rest, 0, "profile id").unwrap_or_else(|_| self_profile());
+            require_capability(&core, &id, Capability::Verify)?;
             let report = harnesser_opencode::verify::report(&core, &id)?;
             print!("{report}");
             Ok(if report.contains("FAIL") { 1 } else { 0 })
         }
         "context" => {
             let id = positional(&rest, 0, "profile id").unwrap_or_else(|_| self_profile());
+            require_capability(&core, &id, Capability::Context)?;
             let measurement = context::measure(&core, &id)?;
             context::save(&core, &measurement)?;
             if json {
@@ -308,6 +327,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
                         Error::InvalidInput(format!("missing {} id or filename", kind.singular()))
                     })?,
                 };
+                require_capability(&core, &profile, Capability::Overlay)?;
                 let report = harnesser_opencode::overlay::remove(&core, &profile, kind, &id)?;
                 if json {
                     print_json(&report, report.warnings.clone())?;
@@ -445,7 +465,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "catalog" => {
-            let catalog = core.roots().opencode_config_dir.clone();
+            let catalog = core.roots().catalog_dir.clone();
             let sub = positional(&rest, 0, "import|add|update|path").ok();
             match sub.as_deref() {
                 None | Some("path") => {
@@ -694,6 +714,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
         "agent-prompt" => {
             let profile = positional(&rest, 0, "profile id")?;
             let agent = positional(&rest, 1, "agent id")?;
+            require_capability(&core, &profile, Capability::Preview)?;
             let captured = harnesser_opencode::preview::capture(&core, &profile, &agent)?;
             if json {
                 print_json(&captured, vec![])?;
@@ -783,6 +804,7 @@ fn positional_args(args: &[String]) -> Vec<String> {
 fn handle_install(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     let profile = flag_value(rest, "--profile")?
         .ok_or_else(|| Error::InvalidInput("install requires --profile <id>".to_string()))?;
+    require_capability(core, &profile, Capability::Overlay)?;
     let from_catalog = flag_present(rest, "--from-catalog");
     let replace = flag_present(rest, "--replace");
     let name_flag = flag_value(rest, "--name")?;
@@ -899,6 +921,7 @@ fn handle_overlay(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     let sub = positional.first().map(String::as_str).unwrap_or("list");
     let profile = flag_value(rest, "--profile")?
         .ok_or_else(|| Error::InvalidInput("overlay requires --profile <id>".to_string()))?;
+    require_capability(core, &profile, Capability::Overlay)?;
     let overlay_dir = core.roots().overlay_dir(&profile);
     let manifest = core.overlay_store().manifest_path(&profile);
     match sub {
@@ -963,6 +986,7 @@ fn handle_update(core: &Core, rest: &[String], json: bool) -> Result<i32> {
                 .to_string(),
         )
     })?;
+    require_capability(core, &profile, Capability::Overlay)?;
     let positional = positional_args(rest);
     if positional.len() > 2 {
         return Err(Error::InvalidInput(
@@ -1122,6 +1146,7 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     };
     let profile = flag_value(rest, "--profile")?;
     if let Some(id) = &profile {
+        require_capability(core, id, Capability::Usage)?;
         let mut saved = core.profile(id)?;
         if let Some(raw) = flag_value(rest, "--alert")? {
             let percent: u8 = raw

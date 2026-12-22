@@ -189,7 +189,7 @@ pub fn install(
         OverlayKind::Instructions => {
             id = "AGENTS.md".to_string();
             if from_catalog {
-                let path = core.roots().opencode_config_dir.join("AGENTS.md");
+                let path = core.roots().catalog_dir.join("AGENTS.md");
                 if !path.is_file() {
                     return Err(Error::InvalidInput(
                         "catalog has no AGENTS.md to copy".to_string(),
@@ -228,7 +228,7 @@ pub fn install(
             }
             id = config_name;
             if from_catalog {
-                let path = core.roots().opencode_config_dir.join(&id);
+                let path = core.roots().catalog_dir.join(&id);
                 if !path.is_file() {
                     return Err(Error::InvalidInput(format!(
                         "catalog has no {} to copy",
@@ -698,10 +698,8 @@ fn catalog_item_path(core: &Core, kind: ItemKind, source: &str) -> Result<(Strin
 
 fn catalog_has(core: &Core, kind: OverlayKind, id: &str) -> Result<bool> {
     match kind {
-        OverlayKind::Instructions => {
-            Ok(core.roots().opencode_config_dir.join("AGENTS.md").is_file())
-        }
-        OverlayKind::Config => Ok(core.roots().opencode_config_dir.join(id).is_file()),
+        OverlayKind::Instructions => Ok(core.roots().catalog_dir.join("AGENTS.md").is_file()),
+        OverlayKind::Config => Ok(core.roots().catalog_dir.join(id).is_file()),
         _ => {
             let Some(item_kind) = kind.item_kind() else {
                 return Ok(false);
@@ -924,6 +922,8 @@ mod tests {
                 args: vec![],
                 env: Default::default(),
                 cwd: None,
+                unset_env: vec![],
+                config_dir: None,
             })
         }
         fn remove(
@@ -952,18 +952,14 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         let roots = Roots::for_home(&base);
-        fs::create_dir_all(&roots.opencode_config_dir).unwrap();
+        fs::create_dir_all(&roots.catalog_dir).unwrap();
         fs::write(
-            roots.opencode_config_dir.join("AGENTS.md"),
+            roots.catalog_dir.join("AGENTS.md"),
             "catalog instructions\n",
         )
         .unwrap();
-        fs::create_dir_all(roots.opencode_config_dir.join("agents")).unwrap();
-        fs::write(
-            roots.opencode_config_dir.join("agents/coder.md"),
-            "catalog coder\n",
-        )
-        .unwrap();
+        fs::create_dir_all(roots.catalog_dir.join("agents")).unwrap();
+        fs::write(roots.catalog_dir.join("agents/coder.md"), "catalog coder\n").unwrap();
         fs::create_dir_all(roots.profiles_dir.clone()).unwrap();
         fs::write(roots.profiles_dir.join("minimal.json"), "{}\n").unwrap();
         (Core::new(roots, Box::new(TestHarness)), base)

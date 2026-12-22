@@ -15,6 +15,7 @@ path = "src/main.rs"
 harnesser-core.workspace = true
 harnesser-store.workspace = true
 harnesser-opencode.workspace = true
+harnesser-pi.workspace = true
 harnesser-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true

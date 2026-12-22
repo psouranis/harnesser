@@ -37,6 +37,44 @@ pub trait Harness: Send + Sync {
     ) -> Result<RemovalReport>;
     /// Adds whatever records which profile a session runs under.
     fn tag_sessions(&self, _plan: &mut Plan, _profile: &str, _state_dir: &std::path::Path) {}
+
+    /// Optional adapter-specific features exposed by the CLI/TUI. The basic
+    /// profile lifecycle (scan/plan/apply/launch) is always supported.
+    fn supports(&self, _capability: Capability) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    Usage,
+    Context,
+    Prompt,
+    Verify,
+    Preview,
+    Eval,
+    Prune,
+    Overlay,
+    Packages,
+    Source,
+}
+
+impl Capability {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Usage => "usage reporting",
+            Self::Context => "context measurement",
+            Self::Prompt => "prompt inspection",
+            Self::Verify => "live verification",
+            Self::Preview => "agent prompt capture",
+            Self::Eval => "accuracy/speed evals",
+            Self::Prune => "unused-item pruning",
+            Self::Overlay => "profile overlays",
+            Self::Packages => "plugin package tooling",
+            Self::Source => "local source inspection",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -114,4 +152,10 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub cwd: Option<PathBuf>,
+    /// Environment variables to remove before spawning (adapter-owned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
+    /// Generated config directory for this launch; recorded in running state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
 }

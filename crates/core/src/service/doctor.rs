@@ -38,14 +38,14 @@ pub fn run(core: &Core, only: Option<&str>) -> DoctorReport {
         };
         check_unknown(&summary.id, &profile, &inventory, &mut issues);
         check_overlay(core, &summary.id, &mut issues);
-        if profile.harness != core.harness_id() {
+        if !core.has_harness(&profile.harness) {
             issues.push(
                 DoctorIssue::error(
-                    "harness_mismatch",
+                    "harness_not_found",
                     format!(
-                        "profile targets {}, current harness is {}",
+                        "profile targets unknown harness {} (available: {})",
                         profile.harness,
-                        core.harness_id()
+                        core.harness_ids().join(", ")
                     ),
                 )
                 .with_profile(summary.id.clone()),

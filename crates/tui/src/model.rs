@@ -555,20 +555,45 @@ impl App<'_> {
         ))
     }
 
+    fn known_usage_ids(&self, kind: ItemKind) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for item in self.inventory.of_kind(kind) {
+            ids.insert(item.id.clone());
+        }
+        if self.scope != Scope::Profile {
+            for world in self.worlds.values() {
+                for item in world.inventory.of_kind(kind) {
+                    ids.insert(item.id.clone());
+                }
+            }
+        }
+        ids.into_iter().collect()
+    }
+
     fn usage_rows(&self) -> Vec<Row> {
         let Some(usage) = self.shown() else {
             return Vec::new();
         };
+        let mut agent_counts: BTreeMap<String, Count> = self
+            .known_usage_ids(ItemKind::Agent)
+            .into_iter()
+            .map(|id| (id, Count::default()))
+            .collect();
+        for (id, count) in &usage.agents {
+            agent_counts.insert(id.clone(), count.clone());
+        }
+        let mcp_counts = usage.mcps(&self.known_usage_ids(ItemKind::Mcp));
         let mut rows = Vec::new();
         for (title, kind, group) in [
             ("Tools", usage::Kind::Tool, &usage.tools),
+            ("MCP servers", usage::Kind::Mcp, &mcp_counts),
+            ("Agents", usage::Kind::Agent, &agent_counts),
             (
                 "Called from Code Mode",
                 usage::Kind::CodeMode,
                 &usage.code_mode,
             ),
             ("Skills agents loaded", usage::Kind::Skill, &usage.skills),
-            ("Subagents", usage::Kind::Agent, &usage.agents),
         ] {
             if group.is_empty() {
                 continue;

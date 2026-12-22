@@ -19,10 +19,9 @@ const MAX_BODY: usize = 16 * 1024;
 /// expand a byte up to six times) plus the other request fields.
 const MAX_EDITOR_BODY: usize = board_data::MAX_EDITOR_BYTES * 6 + 16 * 1024;
 const MAX_JOB_BODY: usize = board_data::MAX_INSTALL_SOURCE * 6 + 16 * 1024;
-const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 struct Context {
-    token: String,
     host: String,
     origin: String,
     /// Browser writes are serialized, so two edits with the same revision
@@ -171,6 +170,16 @@ struct EditorSaveRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CommandCreateRequest {
+    profile: String,
+    revision: u64,
+    name: String,
+    description: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TrimRequest {
     profile: String,
     revision: u64,
@@ -219,14 +228,6 @@ struct JobRequest {
     full: bool,
 }
 
-fn new_token() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|err| Error::io("read /dev/urandom", err))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
 /// Serve the dashboard on 127.0.0.1 until interrupted.
 pub fn serve(core: &Core, port: u16) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -236,13 +237,11 @@ pub fn serve(core: &Core, port: u16) -> Result<()> {
         .map_err(|err| Error::io("read board address", err))?;
     let host = format!("127.0.0.1:{}", addr.port());
     let origin = format!("http://{host}");
-    let token = new_token()?;
-    let url = format!("{origin}/#token={token}");
+    let url = format!("{origin}/");
     println!("harn board: {url}");
     println!("Local only. Ctrl-C stops the board.");
     let _ = std::io::stdout().flush();
     let context = Context {
-        token,
         host,
         origin,
         writes: Mutex::new(()),
@@ -367,7 +366,7 @@ fn read_request(stream: &mut TcpStream) -> std::result::Result<Request, HttpErro
         .split_once('?')
         .map(|(path, _)| path)
         .unwrap_or(&target);
-    let max_body = if path_for_limit == "/api/editor/save" {
+    let max_body = if matches!(path_for_limit, "/api/editor/save" | "/api/commands/create") {
         MAX_EDITOR_BODY
     } else if path_for_limit == "/api/jobs" {
         MAX_JOB_BODY
@@ -531,17 +530,6 @@ fn send_error(stream: &mut TcpStream, error: &Error) -> std::io::Result<()> {
         status,
         &json!({ "error": code, "message": message }),
     )
-}
-
-fn same_token(given: &str, expected: &str) -> bool {
-    if given.len() != expected.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in given.bytes().zip(expected.bytes()) {
-        diff |= left ^ right;
-    }
-    diff == 0
 }
 
 fn require_json(request: &Request) -> std::result::Result<(), HttpError> {
@@ -736,24 +724,11 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
         }
     }
     let is_api = request.path.starts_with("/api/");
-    if is_api {
-        if request.method == "POST" && request.headers.get("origin") != Some(&ctx.origin) {
-            return send_http_error(
-                &mut stream,
-                HttpError::new(403, "forbidden", "Missing Origin header"),
-            );
-        }
-        let token = request
-            .headers
-            .get("x-harn-token")
-            .map(String::as_str)
-            .unwrap_or_default();
-        if !same_token(token, &ctx.token) {
-            return send_http_error(
-                &mut stream,
-                HttpError::new(401, "unauthorized", "Missing or invalid token"),
-            );
-        }
+    if is_api && request.method == "POST" && request.headers.get("origin") != Some(&ctx.origin) {
+        return send_http_error(
+            &mut stream,
+            HttpError::new(403, "forbidden", "Missing Origin header"),
+        );
     }
     let _write = (is_api && request.method == "POST").then(|| {
         ctx.writes
@@ -796,6 +771,8 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
             | "/api/settings/set"
             | "/api/overlay"
             | "/api/overlay/remove"
+            | "/api/commands/create"
+            | "/api/changes"
             | "/api/editor"
             | "/api/editor/save"
             | "/api/usage"
@@ -949,6 +926,10 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
                 let profile = query_profile(&request)?;
                 board_data::overlay_view(core, &profile).map_err(FlowError::Core)
             })(),
+            ("GET", "/api/changes") => (|| {
+                let profile = query_profile(&request)?;
+                board_data::changes_view(core, &profile).map_err(FlowError::Core)
+            })(),
             ("POST", "/api/overlay/remove") => (|| {
                 require_json(&request)?;
                 let body: AssetRequest = serde_json::from_slice(&request.body).map_err(|_| {
@@ -956,6 +937,22 @@ fn handle_request(mut stream: TcpStream, core: &Core, ctx: &Context) -> std::io:
                 })?;
                 board_data::overlay_remove(core, &body.profile, body.revision, &body.kind, &body.id)
                     .map_err(FlowError::Core)
+            })(),
+            ("POST", "/api/commands/create") => (|| {
+                require_json(&request)?;
+                let body: CommandCreateRequest =
+                    serde_json::from_slice(&request.body).map_err(|_| {
+                        HttpError::new(400, "invalid_request", "Invalid command request")
+                    })?;
+                board_data::create_command(
+                    core,
+                    &body.profile,
+                    body.revision,
+                    &body.name,
+                    &body.description,
+                    &body.body,
+                )
+                .map_err(FlowError::Core)
             })(),
             ("GET", "/api/editor") => (|| {
                 let profile = query_profile(&request)?;
@@ -1178,7 +1175,6 @@ mod tests {
 
     fn context() -> Context {
         Context {
-            token: "test-token".into(),
             host: "127.0.0.1:4321".into(),
             origin: "http://127.0.0.1:4321".into(),
             writes: Mutex::new(()),
@@ -1210,16 +1206,13 @@ mod tests {
     }
 
     fn get(ctx: &Context, path: &str) -> String {
-        format!(
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nX-Harn-Token: {}\r\n\r\n",
-            ctx.host, ctx.token
-        )
+        format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", ctx.host)
     }
 
     fn post(ctx: &Context, path: &str, body: &str) -> String {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nX-Harn-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            ctx.host, ctx.origin, ctx.token, body.len()
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            ctx.host, ctx.origin, body.len()
         )
     }
 
@@ -1228,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn static_page_is_public_but_api_requires_the_token_and_host() {
+    fn static_page_is_local_and_api_checks_host_and_paths() {
         let (core, home) = temp_core("auth");
         core.save_profile("default", &Profile::default()).unwrap();
         let ctx = context();
@@ -1240,41 +1233,24 @@ mod tests {
         assert_eq!(status, 200);
         assert!(body.to_lowercase().contains("<!doctype html"));
 
-        let (status, _) = request(
+        let (status, body) = request(
             &core,
             &ctx,
             &format!("GET /api/profiles HTTP/1.1\r\nHost: {}\r\n\r\n", ctx.host),
         );
-        assert_eq!(status, 401);
-        let (status, _) = request(
-            &core,
-            &ctx,
-            &format!(
-                "GET /api/profiles HTTP/1.1\r\nHost: {}\r\nX-Harn-Token: wrong\r\n\r\n",
-                ctx.host
-            ),
-        );
-        assert_eq!(status, 401);
-        let (status, _) = request(
-            &core,
-            &ctx,
-            &format!(
-                "GET /api/profiles HTTP/1.1\r\nHost: evil.example\r\nX-Harn-Token: {}\r\n\r\n",
-                ctx.token
-            ),
-        );
-        assert_eq!(status, 403);
-        let (status, body) = request(&core, &ctx, &get(&ctx, "/api/profiles"));
         assert_eq!(status, 200);
         assert_eq!(body_json(&body)["profiles"][0]["id"], "default");
+        let (status, _) = request(
+            &core,
+            &ctx,
+            "GET /api/profiles HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+        );
+        assert_eq!(status, 403);
 
         let (status, _) = request(
             &core,
             &ctx,
-            &format!(
-                "GET /../etc/passwd HTTP/1.1\r\nHost: {}\r\nX-Harn-Token: {}\r\n\r\n",
-                ctx.host, ctx.token
-            ),
+            &format!("GET /../etc/passwd HTTP/1.1\r\nHost: {}\r\n\r\n", ctx.host),
         );
         assert_eq!(status, 404);
         let _ = std::fs::remove_dir_all(&home);
@@ -1290,29 +1266,29 @@ mod tests {
         let revision = body_json(&body)["revision"].as_u64().unwrap();
 
         let no_origin = format!(
-            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nX-Harn-Token: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
-            ctx.host, ctx.token
+            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+            ctx.host
         );
         let (status, _) = request(&core, &ctx, &no_origin);
         assert_eq!(status, 403);
 
         let bad_origin = format!(
-            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: http://evil.example\r\nX-Harn-Token: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
-            ctx.host, ctx.token
+            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: http://evil.example\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+            ctx.host
         );
         let (status, _) = request(&core, &ctx, &bad_origin);
         assert_eq!(status, 403);
 
         let wrong_type = format!(
-            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nX-Harn-Token: {}\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{{}}",
-            ctx.host, ctx.origin, ctx.token
+            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{{}}",
+            ctx.host, ctx.origin
         );
         let (status, _) = request(&core, &ctx, &wrong_type);
         assert_eq!(status, 415);
 
         let huge = format!(
-            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nX-Harn-Token: {}\r\nContent-Type: application/json\r\nContent-Length: 99999\r\n\r\n",
-            ctx.host, ctx.origin, ctx.token
+            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: 99999\r\n\r\n",
+            ctx.host, ctx.origin
         );
         let (status, _) = request(&core, &ctx, &huge);
         assert_eq!(status, 413);
@@ -1321,8 +1297,8 @@ mod tests {
             &core,
             &ctx,
             &format!(
-                "GET /api/permissions HTTP/1.1\r\nHost: {}\r\nX-Harn-Token: {}\r\n\r\n",
-                ctx.host, ctx.token
+                "GET /api/permissions HTTP/1.1\r\nHost: {}\r\n\r\n",
+                ctx.host
             ),
         );
         assert_eq!(status, 400);
@@ -1934,10 +1910,9 @@ mod tests {
         assert_eq!(status, 400);
 
         let other = format!(
-            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nX-Harn-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "POST /api/permissions HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             ctx.host,
             ctx.origin,
-            ctx.token,
             MAX_BODY + 1
         );
         let (status, _) = request(&core, &ctx, &other);

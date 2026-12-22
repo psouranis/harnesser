@@ -289,6 +289,7 @@ struct RawTool {
     ran: Option<f64>,
     completed: Option<f64>,
     tool_calls: Option<String>,
+    error: Option<String>,
 }
 
 struct Batch {
@@ -301,6 +302,48 @@ struct Batch {
 fn parse(text: Option<&str>) -> Value {
     text.and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or(Value::Null)
+}
+
+fn clean_error(text: &str) -> String {
+    redact::line(text).chars().take(1_000).collect()
+}
+
+fn error_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => clean_error(text),
+        Value::Object(map) => {
+            let name = map
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| map.get("_tag").and_then(Value::as_str));
+            let message = map
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| map.get("error").and_then(Value::as_str))
+                .or_else(|| {
+                    map.get("data")
+                        .and_then(|data| data.get("message"))
+                        .and_then(Value::as_str)
+                });
+            match (name, message) {
+                (Some(name), Some(message)) => clean_error(&format!("{name}: {message}")),
+                (None, Some(message)) => clean_error(message),
+                (Some(name), None) => clean_error(name),
+                (None, None) => clean_error(&value.to_string()),
+            }
+        }
+        other => clean_error(&other.to_string()),
+    }
+}
+
+fn parse_error(raw: Option<&str>) -> String {
+    let Some(raw) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return String::new();
+    };
+    let value =
+        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()));
+    error_text(&value)
 }
 
 fn build_rows(
@@ -319,6 +362,8 @@ fn build_rows(
     let input_text = usage::summary(&input);
     let owner = usage::owner_of(&raw.session_id, at, tags, parents);
     let running = status == "running";
+    let failed = status == "error";
+    let error = parse_error(raw.error.as_deref());
     let base = |sub_index: i64, kind: &str, name: String, tool: Option<String>| CallRow {
         source_rowid: raw.source_rowid,
         sub_index,
@@ -334,6 +379,7 @@ fn build_rows(
         input: input_text.clone(),
         owner: owner.clone(),
         hidden: false,
+        error: error.clone(),
     };
     let mut rows = Vec::new();
     match raw.name.as_str() {
@@ -380,6 +426,16 @@ fn build_rows(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let inner_input = entry.get("input").unwrap_or(&Value::Null);
+                let own_error = entry.get("error").map(error_text).unwrap_or_default();
+                let inner_error = if inner_status == "error" {
+                    if own_error.is_empty() && failed {
+                        error.clone()
+                    } else {
+                        own_error
+                    }
+                } else {
+                    String::new()
+                };
                 rows.push(CallRow {
                     source_rowid: raw.source_rowid,
                     sub_index: index as i64 + 1,
@@ -395,6 +451,7 @@ fn build_rows(
                     input: usage::summary(inner_input),
                     owner: owner.clone(),
                     hidden: false,
+                    error: inner_error,
                 });
             }
         }
@@ -421,7 +478,8 @@ fn read_after(
                 CASE WHEN type = 'tool' THEN data -> '$.state.input' END,
                 CASE WHEN type = 'tool' THEN data ->> '$.time.ran' END,
                 CASE WHEN type = 'tool' THEN data ->> '$.time.completed' END,
-                CASE WHEN type = 'tool' THEN data -> '$.state.metadata.toolCalls' END
+                CASE WHEN type = 'tool' THEN data -> '$.state.metadata.toolCalls' END,
+                CASE WHEN type = 'tool' THEN data -> '$.state.error' END
              FROM session_part
              WHERE rowid > ?1
              ORDER BY rowid ASC
@@ -467,6 +525,7 @@ fn read_after(
             ran: row.get(7).map_err(|_| unavailable())?,
             completed: row.get(8).map_err(|_| unavailable())?,
             tool_calls: row.get(9).map_err(|_| unavailable())?,
+            error: row.get(10).map_err(|_| unavailable())?,
         };
         if (raw.created.max(0.0) as u64) / 1000 < cutoff {
             continue;
@@ -494,7 +553,7 @@ fn read_rowid(
             "SELECT rowid, session_id, time_created, data ->> '$.name',
                 data ->> '$.state.status', data -> '$.state.input',
                 data ->> '$.time.ran', data ->> '$.time.completed',
-                data -> '$.state.metadata.toolCalls'
+                data -> '$.state.metadata.toolCalls', data -> '$.state.error'
              FROM session_part
              WHERE rowid = ?1 AND type = 'tool'",
         )
@@ -527,6 +586,7 @@ fn read_rowid(
         ran: row.get(6).map_err(|_| unavailable())?,
         completed: row.get(7).map_err(|_| unavailable())?,
         tool_calls: row.get(8).map_err(|_| unavailable())?,
+        error: row.get(9).map_err(|_| unavailable())?,
     };
     if (raw.created.max(0.0) as u64) / 1000 < cutoff {
         return Ok(Some(Vec::new()));
@@ -693,6 +753,62 @@ mod tests {
             store.usage(HARNESS, "other", from, 5, NOW).unwrap().calls,
             0
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_captures_and_redacts_failure_reasons() {
+        let (dir, state_dir, mut store, open, _first) = setup("errors");
+        let mut webfetch = call(
+            "webfetch",
+            "error",
+            serde_json::json!({"url": "docs.rs/tokio"}),
+            Some(1_000),
+            Some(1_100),
+        );
+        webfetch["state"]["error"] = serde_json::json!(
+            "QuestionRejectedError: The user rejected permission to use this tool."
+        );
+        add(&open, "s1", NOW - 4, webfetch);
+        let mut shell = call(
+            "shell",
+            "error",
+            serde_json::json!({"command": "curl"}),
+            Some(1_000),
+            Some(1_100),
+        );
+        shell["state"]["error"] = serde_json::json!("tool failed with API_TOKEN=supersecret");
+        add(&open, "s1", NOW - 3, shell);
+        add(
+            &open,
+            "s1",
+            NOW - 2,
+            call(
+                "grep",
+                "error",
+                serde_json::json!({"pattern": "todo"}),
+                Some(1_000),
+                Some(1_100),
+            ),
+        );
+        let db = dir.join("opencode.db");
+        sync_to_store(&state_dir, &db, &mut store, NOW + 20).unwrap();
+        let activity = store.latest_calls(HARNESS, "lean", NOW - DAY, 50).unwrap();
+        let webfetch = activity
+            .iter()
+            .find(|call| call.name == "webfetch")
+            .unwrap();
+        assert_eq!(webfetch.status, "error");
+        assert!(webfetch.error.contains("QuestionRejectedError"));
+        assert!(webfetch.error.contains("rejected permission"));
+        let shell = activity
+            .iter()
+            .find(|call| call.name == "shell" && call.status == "error")
+            .unwrap();
+        assert!(shell.error.contains("API_TOKEN=***"));
+        assert!(!shell.error.contains("supersecret"));
+        let grep = activity.iter().find(|call| call.name == "grep").unwrap();
+        assert_eq!(grep.error, "");
         let _ = fs::remove_dir_all(&dir);
     }
 

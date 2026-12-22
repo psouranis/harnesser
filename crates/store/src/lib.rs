@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const DAY: u64 = 86_400;
 
 const SCHEMA: &str = "
@@ -50,6 +50,7 @@ CREATE TABLE calls (
     input TEXT NOT NULL,
     owner TEXT,
     hidden INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (harness, source_rowid, sub_index)
 );
 CREATE INDEX calls_owner_at ON calls(owner, at);
@@ -57,7 +58,7 @@ CREATE INDEX calls_harness_at ON calls(harness, at);
 CREATE INDEX calls_session ON calls(harness, session_id);
 CREATE INDEX calls_running ON calls(harness, owner, at)
     WHERE status = 'running' AND tool IS NOT NULL;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 ";
 
 fn db(context: &str, err: rusqlite::Error) -> Error {
@@ -129,6 +130,7 @@ pub struct CallRow {
     pub input: String,
     pub owner: Option<String>,
     pub hidden: bool,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +185,16 @@ pub struct ActivityCall {
     pub status: String,
     pub ms: Option<u64>,
     pub session: String,
+    pub input: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCall {
+    pub at: u64,
+    pub session_id: String,
+    pub status: String,
+    pub ms: Option<u64>,
     pub input: String,
 }
 
@@ -277,6 +289,22 @@ impl Store {
             }
             conn.execute_batch("COMMIT")
                 .map_err(|err| db("commit schema init", err))?;
+        } else if version == 1 {
+            conn.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|err| db("begin schema migration", err))?;
+            let migration = conn.execute_batch(
+                "ALTER TABLE calls ADD COLUMN error TEXT NOT NULL DEFAULT '';
+                 DELETE FROM calls;
+                 DELETE FROM sessions;
+                 DELETE FROM harnesses;
+                 PRAGMA user_version = 2;",
+            );
+            if let Err(err) = migration {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(db("migrate schema", err));
+            }
+            conn.execute_batch("COMMIT")
+                .map_err(|err| db("commit schema migration", err))?;
         } else if version != SCHEMA_VERSION {
             return Err(Error::InvalidInput(format!(
                 "activity store schema version {version} is newer than this harn supports ({SCHEMA_VERSION})"
@@ -480,8 +508,8 @@ impl Store {
             let mut insert = tx
                 .prepare_cached(
                     "INSERT INTO calls(harness, source_rowid, sub_index, session_id, at, kind,
-                        name, tool, skill_id, agent_id, status, duration_ms, input, owner, hidden)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        name, tool, skill_id, agent_id, status, duration_ms, input, owner, hidden, error)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 )
                 .map_err(|err| db("prepare call insert", err))?;
             for row in rows {
@@ -507,6 +535,7 @@ impl Store {
                         row.input,
                         row.owner,
                         i64::from(row.hidden),
+                        row.error,
                     ])
                     .map_err(|err| db("insert call", err))?;
             }
@@ -782,7 +811,7 @@ impl Store {
         };
         let last = values.len();
         let sql = format!(
-            "SELECT c.at, c.kind, c.name, c.status, c.duration_ms, COALESCE(s.title, ''), c.input
+            "SELECT c.at, c.kind, c.name, c.status, c.duration_ms, COALESCE(s.title, ''), c.input, c.error
              FROM calls c
              LEFT JOIN sessions s ON s.harness = c.harness AND s.session_id = c.session_id
              WHERE c.harness = ?1 AND {filter}
@@ -803,11 +832,73 @@ impl Store {
                     ms: row.get::<_, Option<i64>>(4)?.map(to_u64),
                     session: row.get(5)?,
                     input: row.get(6)?,
+                    error: row.get(7)?,
                 })
             })
             .map_err(|err| db("read activity", err))?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|err| db("read activity", err))
+    }
+
+    /// Shell tool calls for one owner scope inside a time window, newest
+    /// first. Used by the board to cluster repeated commands.
+    pub fn shell_calls_scope(
+        &self,
+        harness: &str,
+        scope: Scope<'_>,
+        from: u64,
+        to: u64,
+        limit: usize,
+    ) -> Result<Vec<ShellCall>> {
+        let limit = limit.clamp(1, 5_000) as i64;
+        let mut values = vec![rusqlite::types::Value::Text(harness.to_string())];
+        let filter = match scope {
+            Scope::Owner(owner) => {
+                values.push(rusqlite::types::Value::Text(owner.to_string()));
+                values.push(rusqlite::types::Value::Integer(to_i64(from)));
+                values.push(rusqlite::types::Value::Integer(to_i64(to)));
+                "c.owner = ?2 AND c.at >= ?3 AND c.at <= ?4"
+            }
+            Scope::NoOwner => {
+                values.push(rusqlite::types::Value::Integer(to_i64(from)));
+                values.push(rusqlite::types::Value::Integer(to_i64(to)));
+                "c.owner IS NULL AND c.at >= ?2 AND c.at <= ?3"
+            }
+            Scope::All => {
+                values.push(rusqlite::types::Value::Integer(to_i64(from)));
+                values.push(rusqlite::types::Value::Integer(to_i64(to)));
+                "c.at >= ?2 AND c.at <= ?3"
+            }
+        };
+        values.push(rusqlite::types::Value::Integer(limit));
+        let last = values.len();
+        let sql = format!(
+            "SELECT c.at, c.session_id, c.status, c.duration_ms, c.input
+             FROM calls c
+             WHERE c.harness = ?1 AND {filter}
+               AND c.hidden = 0 AND c.kind = 'tool'
+               AND COALESCE(c.tool, c.name) IN ('shell', 'bash')
+               AND c.input <> ''
+             ORDER BY c.at DESC, c.source_rowid DESC, c.sub_index ASC
+             LIMIT ?{last}"
+        );
+        let mut query = self
+            .conn
+            .prepare(&sql)
+            .map_err(|err| db("prepare shell calls", err))?;
+        let rows = query
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(ShellCall {
+                    at: to_u64(row.get::<_, i64>(0)?),
+                    session_id: row.get(1)?,
+                    status: row.get(2)?,
+                    ms: row.get::<_, Option<i64>>(3)?.map(to_u64),
+                    input: row.get(4)?,
+                })
+            })
+            .map_err(|err| db("read shell calls", err))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|err| db("read shell calls", err))
     }
 
     /// Latest calls for one profile, newest first.
@@ -966,6 +1057,7 @@ mod tests {
             input: "redacted input".into(),
             owner: Some("lean".into()),
             hidden: false,
+            error: String::new(),
         }
     }
 
@@ -981,10 +1073,52 @@ mod tests {
         assert_eq!(second.state(HARNESS).unwrap().cursor, 0);
         drop(second);
         let conn = Connection::open(&file).unwrap();
-        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        conn.execute_batch("PRAGMA user_version = 3;").unwrap();
         drop(conn);
         let err = Store::open(&file).err().unwrap();
         assert!(matches!(err, Error::InvalidInput(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_one_store_migrates_and_rebuilds_with_error_column() {
+        let dir = std::env::temp_dir().join(format!("harn-store-migrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = path(&dir);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let conn = Connection::open(&file).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE harnesses (
+                name TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0,
+                tags_hash INTEGER NOT NULL DEFAULT 0, sessions_hash INTEGER NOT NULL DEFAULT 0,
+                last_reconcile_at INTEGER NOT NULL DEFAULT 0, last_synced_at INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT);
+             CREATE TABLE sessions (
+                harness TEXT NOT NULL, session_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', parent_id TEXT,
+                PRIMARY KEY (harness, session_id));
+             CREATE TABLE calls (
+                harness TEXT NOT NULL, source_rowid INTEGER NOT NULL, sub_index INTEGER NOT NULL,
+                session_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+                tool TEXT, skill_id TEXT, agent_id TEXT, status TEXT NOT NULL, duration_ms INTEGER,
+                input TEXT NOT NULL, owner TEXT, hidden INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (harness, source_rowid, sub_index));
+             INSERT INTO calls VALUES ('opencode', 1, 0, 's1', 10, 'tool', 'shell', 'shell',
+                NULL, NULL, 'completed', 5, 'echo hi', 'lean', 0);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&file).unwrap();
+        assert_eq!(store.latest_calls(HARNESS, "lean", 0, 10).unwrap().len(), 0);
+        let now = 1_800_000_000;
+        let mut row = call(2, 0, "s1", now - 10, "tool", "webfetch", Some("webfetch"));
+        row.status = "error".into();
+        row.error = "rejected permission".into();
+        store.replace_calls(HARNESS, &[row], Some(2), now).unwrap();
+        let calls = store.latest_calls(HARNESS, "lean", now - DAY, 10).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].error, "rejected permission");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1210,6 +1344,40 @@ mod tests {
             .contains(&"root".to_string()));
         store.prune_sessions(HARNESS).unwrap();
         assert!(store.session_ids(HARNESS).unwrap().is_empty());
+    }
+
+    #[test]
+    fn shell_calls_scope_filters_owner_tool_hidden_and_window() {
+        let mut store = Store::in_memory().unwrap();
+        let now = 1_800_000_000;
+        let mut rows = vec![
+            call(1, 0, "s1", now - 10, "tool", "shell", Some("shell")),
+            call(2, 0, "s2", now - 20, "tool", "bash", Some("bash")),
+            call(3, 0, "s3", now - 30, "tool", "read", Some("read")),
+            call(4, 0, "s4", now - 40, "tool", "shell", Some("shell")),
+            call(5, 0, "s5", now - 50, "tool", "shell", Some("shell")),
+            call(6, 0, "s6", now - 900, "tool", "shell", Some("shell")),
+        ];
+        rows[0].input = "cargo test".into();
+        rows[1].input = "git status".into();
+        rows[3].owner = Some("other".into());
+        rows[4].hidden = true;
+        rows[5].input = "too old".into();
+        store.replace_calls(HARNESS, &rows, Some(0), now).unwrap();
+        let calls = store
+            .shell_calls_scope(HARNESS, Scope::Owner("lean"), now - 100, now, 10)
+            .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].input, "cargo test");
+        assert_eq!(calls[1].input, "git status");
+        let all = store
+            .shell_calls_scope(HARNESS, Scope::All, now - 100, now, 10)
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(store
+            .shell_calls_scope(HARNESS, Scope::NoOwner, now - 100, now, 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -1272,6 +1272,7 @@ impl App<'_> {
             usage::Kind::CodeMode => "Called from JavaScript in Code Mode",
             usage::Kind::Skill => "Skill, loaded by an agent",
             usage::Kind::Agent => "Agent, started by another agent",
+            usage::Kind::Mcp => "MCP server, called directly or through Code Mode",
         };
         let whose = match self.scope {
             Scope::Profile => format!("in {}", self.profile_id),

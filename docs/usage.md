@@ -260,9 +260,12 @@ back. A skill that costs tokens and shows `0` is a candidate to turn off.
   until `s`. Plugins start as on, because they can do more than bring skills.
 - `K` on a skill keeps it out of that count, for skills you start yourself
   with `/`, which OpenCode does not record.
-- The Usage section lists tools, Code Mode calls, skills, and subagents, with
-  how many calls failed and a chart by day. `A` switches between this profile,
-  all profiles, and sessions no profile ran. `v` shows the latest calls.
+- The Usage section lists tools, MCP servers, agents (subagent launches), Code
+  Mode calls, and skills, with how many calls failed and a chart by day. `A`
+  switches between this profile, all profiles, and sessions no profile ran. `v`
+  shows the latest calls. OpenCode records which agent ran subagent work, not
+  which primary agent ran ordinary calls; MCP server counts include direct
+  calls and calls made through Code Mode.
 
 Counting starts with the first session a profile runs after this version, so
 a new profile shows no numbers at first. Older history, and sessions started
@@ -295,41 +298,86 @@ harn usage webfetch                  # the latest 50 calls of one tool, skill or
 
 `harn board` starts a local dashboard in your browser with the TUI's controls:
 profile management, assets, settings, permissions, usage pruning, overlay
-assets, prompt views, background jobs and an in-browser editor.
+assets, prompt views, background jobs and an in-browser editor. Its styles and
+DM Sans / JetBrains Mono fonts are embedded (SIL OFL, see `docs/fonts/`), so it
+makes no external requests.
 
-- **Overview:** prompt split, unused share, live and recent calls, agents,
-  latest function calls with a stacked time graph, and the call table.
+![harn board overview](screenshots/board-overview.png)
+
+![Usage & Activity with frequent shell commands](screenshots/board-activity.png)
+
+![Breakdown tabs and the collapsible trim alert](screenshots/board-breakdown.png)
+
+![Changes with category filters and revert actions](screenshots/board-changes.png)
+
+![Drafting an overlay command from a shell cluster](screenshots/board-command.png)
+
+- **Overview:** prompt cost with the full token split, calls, failures, active
+  days, live calls, recent sessions, and latest calls with a stacked time
+  graph and table toggled between functions, agents and MCP calls. When
+  nothing is running, **Running now** collapses to a slim live-status line.
+  Profiles live in the sidebar under **Profiles**, with views divided into
+  **Workspace** and **Configure**; the needs-attention warning sits in the
+  header where the profile picker used to be. Agent toggles live in Assets.
 - **Assets:** every agent, command, skill, plugin, MCP server and tool in one
   profile. Toggle anything on or off, inspect its description, source and
   30-day usage, edit a file-backed source, pin or unpin a plugin, and remove
   plugins, MCP servers or profile overlay assets (a backup is kept). Shared
   overlay MCP definitions in `mcp.json` stay in the terminal editor.
-- **Activity:** a daily calls carpet and filterable, searchable function calls.
+- **Usage & Activity:** one combined view with the profile/scope selector
+  (this profile, all profiles, no profile), a compact call/session/failure
+  summary strip, the daily activity carpet, **Frequent shell commands**,
+  filterable/searchable function calls, and a **Breakdown** card with tabs for
+  tools, MCP servers, agents, and Code Mode/skills. **Frequent shell commands**
+  groups recorded shell tool calls by command head (for example `cargo test`,
+  `git status`, `npm run build`), showing runs, failures, sessions, last use
+  and sample variants. **Draft command…** opens an editable profile overlay
+  command prefilled from the cluster; saving writes `commands/<name>.md`
+  through the guarded overlay API and applies the profile, and nothing is
+  executed by the board. Commands are already redacted, never guessed, and
+  only the latest 5,000 shell calls are sampled. The trim/pruning alert is
+  collapsible and stays closed when there is nothing to trim, open when there
+  are candidates or it is firing. Failed calls show the error message OpenCode
+  recorded (redacted), along with a plain category such as permission/denial,
+  timeout or tool error; failed counts jump to those failed calls. When
+  OpenCode recorded no error message, the detail says so instead of guessing.
 - **Prompt:** the measured prompt breakdown and the instruction and config
-  files behind it. Measure with one live turn, verify with one live turn,
-  read the latest session's base or assembled prompt with paths shortened and
-  secret-looking text blocked, and view prompt files read-only with secrets
-  masked or blocked. Prompt files are readable only inside harn's own folders
-  and fixed AGENTS/CLAUDE instruction files; other configured paths stay
-  terminal-only. Assets also expose an agent's exact captured prompt and the
-  text a plugin adds to the prompt.
-- **Usage:** switch between this profile, all profiles, and sessions no
-  profile ran; turn off unused skills, MCP servers and plugins; mark skills
-  you start yourself with `/` as kept, and set the pruning alert threshold.
+  files behind it. Click a prompt part to open it: instruction parts open
+  their file with View / Edit when it is readable, built-in parts (base
+  prompt, model identity, date, environment, Code Mode) explain what OpenCode
+  supplies and link to the settings or tools that change them, and generated
+  parts list the enabled MCP servers, skills, tools and plugins with a
+  shortcut to Assets. Instruction files in
+  harn's catalog or this profile's overlay can be edited in the browser
+  editor; the profile JSON opens in the profile editor; other prompt files
+  are viewable read-only with secrets masked or blocked and paths outside
+  harn's folders stay terminal-only. Measure and verify with one live turn,
+  and read the latest session's base or assembled prompt with paths shortened
+  and secret-looking text blocked. Assets also expose an agent's exact
+  captured prompt and the text a plugin adds to the prompt.
 - **Policies:** edit profile permission rules and see each action's inherited
   default from the overlay or catalog. Click Cycle on an action to change its
   wildcard rule between allow, ask, deny and inherit.
+- **Changes:** everything customized in the profile compared with defaults and
+  the catalog — disabled assets, setting overrides, permission rules, kept
+  skills and the alert threshold, overlay assets, pinned plugins and a folder
+  link. Category chips filter the list. Every row can be reverted in place
+  (re-enable, reset override, remove rule, unkeep, reset alert, remove overlay
+  asset, unpin or unlink), keeping backups where harn normally does, and the
+  profile is applied immediately.
 - **Settings:** profile and per-agent overrides with provenance from the
   profile, overlay, catalog or agent file. Toggle booleans, cycle choices,
   edit or add dotted keys and remove overrides. Values that look like secrets
   stay hidden and cannot be saved from the browser.
-- **Overlay:** list profile-only assets, edit their text files, install new
-  assets as background jobs, update recorded sources and remove them with a
-  backup. The browser installs git/npm plugin specs, inline JSON MCP
-  definitions, or catalog copies; local file paths are not accepted as
-  install sources. An inline MCP definition is saved as normal profile MCP
-  config and its command runs as your user when OpenCode connects. MCP
-  servers share `mcp.json`, so edit that file in a terminal.
+- **Overlay:** list profile-only assets with kind chips and a filter, edit
+  their text files, update recorded sources and remove them with a backup. The
+  **Install asset…** button opens a compact form (kind, source, optional name,
+  catalog copy / replace) and **Terminal commands** shows the matching CLI. The
+  browser installs git/npm plugin specs, inline JSON MCP definitions, or
+  catalog copies; local file paths are not accepted as install sources. An
+  inline MCP definition is saved as normal profile MCP config and its command
+  runs as your user when OpenCode connects. MCP servers share `mcp.json`, so
+  edit that file in a terminal.
 - **Profile menu:** clone, rename and delete (delete and rename require
   OpenCode closed for that profile), run doctor, link or unlink the folder
   `harn board` was started from, edit the profile JSON, and copy `harn` or
@@ -343,12 +391,17 @@ assets, prompt views, background jobs and an in-browser editor.
   blocked with a note to use a terminal editor. Secret detection is best
   effort; do not edit secrets through a browser.
 
-Press `/` or use Find to search profiles, views, actions, assets, settings,
-policies, overlay entries and prompt files. Assets, Activity, Policies,
-Settings and Overlay have per-view filters; the Assets filter searches across
-all kinds. Keyboard shortcuts are `1`-`8` for views, `r` for refresh, `t` for
-the theme, `/` for Find, `?` for help and `Esc` to close a modal. Auto-refresh
-pauses while a modal is open, a job is running, or you are typing.
+Press `/` or use the sidebar **Search everything** button to search profiles,
+views, actions, assets, settings, policies, overlay entries and prompt files.
+Assets, Activity, Changes, Policies, Settings and Overlay have per-view
+filters; the Assets filter searches across all kinds, and Settings has group
+tabs plus its own search box. Keyboard shortcuts are `1`-`8` for views (Overview, Assets,
+Usage & Activity, Prompt, Changes, Policies, Settings, Overlay), `r` for
+refresh, `t` for the theme, `/` for Find, `?` for help, `Esc` to close a modal,
+and `Backspace` (or Alt+Left, the mouse Back button or the Back button) to
+return to the previous view, profile, filter or close a modal without reloading
+the page. Auto-refresh pauses while a modal is open, a job is running, or you
+are typing.
 
 Measure, verify, agent prompt capture, plugin prompt text and overlay
 install/update run as background jobs, one at a time, while the board keeps
@@ -362,14 +415,17 @@ Copy their commands from Run or Profile. Local overlay installs, launching
 OpenCode and opening the TUI stay in the terminal with `harn install`,
 `harn launch`, `harn` or `harn overlay`.
 
-The board listens only on `127.0.0.1` and prints a URL with a per-run token in
-the fragment. Anyone with that URL can read the dashboard and change profiles
-while it runs; Ctrl-C stops it. It listens on port `3000` by default; `--port <n>`
-picks another port and `--port 0` picks any free port. The URL with its token is
-printed in the terminal; harn does not hand the token to a browser process for you.
+The board listens only on `127.0.0.1` and prints `http://127.0.0.1:3000/` in the
+terminal; Ctrl-C stops it. It listens on port `3000` by default; `--port <n>`
+picks another port and `--port 0` picks any free port. The board checks the Host
+header and requires same-origin JSON writes, but any local process or browser
+tab that can reach `127.0.0.1` can use it while it runs. There is no token in
+the URL.
 
 OpenCode does not record which permission rule matched, blocked attempts, or
-which primary agent ran a call. The dashboard shows only what is recorded:
+which primary agent ran a call. Failed calls may carry the error text OpenCode
+recorded; when that text is missing the board says the reason is not recorded.
+The dashboard shows only what is recorded:
 recent calls, failures, subagent launches, and live calls only when OpenCode
 marks a call `running`. A browser edit during an unsaved TUI change can still
 be overwritten when that TUI draft is saved.
@@ -542,7 +598,7 @@ interactive.
 | `harn apply <id> [--live] [--stdin-json]` | generate a profile's config directory |
 | `harn launch [id] [dir] [-- args]` | apply and launch OpenCode with a profile, by default the folder's own |
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
-| `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | what agents used, the latest calls of one thing, or a profile's pruning alert |
+| `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | tools, MCP servers, agents, skills and Code Mode calls, the latest calls of one thing, or a profile's pruning alert |
 | `harn board [--port <n>]` | open the local browser dashboard for agents, calls and permission rules |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |

@@ -47,6 +47,17 @@ finds anything, and `?` lists the keys.
 | ![Tool calls, failures, and a chart by day](docs/screenshots/usage.png) | ![Turning off skills no agent used](docs/screenshots/trim.png) |
 | ![Finding an asset or a command](docs/screenshots/find.png) | ![A light theme](docs/screenshots/light.png) |
 
+The browser board shows the same profiles in a local dashboard, including
+revertible changes and shell-command clusters you can turn into overlay
+commands:
+
+![harn board overview](docs/screenshots/board-overview.png)
+
+| | |
+|---|---|
+| ![Usage and Activity with frequent shell command clusters](docs/screenshots/board-activity.png) | ![Breakdown tabs and collapsible trim alert](docs/screenshots/board-breakdown.png) |
+| ![Changes with category filters and revert actions](docs/screenshots/board-changes.png) | ![Drafting an overlay command from a shell cluster](docs/screenshots/board-command.png) |
+
 Profiles are plain JSON in `profiles/<id>.json`; everything installed is
 enabled unless listed under `disabled`:
 

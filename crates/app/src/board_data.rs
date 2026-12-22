@@ -7,7 +7,9 @@ use harnesser_core::domain::{
 };
 use harnesser_core::ports::{ApplyMode, ApplyReport};
 use harnesser_core::OverlayKind;
-use harnesser_core::{folders, util, validate_id, Core, Error, LockGuard, Result};
+use harnesser_core::{
+    folders, util, validate_id, Core, Error, LockGuard, OverlayEntry, OverlayOrigin, Result,
+};
 use harnesser_opencode::{
     activity, context, estimate, overlay, packages, preview, prompt, prune, sources, tags, usage,
     verify,
@@ -24,6 +26,9 @@ pub const MAX_RESOURCE: usize = 256;
 pub const MAX_ACTION: usize = 64;
 pub const MAX_EDITOR_BYTES: usize = 256 * 1024;
 pub const MAX_INSTALL_SOURCE: usize = 64 * 1024;
+const SHELL_COMMAND_LIMIT: usize = 5_000;
+const SHELL_CLUSTER_LIMIT: usize = 6;
+const MAX_COMMAND_DESCRIPTION: usize = 200;
 
 /// Replace filesystem path prefixes that could expose the local home layout,
 /// and redact absolute path tokens in warning/doctor text.
@@ -178,6 +183,20 @@ fn counts_json(map: &BTreeMap<String, usage::Count>) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn merge_usage(
+    ids: Vec<String>,
+    observed: &BTreeMap<String, usage::Count>,
+) -> BTreeMap<String, usage::Count> {
+    let mut map = BTreeMap::new();
+    for id in ids {
+        map.insert(id, usage::Count::default());
+    }
+    for (id, count) in observed {
+        map.insert(id.clone(), count.clone());
+    }
+    map
 }
 
 fn daily_totals(usage: &usage::Usage) -> Vec<u32> {
@@ -391,6 +410,16 @@ pub fn snapshot(core: &Core, id: &str, days: u64, now: u64) -> Result<Value> {
     let (usage_json, activity, live) = match view {
         Some(view) => {
             let failed: u64 = view.counts.tools.values().map(|count| count.failed).sum();
+            let agent_ids: Vec<String> = inventory
+                .of_kind(ItemKind::Agent)
+                .map(|item| item.id.clone())
+                .collect();
+            let agent_usage = merge_usage(agent_ids, &view.counts.agents);
+            let mcp_ids: Vec<String> = inventory
+                .of_kind(ItemKind::Mcp)
+                .map(|item| item.id.clone())
+                .collect();
+            let mcps = view.counts.mcps(&mcp_ids);
             let usage_json = json!({
                 "available": true,
                 "days": view.counts.days,
@@ -402,6 +431,8 @@ pub fn snapshot(core: &Core, id: &str, days: u64, now: u64) -> Result<Value> {
                 "code_mode": counts_json(&view.counts.code_mode),
                 "skills": counts_json(&view.counts.skills),
                 "agents": counts_json(&view.counts.agents),
+                "agent_usage": counts_json(&agent_usage),
+                "mcps": counts_json(&mcps),
             });
             (usage_json, view.activity, view.live)
         }
@@ -418,6 +449,8 @@ pub fn snapshot(core: &Core, id: &str, days: u64, now: u64) -> Result<Value> {
                 "code_mode": [],
                 "skills": [],
                 "agents": [],
+                "agent_usage": [],
+                "mcps": [],
             }),
             json!([]),
             json!([]),
@@ -998,12 +1031,24 @@ pub fn toggle_item(
     let kind = parse_item_kind(kind)?;
     validate_item_id(id)?;
     let inventory = core.inventory_for(profile)?;
-    let item = inventory
-        .find(kind, id)
-        .cloned()
-        .ok_or_else(|| Error::InvalidInput(format!("unknown {}: {id}", kind.singular())))?;
+    let item = inventory.find(kind, id).cloned();
+    if item.is_none() && disabled {
+        return Err(Error::InvalidInput(format!(
+            "unknown {}: {id}",
+            kind.singular()
+        )));
+    }
     let report = core.edit_profile(profile, revision, |saved| {
-        saved.set_item_disabled(&item, disabled);
+        if let Some(item) = &item {
+            saved.set_item_disabled(item, disabled);
+        } else if saved.disabled.get(kind).contains(id) {
+            saved.disabled.set(kind, id, false);
+        } else {
+            return Err(Error::Conflict(format!(
+                "{} {id} is not disabled",
+                kind.singular()
+            )));
+        }
         Ok(())
     })?;
     Ok(json!({
@@ -1369,6 +1414,20 @@ fn editor_target(
                 .ok_or_else(|| Error::InvalidInput("no editable source for this item".into()))?;
             Ok((path, format!("{}: {}", kind.singular(), item.id), revision))
         }
+        "prompt" => {
+            let (_, revision) = core.profile_with_revision(profile)?;
+            let key = id.ok_or_else(|| Error::InvalidInput("missing prompt file key".into()))?;
+            let file = prompt_file_by_key(core, profile, key)
+                .ok_or_else(|| Error::InvalidInput("unknown prompt file".into()))?;
+            if prompt_file_edit_target(core, profile, &file) != Some("prompt") {
+                return Err(Error::InvalidInput(
+                    "this prompt file is read-only here".into(),
+                ));
+            }
+            let path = fs::canonicalize(&file.path)
+                .map_err(|err| Error::io("read prompt file path", err))?;
+            Ok((path, format!("{} · {}", file.name, file.note), revision))
+        }
         _ => Err(Error::InvalidInput("unknown editor target".into())),
     }
 }
@@ -1462,7 +1521,7 @@ pub fn editor_save(
                 Ok(())
             })?
         }
-        "overlay" | "asset" => {
+        "overlay" | "asset" | "prompt" => {
             let report = {
                 let _lock = LockGuard::acquire(&core.roots().lock_dir(), profile)?;
                 let (_, current) = core.profile_with_revision(profile)?;
@@ -1512,6 +1571,141 @@ pub fn editor_save(
         "revision": core.profile_with_revision(profile)?.1,
         "applied": apply_mode(core, profile)?,
         "warnings": warning_messages(&report),
+    }))
+}
+
+/// Current profile customizations relative to defaults and the catalog.
+pub fn changes_view(core: &Core, profile: &str) -> Result<Value> {
+    let (saved, revision) = core.profile_with_revision(profile)?;
+    let inventory = core.inventory_for(profile)?;
+    let overlay_config = harnesser_tui::read_configs(&core.roots().overlay_dir(profile));
+    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+
+    let mut disabled = Vec::new();
+    for kind in ItemKind::ALL {
+        for id in saved.disabled.get(kind) {
+            let item = inventory.find(kind, id);
+            disabled.push(json!({
+                "kind": kind.key(),
+                "kind_label": kind.label(),
+                "id": id,
+                "name": item.map(|item| item.name.clone()).unwrap_or_else(|| id.clone()),
+                "description": item.map(|item| item.description.clone()).unwrap_or_default(),
+            }));
+        }
+    }
+
+    let setting_kind = |values: harnesser_tui::Values| match values {
+        harnesser_tui::Values::Bool(_) => "bool",
+        harnesser_tui::Values::Choice(_) => "choice",
+        harnesser_tui::Values::Free => "free",
+    };
+    let mut settings = Vec::new();
+    for row in harnesser_tui::settings_for(&saved, &overlay_config, &catalog_config) {
+        if row.own.is_none() {
+            continue;
+        }
+        let (own, hidden) = safe_setting_value(&row.key, row.own.as_ref());
+        settings.push(json!({
+            "scope": "profile",
+            "agent": null,
+            "key": row.key,
+            "label": row.label,
+            "about": row.about,
+            "group": setting_group(harnesser_tui::SETTINGS, &row.key),
+            "kind": setting_kind(row.values),
+            "value": own,
+            "hidden": hidden,
+        }));
+    }
+    for agent in saved.agents.keys() {
+        for row in harnesser_tui::agent_settings_for(
+            &saved,
+            &inventory,
+            &overlay_config,
+            &catalog_config,
+            agent,
+        ) {
+            if row.own.is_none() {
+                continue;
+            }
+            let (own, hidden) = safe_setting_value(&row.key, row.own.as_ref());
+            settings.push(json!({
+                "scope": "agent",
+                "agent": agent,
+                "key": row.key,
+                "label": row.label,
+                "about": row.about,
+                "group": setting_group(harnesser_tui::AGENT_SETTINGS, &row.key),
+                "kind": setting_kind(row.values),
+                "value": own,
+                "hidden": hidden,
+            }));
+        }
+    }
+
+    let permissions: Vec<Value> = saved
+        .permissions
+        .iter()
+        .map(|rule| {
+            json!({
+                "action": rule.action,
+                "action_label": harnesser_tui::action_label(&rule.action),
+                "resource": rule.resource,
+                "effect": rule.effect.label(),
+            })
+        })
+        .collect();
+    let keep: Vec<&String> = saved.usage.keep.iter().collect();
+    let overlay_items: Vec<Value> = overlay::list(core, profile)?
+        .into_iter()
+        .map(|item| {
+            json!({
+                "kind": item.entry.kind.key(),
+                "kind_label": item.entry.kind.label(),
+                "id": item.entry.id,
+                "origin": item.entry.source.label(),
+                "version": item.entry.version,
+                "exists": item.exists,
+            })
+        })
+        .collect();
+    let pins: Vec<Value> = saved
+        .plugins
+        .iter()
+        .map(|pin| {
+            json!({
+                "name": pin.name,
+                "spec": pin.spec,
+                "version": pin.version,
+            })
+        })
+        .collect();
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let folder_linked = folders::find(&core.roots().config_dir, &here)?
+        .map(|(_, id)| id == profile)
+        .unwrap_or(false);
+    let total = disabled.len()
+        + settings.len()
+        + permissions.len()
+        + keep.len()
+        + usize::from(saved.usage.alert_percent.is_some())
+        + overlay_items.len()
+        + pins.len()
+        + usize::from(folder_linked);
+    Ok(json!({
+        "profile": profile,
+        "revision": revision,
+        "disabled": disabled,
+        "settings": settings,
+        "permissions": permissions,
+        "keep": keep,
+        "alert_percent": saved.usage.alert_percent,
+        "default_alert_percent": harnesser_core::UsagePrefs::DEFAULT_PERCENT,
+        "overlay": overlay_items,
+        "pins": pins,
+        "folder_linked": folder_linked,
+        "total": total,
     }))
 }
 
@@ -1633,6 +1827,407 @@ pub fn folder_link_action(
     }))
 }
 
+fn finish_shell_token(token: &mut String, has: &mut bool, tokens: &mut Vec<String>) {
+    if *has {
+        tokens.push(std::mem::take(token));
+        *has = false;
+    }
+}
+
+fn finish_shell_segment(tokens: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
+    if !tokens.is_empty() {
+        segments.push(std::mem::take(tokens));
+    }
+}
+
+/// Split a shell command into simple word segments. This is only for
+/// grouping recorded commands, never executed.
+fn shell_segments(input: &str) -> Vec<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut has = false;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if escape {
+            token.push(ch);
+            has = true;
+            escape = false;
+            continue;
+        }
+        if quote == Some('\'') {
+            if ch == '\'' {
+                quote = None;
+            } else {
+                token.push(ch);
+            }
+            has = true;
+            continue;
+        }
+        if quote == Some('"') {
+            if ch == '"' {
+                quote = None;
+            } else if ch == '\\' {
+                escape = true;
+            } else {
+                token.push(ch);
+            }
+            has = true;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escape = true;
+                has = true;
+            }
+            '\'' | '"' => {
+                quote = Some(ch);
+                has = true;
+            }
+            ';' | '\n' | '\r' | '&' | '|' => {
+                if matches!(ch, '&' | '|') && chars.peek() == Some(&ch) {
+                    chars.next();
+                }
+                finish_shell_token(&mut token, &mut has, &mut tokens);
+                finish_shell_segment(&mut tokens, &mut segments);
+            }
+            ch if ch.is_whitespace() => {
+                finish_shell_token(&mut token, &mut has, &mut tokens);
+            }
+            _ => {
+                token.push(ch);
+                has = true;
+            }
+        }
+    }
+    finish_shell_token(&mut token, &mut has, &mut tokens);
+    finish_shell_segment(&mut tokens, &mut segments);
+    segments
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((key, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn shell_command_words(input: &str) -> Vec<String> {
+    let segments = shell_segments(input);
+    let is_preamble = |token: &str| {
+        matches!(
+            token.rsplit('/').next().unwrap_or(token),
+            "cd" | "pushd" | "popd" | "export" | "set" | "source" | "." | "ulimit" | "umask"
+        )
+    };
+    let mut tokens = segments
+        .iter()
+        .find(|segment| segment.first().is_some_and(|token| !is_preamble(token)))
+        .or_else(|| segments.first())
+        .cloned()
+        .unwrap_or_default();
+    while tokens.first().is_some_and(|first| {
+        is_env_assignment(first)
+            || matches!(
+                first.as_str(),
+                "sudo" | "env" | "command" | "time" | "nohup" | "nice"
+            )
+    }) {
+        tokens.remove(0);
+    }
+    tokens
+}
+
+fn shell_word(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('-')
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+}
+
+/// Group heading for one shell command: executable plus a known subcommand.
+fn shell_cluster_key(input: &str) -> String {
+    let tokens = shell_command_words(input);
+    let Some(first) = tokens.first() else {
+        return String::new();
+    };
+    let executable = first.rsplit('/').next().unwrap_or(first);
+    if executable.is_empty() {
+        return String::new();
+    }
+    let mut words = vec![executable.to_string()];
+    let second = tokens.get(1).filter(|token| shell_word(token));
+    match executable {
+        "cargo" | "git" | "rustup" | "kubectl" | "helm" | "terraform" | "go" | "gh" | "harn"
+        | "nix" | "systemctl" | "just" | "make" | "opencode" => {
+            if let Some(second) = second {
+                words.push(second.clone());
+            }
+        }
+        "docker" | "podman" => {
+            if let Some(second) = second {
+                words.push(second.clone());
+                if second == "compose" {
+                    if let Some(third) = tokens.get(2).filter(|token| shell_word(token)) {
+                        words.push(third.clone());
+                    }
+                }
+            }
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            if let Some(second) = second {
+                words.push(second.clone());
+                if matches!(second.as_str(), "run" | "exec" | "dlx") {
+                    if let Some(third) = tokens.get(2).filter(|token| shell_word(token)) {
+                        words.push(third.clone());
+                    }
+                }
+            }
+        }
+        "uv" => {
+            if let Some(second) = second {
+                words.push(second.clone());
+                if second == "run" {
+                    if let Some(third) = tokens.get(2).filter(|token| shell_word(token)) {
+                        words.push(third.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    words.join(" ")
+}
+
+fn collapse_command_text(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn shell_commands_json(calls: &[activity_store::ShellCall]) -> Value {
+    #[derive(Default)]
+    struct Acc {
+        runs: u64,
+        failed: u64,
+        last: u64,
+        sessions: BTreeSet<String>,
+        variants: BTreeMap<String, u64>,
+    }
+    let mut clusters: BTreeMap<String, Acc> = BTreeMap::new();
+    for call in calls {
+        let command = collapse_command_text(&call.input);
+        if command.is_empty() {
+            continue;
+        }
+        let key = shell_cluster_key(&command);
+        if key.is_empty() {
+            continue;
+        }
+        let acc = clusters.entry(key).or_default();
+        acc.runs += 1;
+        if call.status == "error" {
+            acc.failed += 1;
+        }
+        acc.last = acc.last.max(call.at);
+        if !call.session_id.is_empty() {
+            acc.sessions.insert(call.session_id.clone());
+        }
+        *acc.variants.entry(command).or_insert(0) += 1;
+    }
+    let total = clusters.len();
+    let mut ordered: Vec<(String, Acc)> = clusters.into_iter().collect();
+    ordered.sort_by(|(key_a, a), (key_b, b)| {
+        b.runs
+            .cmp(&a.runs)
+            .then_with(|| b.last.cmp(&a.last))
+            .then_with(|| key_a.cmp(key_b))
+    });
+    let clusters: Vec<Value> = ordered
+        .into_iter()
+        .take(SHELL_CLUSTER_LIMIT)
+        .map(|(key, acc)| {
+            let sessions = acc.sessions.len();
+            let failed = acc.failed;
+            let runs = acc.runs;
+            let last = acc.last;
+            let variants = acc.variants.len();
+            let mut exact: Vec<(String, u64)> = acc.variants.into_iter().collect();
+            exact.sort_by(|(cmd_a, runs_a), (cmd_b, runs_b)| {
+                runs_b.cmp(runs_a).then_with(|| cmd_a.cmp(cmd_b))
+            });
+            let top = exact
+                .first()
+                .map(|(command, _)| command.clone())
+                .unwrap_or_else(|| key.clone());
+            let samples: Vec<Value> = exact
+                .into_iter()
+                .take(3)
+                .map(|(command, runs)| json!({"command": command, "runs": runs}))
+                .collect();
+            json!({
+                "key": key,
+                "runs": runs,
+                "failed": failed,
+                "sessions": sessions,
+                "last": last,
+                "variants": variants,
+                "top": top,
+                "samples": samples,
+            })
+        })
+        .collect();
+    json!({
+        "analyzed": calls.len(),
+        "truncated": calls.len() >= SHELL_COMMAND_LIMIT,
+        "clusters_total": total,
+        "clusters": clusters,
+    })
+}
+
+fn validate_command_name(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'));
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "command name must be 1 to 64 lowercase letters, digits, '-' or '_'".into(),
+        ))
+    }
+}
+
+/// Save a drafted OpenCode command as a new profile overlay asset.
+pub fn create_command(
+    core: &Core,
+    profile: &str,
+    revision: u64,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> Result<Value> {
+    validate_id(profile)?;
+    core.profile(profile)?;
+    let name = name.trim();
+    validate_command_name(name)?;
+    let description = description.trim();
+    if description.is_empty()
+        || description.len() > MAX_COMMAND_DESCRIPTION
+        || description.chars().any(char::is_control)
+    {
+        return Err(Error::InvalidInput(format!(
+            "command description must be 1 to {MAX_COMMAND_DESCRIPTION} characters on one line"
+        )));
+    }
+    if body.len() > MAX_EDITOR_BYTES {
+        return Err(Error::InvalidInput(
+            "command body is too large for the browser editor".into(),
+        ));
+    }
+    if body.as_bytes().contains(&0) {
+        return Err(Error::InvalidInput(
+            "binary commands cannot be saved here".into(),
+        ));
+    }
+    let body = body.trim_end();
+    if body.trim().is_empty() {
+        return Err(Error::InvalidInput("command body is empty".into()));
+    }
+    let quoted_description = serde_json::to_string(description)
+        .map_err(|err| Error::InvalidInput(format!("invalid description: {err}")))?;
+    let content = format!("---\ndescription: {quoted_description}\n---\n{body}\n");
+    if text_has_secret(Path::new("command.md"), &content) {
+        return Err(Error::InvalidInput(
+            "this command may contain a secret; edit it in your terminal editor".into(),
+        ));
+    }
+    let inventory = core.inventory_for(profile)?;
+    if inventory.find(ItemKind::Command, name).is_some() {
+        return Err(Error::InvalidInput(format!(
+            "command {name} already exists; choose another name"
+        )));
+    }
+    let dir = core.roots().overlay_dir(profile);
+    let target = dir.join("commands").join(format!("{name}.md"));
+    {
+        let _lock = LockGuard::acquire(&core.roots().lock_dir(), profile)?;
+        let (_, current) = core.profile_with_revision(profile)?;
+        if current != revision {
+            return Err(Error::Conflict(format!(
+                "profile {profile} changed since it was read"
+            )));
+        }
+        if target.exists()
+            || core
+                .inventory_for(profile)?
+                .find(ItemKind::Command, name)
+                .is_some()
+        {
+            return Err(Error::Conflict(format!(
+                "command {name} already exists; choose another name"
+            )));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| Error::io(format!("create {}", parent.display()), err))?;
+        }
+        util::atomic_write(&target, content.as_bytes(), 0o644)?;
+        let store = core.overlay_store();
+        let mut manifest = store.load(profile)?;
+        manifest.upsert(OverlayEntry {
+            kind: OverlayKind::Command,
+            id: name.to_string(),
+            source: OverlayOrigin::Local,
+            spec: String::new(),
+            version: "local".to_string(),
+            hash: hash_hex(content.as_bytes()),
+            installed_at: util::now_unix(),
+            shadows_catalog: false,
+        });
+        if let Err(err) = store.save(profile, &manifest) {
+            let _ = fs::remove_file(&target);
+            return Err(err);
+        }
+    }
+    let applied = apply_mode(core, profile)?;
+    let report = core.apply(
+        profile,
+        None,
+        if applied == "live" {
+            ApplyMode::Live
+        } else {
+            ApplyMode::Full
+        },
+    )?;
+    let warnings: Vec<String> = report
+        .warnings
+        .iter()
+        .map(|warning| redact_paths(&warning.message))
+        .collect();
+    Ok(json!({
+        "revision": core.profile_with_revision(profile)?.1,
+        "applied": applied,
+        "warnings": warnings,
+        "command": {
+            "id": name,
+            "description": description,
+            "file": format!("commands/{name}.md"),
+        },
+    }))
+}
+
 /// Usage for a profile, all profiles, or sessions without a profile, plus
 /// (for one profile) the trim list and alert.
 pub fn usage_view(core: &Core, profile: &str, scope: &str, days: u64) -> Result<Value> {
@@ -1652,9 +2247,9 @@ pub fn usage_view_at(
     let tags = tags::load(&core.roots().state_dir);
     let state_dir = &core.roots().state_dir;
     let opened = (|| -> Result<(
-        activity_store::Store,
         usage::Usage,
         Value,
+        Vec<activity_store::ShellCall>,
         Option<(usage::ProfileUsage, prune::Prune)>,
     )> {
         let mut store = activity_store::Store::open(&activity_store::path(state_dir))?;
@@ -1682,6 +2277,13 @@ pub fn usage_view_at(
             since,
             100,
         )?)?;
+        let shell_calls = store.shell_calls_scope(
+            activity::HARNESS,
+            scope_enum,
+            since,
+            now,
+            SHELL_COMMAND_LIMIT,
+        )?;
         let trim = if scope == "profile" {
             let inventory = core.inventory_for(profile)?;
             if let Some(first) = tags.first(profile) {
@@ -1725,11 +2327,11 @@ pub fn usage_view_at(
         } else {
             None
         };
-        Ok((store, counts, recent, trim))
+        Ok((counts, recent, shell_calls, trim))
     })();
     let keep: Vec<&String> = saved.usage.keep.iter().collect();
     match opened {
-        Ok((_, counts, recent, trim)) => {
+        Ok((counts, recent, shell_calls, trim)) => {
             let failed: u64 = counts.tools.values().map(|count| count.failed).sum();
             let alert = trim.map(|(_, found)| {
                 json!({
@@ -1752,6 +2354,15 @@ pub fn usage_view_at(
                     }).collect::<Vec<_>>(),
                 })
             });
+            let scope_profile = if scope == "profile" {
+                Some(profile)
+            } else {
+                None
+            };
+            let agent_ids = usage::inventory_ids(core, scope_profile, ItemKind::Agent)?;
+            let agent_usage = merge_usage(agent_ids, &counts.agents);
+            let mcp_ids = usage::inventory_ids(core, scope_profile, ItemKind::Mcp)?;
+            let mcps = counts.mcps(&mcp_ids);
             Ok(json!({
                 "available": true,
                 "scope": scope,
@@ -1764,7 +2375,10 @@ pub fn usage_view_at(
                 "code_mode": counts_json(&counts.code_mode),
                 "skills": counts_json(&counts.skills),
                 "agents": counts_json(&counts.agents),
+                "agent_usage": counts_json(&agent_usage),
+                "mcps": counts_json(&mcps),
                 "recent": recent,
+                "shell_commands": shell_commands_json(&shell_calls),
                 "alert": alert,
                 "keep": keep,
                 "threshold": saved.usage.threshold(),
@@ -1784,7 +2398,15 @@ pub fn usage_view_at(
             "code_mode": [],
             "skills": [],
             "agents": [],
+            "agent_usage": [],
+            "mcps": [],
             "recent": [],
+            "shell_commands": {
+                "analyzed": 0,
+                "truncated": false,
+                "clusters_total": 0,
+                "clusters": [],
+            },
             "alert": Value::Null,
             "keep": keep,
             "threshold": saved.usage.threshold(),
@@ -1800,12 +2422,18 @@ pub fn keep_skill(
     skill: &str,
     keep: bool,
 ) -> Result<Value> {
-    inventory_item(core, profile, ItemKind::Skill, skill)?;
+    let exists = core
+        .inventory_for(profile)?
+        .find(ItemKind::Skill, skill)
+        .is_some();
+    if keep && !exists {
+        return Err(Error::InvalidInput(format!("unknown skill: {skill}")));
+    }
     let report = core.edit_profile(profile, revision, |saved| {
         if keep {
             saved.usage.keep.insert(skill.to_string());
-        } else {
-            saved.usage.keep.remove(skill);
+        } else if !saved.usage.keep.remove(skill) {
+            return Err(Error::Conflict(format!("skill {skill} is not kept")));
         }
         Ok(())
     })?;
@@ -1919,6 +2547,121 @@ fn prompt_file_key(file: &harnesser_tui::FileRow) -> String {
     hash_hex(&bytes)
 }
 
+fn prompt_file_by_key(core: &Core, profile: &str, key: &str) -> Option<harnesser_tui::FileRow> {
+    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
+    harnesser_tui::prompt_files(core, profile, &catalog_config)
+        .into_iter()
+        .find(|file| prompt_file_key(file) == key)
+}
+
+fn prompt_file_edit_target(
+    core: &Core,
+    profile: &str,
+    file: &harnesser_tui::FileRow,
+) -> Option<&'static str> {
+    let canonical = fs::canonicalize(&file.path).ok()?;
+    let profile_path = core.roots().profiles_dir.join(format!("{profile}.json"));
+    if let Ok(profile_canonical) = fs::canonicalize(&profile_path) {
+        if canonical == profile_canonical {
+            return Some("profile");
+        }
+    }
+    if file.name == "overrides.json" || file.name == "mcp.json" {
+        return None;
+    }
+    let generated = core.roots().generated_dir(core.harness_id(), profile);
+    if fs::canonicalize(&generated)
+        .ok()
+        .is_some_and(|root| canonical.starts_with(root))
+    {
+        return None;
+    }
+    let extension = file
+        .path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let instruction = matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "md" | "markdown" | "txt"
+    ) || file.name.eq_ignore_ascii_case("AGENTS.md")
+        || file.name.eq_ignore_ascii_case("CLAUDE.md");
+    if !instruction {
+        return None;
+    }
+    let catalog = fs::canonicalize(&core.roots().opencode_config_dir).ok()?;
+    let overlay = fs::canonicalize(core.roots().overlay_dir(profile)).ok();
+    let in_catalog = canonical.starts_with(&catalog);
+    let in_overlay = overlay.is_some_and(|root| canonical.starts_with(root));
+    (in_catalog || in_overlay).then_some("prompt")
+}
+
+fn match_prompt_file<'a>(
+    files: &'a [harnesser_tui::FileRow],
+    raw_title: &str,
+) -> Option<&'a harnesser_tui::FileRow> {
+    if let Ok(canonical) = fs::canonicalize(raw_title) {
+        if let Some(found) = files.iter().find(|file| {
+            fs::canonicalize(&file.path)
+                .ok()
+                .is_some_and(|path| path == canonical)
+        }) {
+            return Some(found);
+        }
+    }
+    let trimmed = raw_title.trim_start_matches('/');
+    let suffix: Vec<&harnesser_tui::FileRow> = files
+        .iter()
+        .filter(|file| {
+            let path = file.path.to_string_lossy();
+            path.ends_with(raw_title) || path.ends_with(trimmed)
+        })
+        .collect();
+    if suffix.len() == 1 {
+        return Some(suffix[0]);
+    }
+    let name = Path::new(raw_title)
+        .file_name()
+        .and_then(|name| name.to_str())?;
+    let named: Vec<&harnesser_tui::FileRow> = files
+        .iter()
+        .filter(|file| file.path.file_name().and_then(|name| name.to_str()) == Some(name))
+        .collect();
+    if named.len() == 1 {
+        Some(named[0])
+    } else {
+        None
+    }
+}
+
+fn prompt_segment_items(
+    inventory: &harnesser_core::domain::Inventory,
+    profile: &Profile,
+    segment: usize,
+) -> Vec<Value> {
+    let kinds: &[ItemKind] = match segment {
+        estimate::MCP => &[ItemKind::Mcp],
+        estimate::SKILLS => &[ItemKind::Skill],
+        estimate::OTHER => &[ItemKind::Tool, ItemKind::Plugin],
+        _ => &[],
+    };
+    let mut items = Vec::new();
+    for &kind in kinds {
+        for item in inventory.of_kind(kind) {
+            if profile.item_disabled(item) {
+                continue;
+            }
+            items.push(json!({
+                "kind": item.kind.key(),
+                "id": item.id,
+                "name": item.name,
+                "description": item.description,
+            }));
+        }
+    }
+    items
+}
+
 fn prompt_file_allowed(core: &Core, profile: &str, path: &Path) -> Option<PathBuf> {
     let canonical = fs::canonicalize(path).ok()?;
     if !canonical.is_file() {
@@ -1987,12 +2730,15 @@ pub fn prompt_view(core: &Core, profile: &str, _now: u64) -> Result<Value> {
         {
             newest = newest.max(mtime);
         }
+        let edit_target = prompt_file_edit_target(core, profile, file);
         files.push(json!({
             "key": prompt_file_key(file),
             "name": file.name,
             "note": file.note,
             "tokens": file.tokens,
             "viewable": prompt_file_allowed(core, profile, &file.path).is_some(),
+            "editable": edit_target.is_some(),
+            "edit_target": edit_target,
         }));
     }
     let found = prompt_measure(core, profile, &saved, &inventory);
@@ -2007,27 +2753,53 @@ pub fn prompt_view(core: &Core, profile: &str, _now: u64) -> Result<Value> {
                     continue;
                 }
                 let (title, about) = prompt_row(raw_title);
-                rows.push(json!({
-                    "title": title,
-                    "about": about,
-                    "segment": segment,
-                    "tokens": tokens,
-                }));
+                if segment == estimate::INSTRUCTIONS {
+                    let matched = match_prompt_file(&prompt_files, raw_title);
+                    let file_key = matched.map(prompt_file_key);
+                    let id = file_key
+                        .as_ref()
+                        .map(|key| format!("instruction:{key}"))
+                        .unwrap_or_else(|| {
+                            format!("instruction:{}", hash_hex(raw_title.as_bytes()))
+                        });
+                    rows.push(json!({
+                        "id": id,
+                        "kind": "instruction",
+                        "title": title,
+                        "about": about,
+                        "segment": segment,
+                        "tokens": tokens,
+                        "file_key": file_key,
+                        "raw": redact_paths(raw_title),
+                    }));
+                } else {
+                    rows.push(json!({
+                        "id": format!("builtin:{}", hash_hex(raw_title.as_bytes())),
+                        "kind": "builtin",
+                        "title": title,
+                        "about": about,
+                        "segment": segment,
+                        "tokens": tokens,
+                    }));
+                }
             }
             let segs = found.weight.segments;
-            for (segment, title, about) in [
+            for (segment, key, title, about) in [
                 (
                     estimate::MCP,
+                    "mcp",
                     "MCP guidance",
                     "How to use each connected MCP server.",
                 ),
                 (
                     estimate::SKILLS,
+                    "skills",
                     "Skill list",
                     "One entry per skill that is on. This is what the Skills section trims.",
                 ),
                 (
                     estimate::OTHER,
+                    "other",
                     "Tools and other",
                     "Definitions of the tools the model can call, text added by plugins, and anything else OpenCode does not break out.",
                 ),
@@ -2035,10 +2807,13 @@ pub fn prompt_view(core: &Core, profile: &str, _now: u64) -> Result<Value> {
                 let tokens = segs[segment].round() as u64;
                 if tokens > 0 {
                     rows.push(json!({
+                        "id": format!("segment:{key}"),
+                        "kind": "segment",
                         "title": title,
                         "about": about,
                         "segment": segment,
                         "tokens": tokens,
+                        "items": prompt_segment_items(&inventory, &saved, segment),
                     }));
                 }
             }
@@ -2072,12 +2847,9 @@ pub fn prompt_view(core: &Core, profile: &str, _now: u64) -> Result<Value> {
 
 /// Read one file behind the profile's prompt, redacting or refusing secrets.
 pub fn prompt_file_read(core: &Core, profile: &str, key: &str) -> Result<Value> {
-    let catalog_config = harnesser_tui::read_configs(&core.roots().opencode_config_dir);
-    let files = harnesser_tui::prompt_files(core, profile, &catalog_config);
-    let file = files
-        .iter()
-        .find(|file| prompt_file_key(file) == key)
+    let file = prompt_file_by_key(core, profile, key)
         .ok_or_else(|| Error::InvalidInput("unknown prompt file".into()))?;
+    let edit_target = prompt_file_edit_target(core, profile, &file);
     let path = prompt_file_allowed(core, profile, &file.path).ok_or_else(|| {
         Error::InvalidInput("this file is outside the browser-readable folders".into())
     })?;
@@ -2118,10 +2890,13 @@ pub fn prompt_file_read(core: &Core, profile: &str, key: &str) -> Result<Value> 
         (content, false)
     };
     Ok(json!({
+        "key": key,
         "label": file.name,
         "note": file.note,
         "text": text,
         "masked": masked,
+        "editable": edit_target.is_some(),
+        "edit_target": edit_target,
     }))
 }
 
@@ -3524,6 +4299,172 @@ mod tests {
     }
 
     #[test]
+    fn shell_commands_group_by_head_with_counts_and_samples() {
+        let call = |at: u64, session: &str, status: &str, input: &str| activity_store::ShellCall {
+            at,
+            session_id: session.into(),
+            status: status.into(),
+            ms: Some(10),
+            input: input.into(),
+        };
+        let calls = vec![
+            call(10, "s1", "completed", "cd /repo && cargo test -q parser"),
+            call(11, "s1", "completed", "cargo test -q parser"),
+            call(12, "s1", "completed", "cargo test -q parser"),
+            call(13, "s2", "completed", "cargo test -q other"),
+            call(14, "s2", "error", "cargo test"),
+            call(15, "s1", "completed", "git status --short"),
+            call(16, "s1", "completed", "git diff main...HEAD"),
+            call(17, "s1", "completed", "npm run build"),
+            call(18, "s1", "completed", "npm run test"),
+            call(19, "s1", "completed", "rg TODO src"),
+        ];
+        let view = shell_commands_json(&calls);
+        assert_eq!(view["analyzed"], 10);
+        assert_eq!(view["truncated"], false);
+        assert_eq!(view["clusters_total"], 6);
+        let clusters = view["clusters"].as_array().unwrap();
+        assert_eq!(clusters.len(), 6);
+        let cargo = clusters.iter().find(|c| c["key"] == "cargo test").unwrap();
+        assert_eq!(cargo["runs"], 5);
+        assert_eq!(cargo["failed"], 1);
+        assert_eq!(cargo["sessions"], 2);
+        assert_eq!(cargo["variants"], 4);
+        assert_eq!(cargo["top"], "cargo test -q parser");
+        assert_eq!(cargo["samples"][0]["runs"], 2);
+        assert!(clusters.iter().any(|c| c["key"] == "git status"));
+        assert!(clusters.iter().any(|c| c["key"] == "git diff"));
+        assert!(clusters.iter().any(|c| c["key"] == "npm run build"));
+        assert!(clusters.iter().any(|c| c["key"] == "npm run test"));
+        assert!(clusters.iter().any(|c| c["key"] == "rg"));
+    }
+
+    #[test]
+    fn create_command_writes_overlay_markdown_and_guards() {
+        let (core, home) = temp_core("create-command");
+        core.save_profile("default", &Profile::default()).unwrap();
+        let revision = core.profile_revision("default").unwrap();
+        let bad = create_command(&core, "default", revision, "Bad Name", "desc", "body");
+        assert!(matches!(bad, Err(Error::InvalidInput(_))), "{bad:?}");
+        let secret = create_command(
+            &core,
+            "default",
+            revision,
+            "secret-cmd",
+            "desc",
+            "echo ghp_1234567890abcdefghijklmnop",
+        );
+        assert!(matches!(secret, Err(Error::InvalidInput(_))), "{secret:?}");
+        let created = create_command(
+            &core,
+            "default",
+            revision,
+            "cargo-test",
+            "Run cargo test",
+            "Run the suite with `$ARGUMENTS`.\n",
+        )
+        .unwrap();
+        assert_eq!(created["command"]["id"], "cargo-test");
+        assert_eq!(created["command"]["file"], "commands/cargo-test.md");
+        let path = core
+            .roots()
+            .overlay_dir("default")
+            .join("commands/cargo-test.md");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "---\ndescription: \"Run cargo test\"\n---\nRun the suite with `$ARGUMENTS`.\n"
+        );
+        let manifest = core.overlay_store().load("default").unwrap();
+        let entry = manifest.find(OverlayKind::Command, "cargo-test").unwrap();
+        assert_eq!(entry.source, OverlayOrigin::Local);
+        let duplicate = create_command(
+            &core,
+            "default",
+            revision,
+            "cargo-test",
+            "Run it again",
+            "body",
+        );
+        assert!(
+            matches!(duplicate, Err(Error::Conflict(_))),
+            "{duplicate:?}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn changes_view_lists_current_profile_customizations() {
+        let (core, home) = temp_core("changes");
+        let mut profile = Profile::default();
+        profile.disabled.set(ItemKind::Skill, "docs", true);
+        profile
+            .settings
+            .insert("model".into(), json!("provider/model"));
+        profile
+            .agents
+            .insert("coder".into(), json!({"model": "provider/coder"}));
+        profile.permissions.push(harnesser_core::PermissionRule {
+            action: "shell".into(),
+            resource: "git *".into(),
+            effect: harnesser_core::PermissionEffect::Allow,
+        });
+        profile.usage.keep.insert("docs".into());
+        profile.usage.alert_percent = Some(8);
+        core.save_profile("default", &profile).unwrap();
+        let catalog = core.roots().opencode_config_dir.clone();
+        std::fs::create_dir_all(&catalog).unwrap();
+        std::fs::write(
+            catalog.join("opencode.json"),
+            json!({"skills": {"docs": {"description": "Docs"}}}).to_string(),
+        )
+        .unwrap();
+        let overlay = core.roots().overlay_dir("default");
+        std::fs::create_dir_all(&overlay).unwrap();
+        std::fs::write(overlay.join("AGENTS.md"), "instructions").unwrap();
+        harnesser_core::overlay::OverlayStore::new(core.roots().overlay_root())
+            .save(
+                "default",
+                &harnesser_core::OverlayManifest {
+                    version: 1,
+                    entries: vec![harnesser_core::OverlayEntry {
+                        kind: harnesser_core::OverlayKind::Instructions,
+                        id: "AGENTS.md".into(),
+                        source: harnesser_core::OverlayOrigin::Local,
+                        spec: String::new(),
+                        version: String::new(),
+                        hash: String::new(),
+                        installed_at: 1,
+                        shadows_catalog: false,
+                    }],
+                },
+            )
+            .unwrap();
+        let view = changes_view(&core, "default").unwrap();
+        assert!(view["disabled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["kind"] == "skills" && x["id"] == "docs"));
+        assert!(view["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["scope"] == "profile" && x["key"] == "model"));
+        assert!(view["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["scope"] == "agent" && x["agent"] == "coder" && x["key"] == "model"));
+        assert_eq!(view["permissions"].as_array().unwrap().len(), 1);
+        assert_eq!(view["keep"], json!(["docs"]));
+        assert_eq!(view["alert_percent"], 8);
+        assert_eq!(view["overlay"].as_array().unwrap().len(), 1);
+        assert_eq!(view["total"].as_u64().unwrap(), 7);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn overlay_remove_redacts_paths_and_doctor_never_exposes_home_paths() {
         let (core, home) = temp_core("redact");
         core.save_profile("default", &Profile::default()).unwrap();
@@ -3886,6 +4827,123 @@ mod tests {
     }
 
     #[test]
+    fn prompt_parts_expose_sources_and_instruction_files_are_editable() {
+        let (core, home) = temp_core("promptedit");
+        let profile = Profile::default();
+        core.save_profile("default", &profile).unwrap();
+        let catalog = core.roots().opencode_config_dir.clone();
+        std::fs::create_dir_all(&catalog).unwrap();
+        let instructions = catalog.join("AGENTS.md");
+        std::fs::write(&instructions, "old instructions\n").unwrap();
+        let overlay = core.roots().overlay_dir("default");
+        std::fs::create_dir_all(&overlay).unwrap();
+        std::fs::write(overlay.join("mcp.json"), "{}").unwrap();
+        let generated = core.roots().generated_dir(core.harness_id(), "default");
+        std::fs::create_dir_all(&generated).unwrap();
+        std::fs::write(generated.join("overrides.json"), "{}").unwrap();
+        let measurement = context::Measurement {
+            profile: "default".into(),
+            measured_prompt: 1000,
+            parts: vec![
+                ("Base harness prompt".into(), 400),
+                ("/AGENTS.md".into(), 100),
+                ("mcp-guidance".into(), 100),
+                ("skill-guidance".into(), 100),
+            ],
+            measured_at: 123,
+            disabled: Some(profile.disabled.clone()),
+        };
+        context::save(&core, &measurement).unwrap();
+        let view = prompt_view(&core, "default", 0).unwrap();
+        let rows = view["rows"].as_array().unwrap();
+        let instruction = rows
+            .iter()
+            .find(|row| row["kind"] == "instruction")
+            .unwrap();
+        let file_key = instruction["file_key"].as_str().unwrap().to_string();
+        assert!(instruction["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("instruction:"));
+        let builtin = rows
+            .iter()
+            .find(|row| row["title"] == "Base system prompt")
+            .unwrap();
+        assert_eq!(builtin["kind"], "builtin");
+        let mcp = rows
+            .iter()
+            .find(|row| row["title"] == "MCP guidance")
+            .unwrap();
+        assert_eq!(mcp["kind"], "segment");
+        assert!(mcp["items"].is_array());
+
+        let files = view["files"].as_array().unwrap();
+        let agents = files
+            .iter()
+            .find(|file| {
+                file["name"] == "AGENTS.md"
+                    && file["note"] == "Instructions shared by every profile"
+            })
+            .unwrap();
+        assert_eq!(agents["key"], file_key.as_str());
+        assert_eq!(agents["editable"], true);
+        assert_eq!(agents["edit_target"], "prompt");
+        let profile_file = files
+            .iter()
+            .find(|file| file["name"] == "default.json")
+            .unwrap();
+        assert_eq!(profile_file["edit_target"], "profile");
+        let mcp_file = files
+            .iter()
+            .find(|file| file["name"] == "mcp.json")
+            .unwrap();
+        assert_eq!(mcp_file["editable"], false);
+        assert!(mcp_file["edit_target"].is_null());
+        let overrides_file = files
+            .iter()
+            .find(|file| file["name"] == "overrides.json")
+            .unwrap();
+        assert_eq!(overrides_file["editable"], false);
+
+        let read = editor_read(&core, "default", "prompt", None, Some(&file_key)).unwrap();
+        assert_eq!(read["content"], "old instructions\n");
+        let rev = read["revision"].as_u64().unwrap();
+        let hash = read["hash"].as_str().unwrap();
+        let saved = editor_save(
+            &core,
+            "default",
+            rev,
+            "prompt",
+            None,
+            Some(&file_key),
+            hash,
+            "new instructions\n",
+        )
+        .unwrap();
+        assert_eq!(saved["applied"], "full");
+        assert_eq!(
+            std::fs::read_to_string(&instructions).unwrap(),
+            "new instructions\n"
+        );
+        let read_file = prompt_file_read(&core, "default", &file_key).unwrap();
+        assert_eq!(read_file["editable"], true);
+        assert_eq!(read_file["edit_target"], "prompt");
+        assert_eq!(read_file["text"], "new instructions\n");
+
+        let mcp_key = mcp_file["key"].as_str().unwrap();
+        assert!(matches!(
+            editor_read(&core, "default", "prompt", None, Some(mcp_key)),
+            Err(Error::InvalidInput(_))
+        ));
+        let profile_key = profile_file["key"].as_str().unwrap();
+        assert!(matches!(
+            editor_read(&core, "default", "prompt", None, Some(profile_key)),
+            Err(Error::InvalidInput(_))
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn install_validation_blocks_local_paths_and_keeps_remote_sources() {
         let (core, home) = temp_core("installcheck");
         core.save_profile("default", &Profile::default()).unwrap();
@@ -4129,6 +5187,107 @@ mod tests {
             search_view(&core, "default", &long),
             Err(Error::InvalidInput(_))
         ));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn usage_lists_configured_agents_and_mcp_servers_with_calls() {
+        let (core, home) = temp_core("agentmcp");
+        core.save_profile("default", &Profile::default()).unwrap();
+        let overlay = core.roots().overlay_dir("default");
+        std::fs::create_dir_all(&overlay).unwrap();
+        std::fs::write(
+            overlay.join("mcp.json"),
+            json!({"server": {"type": "local", "command": ["echo"]}}).to_string(),
+        )
+        .unwrap();
+        let db = usage::database(&home);
+        if !db.starts_with(&home) {
+            return;
+        }
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let now = 1_800_000_000u64;
+        let open = rusqlite::Connection::open(&db).unwrap();
+        open.execute_batch(
+            "CREATE TABLE session_part (session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE session_v2 (id TEXT, title TEXT, parent_id TEXT);
+             INSERT INTO session_v2 VALUES ('s1', 'Task', NULL);",
+        )
+        .unwrap();
+        let add = |at: u64, name: &str, status: &str, input: Value| {
+            let data = json!({
+                "name": name,
+                "state": {"status": status, "input": input},
+                "time": {"ran": 1000, "completed": 1250},
+            });
+            open.execute(
+                "INSERT INTO session_part VALUES ('s1', 'tool', ?1, ?2)",
+                ((at * 1000) as i64, data.to_string()),
+            )
+            .unwrap();
+        };
+        add(
+            now - 100,
+            "subagent",
+            "completed",
+            json!({"agent": "coder"}),
+        );
+        add(now - 95, "shell", "completed", json!({"command": "ls"}));
+        add(
+            now - 90,
+            "server.search",
+            "completed",
+            json!({"query": "docs"}),
+        );
+        add(
+            now - 85,
+            "execute",
+            "completed",
+            json!({"code": "server.fetch()"}),
+        );
+        open.execute(
+            "UPDATE session_part SET data = json_set(data, '$.state.metadata.toolCalls', json('[
+                {\"tool\":\"server.fetch\",\"status\":\"error\",\"input\":{\"query\":\"bug\"}}
+            ]')) WHERE data ->> '$.name' = 'execute'",
+            [],
+        )
+        .unwrap();
+        let sessions = core.roots().state_dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("default.jsonl"),
+            format!(
+                "{}\n",
+                json!({"session": "s1", "profile": "default", "at": now - 10 * 86_400})
+            ),
+        )
+        .unwrap();
+
+        let view = usage_view_at(&core, "default", "profile", 30, now).unwrap();
+        let agents = view["agent_usage"].as_array().unwrap();
+        let coder = agents.iter().find(|row| row["name"] == "coder").unwrap();
+        assert_eq!(coder["calls"], 1);
+        assert_eq!(coder["sessions"], 1);
+        let mcps = view["mcps"].as_array().unwrap();
+        let server = mcps.iter().find(|row| row["name"] == "server").unwrap();
+        assert_eq!(server["calls"], 2);
+        assert_eq!(server["failed"], 1);
+        assert_eq!(server["sessions"], 1);
+        let snap = snapshot(&core, "default", 30, now).unwrap();
+        let snap_mcp = snap["usage"]["mcps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "server")
+            .unwrap();
+        assert_eq!(snap_mcp["calls"], 2);
+        let snap_agent = snap["usage"]["agent_usage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "coder")
+            .unwrap();
+        assert_eq!(snap_agent["calls"], 1);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

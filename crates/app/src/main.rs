@@ -1150,22 +1150,38 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
             .unwrap_or_default(),
         None => owned.all.clone(),
     };
+    let scope_profile = profile.as_deref();
+    let agent_ids = usage::inventory_ids(core, scope_profile, ItemKind::Agent)?;
+    let mut agent_counts: std::collections::BTreeMap<String, usage::Count> = agent_ids
+        .into_iter()
+        .map(|id| (id, usage::Count::default()))
+        .collect();
+    for (id, count) in &found.agents {
+        agent_counts.insert(id.clone(), count.clone());
+    }
+    let mcp_ids = usage::inventory_ids(core, scope_profile, ItemKind::Mcp)?;
+    let mcp_counts = found.mcps(&mcp_ids);
     if let Some(name) = positional_args(rest).first() {
-        let kind = if found.tools.contains_key(name) {
-            usage::Kind::Tool
+        let (kind, target) = if found.tools.contains_key(name) {
+            (usage::Kind::Tool, name.clone())
         } else if found.code_mode.contains_key(name) {
-            usage::Kind::CodeMode
+            (usage::Kind::CodeMode, name.clone())
         } else if found.skills.contains_key(name) {
-            usage::Kind::Skill
+            (usage::Kind::Skill, name.clone())
         } else if found.agents.contains_key(name) {
-            usage::Kind::Agent
+            (usage::Kind::Agent, name.clone())
+        } else if let Some((id, _)) = mcp_counts
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(name))
+        {
+            (usage::Kind::Mcp, id.clone())
         } else {
             return Err(Error::InvalidInput(format!(
                 "{name} was not used in {} days",
                 found.days
             )));
         };
-        let calls = usage::recent(&database, kind, name, 50)?;
+        let calls = usage::recent(&database, kind, &target, 50)?;
         if json {
             print_json(&calls, vec![])?;
         } else {
@@ -1202,7 +1218,12 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
             })
         });
         print_json(
-            &serde_json::json!({ "usage": found, "alert": alert }),
+            &serde_json::json!({
+                "usage": found,
+                "agent_usage": agent_counts,
+                "mcps": mcp_counts,
+                "alert": alert,
+            }),
             vec![],
         )?;
         return Ok(0);
@@ -1256,9 +1277,10 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     }
     for (title, group) in [
         ("tools", &found.tools),
+        ("mcp servers", &mcp_counts),
+        ("agents (subagent launches)", &agent_counts),
         ("from Code Mode", &found.code_mode),
         ("skills loaded by agents", &found.skills),
-        ("subagents", &found.agents),
     ] {
         if group.is_empty() {
             continue;
@@ -1271,12 +1293,15 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
                 0 => String::new(),
                 failed => format!("{failed} failed"),
             };
+            let last = if count.last == 0 {
+                "never".to_string()
+            } else {
+                ago(count.last, now)
+            };
             let _ = writeln!(
                 out,
                 "  {name:<32} {:>7}  {:<12} {}",
-                count.calls,
-                failed,
-                ago(count.last, now)
+                count.calls, failed, last
             );
         }
     }

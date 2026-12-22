@@ -3,11 +3,12 @@
 //! except for `recent`, which also returns one redacted line per call.
 
 use crate::tags::Tags;
-use harnesser_core::{redact, Error, Result};
+use harnesser_core::domain::ItemKind;
+use harnesser_core::{redact, Core, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) const DAY: u64 = 86_400;
@@ -45,19 +46,15 @@ impl Usage {
     /// Calls to one MCP server, direct or through Code Mode. `servers` are all
     /// known ones: `a_b_c` belongs to `a-b`, not to `a`, when both exist.
     pub fn server(&self, id: &str, servers: &[&str]) -> Option<Count> {
-        let plain = |text: &str| {
-            text.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
-                .to_ascii_lowercase()
-        };
-        let id = plain(id);
+        let id = plain_names(id);
         let mut total: Option<Count> = None;
         for (name, count) in self.code_mode.iter().chain(&self.tools) {
             let owner = match name.split_once('.') {
-                Some((server, _)) => Some(plain(server)),
+                Some((server, _)) => Some(plain_names(server)),
                 None => servers
                     .iter()
-                    .map(|server| plain(server))
-                    .filter(|server| plain(name).starts_with(&format!("{server}_")))
+                    .map(|server| plain_names(server))
+                    .filter(|server| plain_names(name).starts_with(&format!("{server}_")))
                     .max_by_key(String::len),
             };
             if owner.as_ref() == Some(&id) {
@@ -66,6 +63,55 @@ impl Usage {
         }
         total
     }
+
+    /// Counts for every known MCP server, including configured servers with
+    /// zero recorded calls.
+    pub fn mcps(&self, servers: &[String]) -> BTreeMap<String, Count> {
+        let refs: Vec<&str> = servers.iter().map(String::as_str).collect();
+        servers
+            .iter()
+            .map(|id| (id.clone(), self.server(id, &refs).unwrap_or_default()))
+            .collect()
+    }
+}
+
+fn plain_names(text: &str) -> String {
+    text.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .to_ascii_lowercase()
+}
+
+fn belongs_to_server(tool: &str, server: &str) -> bool {
+    let server = plain_names(server);
+    match tool.split_once('.') {
+        Some((owner, _)) => plain_names(owner) == server,
+        None => plain_names(tool).starts_with(&format!("{server}_")),
+    }
+}
+
+/// MCP server or agent ids from one profile's inventory, or across the
+/// catalog and every profile when `profile` is None.
+pub fn inventory_ids(core: &Core, profile: Option<&str>, kind: ItemKind) -> Result<Vec<String>> {
+    let mut ids = BTreeSet::new();
+    match profile {
+        Some(id) => {
+            for item in core.inventory_for(id)?.of_kind(kind) {
+                ids.insert(item.id.clone());
+            }
+        }
+        None => {
+            for item in core.inventory()?.of_kind(kind) {
+                ids.insert(item.id.clone());
+            }
+            for summary in core.profiles()? {
+                if let Ok(inventory) = core.inventory_for(&summary.id) {
+                    for item in inventory.of_kind(kind) {
+                        ids.insert(item.id.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(ids.into_iter().collect())
 }
 
 impl Count {
@@ -385,6 +431,7 @@ pub enum Kind {
     CodeMode,
     Skill,
     Agent,
+    Mcp,
 }
 
 /// The latest calls, newest first. Inputs are one redacted line each.
@@ -399,20 +446,27 @@ pub fn recent(database: &Path, kind: Kind, name: &str, limit: usize) -> Result<V
                 SELECT 1 FROM json_each(data, '$.state.metadata.toolCalls')
                 WHERE value ->> '$.tool' = ?1)"
         }
+        Kind::Mcp => "1 = 1",
+    };
+    let raw_limit = if kind == Kind::Mcp {
+        (limit as i64 * 20).clamp(limit as i64, 2_000)
+    } else {
+        limit as i64
     };
     let mut query = open
         .prepare(&format!(
             "SELECT part.time_created, part.data ->> '$.state.status',
                 (part.data ->> '$.time.completed') - (part.data ->> '$.time.ran'),
                 session.title, part.data -> '$.state.input',
-                part.data -> '$.state.metadata.toolCalls'
+                part.data -> '$.state.metadata.toolCalls',
+                part.data ->> '$.name'
              FROM (SELECT * FROM session_part WHERE type = 'tool' AND {filter}
                    ORDER BY time_created DESC LIMIT ?2) AS part
              LEFT JOIN session_v2 AS session ON session.id = part.session_id
              ORDER BY part.time_created DESC"
         ))
         .map_err(failed)?;
-    let mut rows = query.query((name, limit as i64)).map_err(failed)?;
+    let mut rows = query.query((name, raw_limit)).map_err(failed)?;
     let mut calls = Vec::new();
     while let Some(row) = rows.next().map_err(failed)? {
         let text = |index: usize| row.get::<_, Option<String>>(index).ok().flatten();
@@ -429,6 +483,28 @@ pub fn recent(database: &Path, kind: Kind, name: &str, limit: usize) -> Result<V
             session: redact::line(&text(3).unwrap_or_default()),
             input: summary(&parse(4)),
         };
+        if kind == Kind::Mcp {
+            let row_name = text(6).unwrap_or_default();
+            if row_name == "execute" {
+                for call in parse(5).as_array().into_iter().flatten() {
+                    let field = |key: &str| call.get(key).and_then(Value::as_str);
+                    let Some(tool) = field("tool") else {
+                        continue;
+                    };
+                    if belongs_to_server(tool, name) {
+                        calls.push(Call {
+                            status: field("status").unwrap_or_default().to_string(),
+                            ms: None,
+                            input: summary(call.get("input").unwrap_or(&Value::Null)),
+                            ..base.clone()
+                        });
+                    }
+                }
+            } else if belongs_to_server(&row_name, name) {
+                calls.push(base);
+            }
+            continue;
+        }
         if kind != Kind::CodeMode {
             calls.push(base);
             continue;
@@ -847,6 +923,14 @@ mod tests {
         assert_eq!((server.calls, server.failed), (3, 1));
         assert!(usage.server("claude", &servers).is_none());
         assert!(usage.server("other", &servers).is_none());
+        let listed: Vec<String> = servers.iter().map(|id| id.to_string()).collect();
+        let mcps = usage.mcps(&listed);
+        assert_eq!(
+            (mcps["claude-mem"].calls, mcps["claude-mem"].failed),
+            (3, 1)
+        );
+        assert_eq!(mcps["claude"].calls, 0);
+        assert_eq!(mcps["other"].calls, 0);
         assert!(read(&path, u64::MAX, NOW).is_ok());
         assert_eq!(read(&path, 3650, NOW).unwrap().days, 91);
         let _ = std::fs::remove_file(&path);
@@ -862,6 +946,10 @@ mod tests {
         let calls = recent(&path, Kind::CodeMode, "claude-mem.search", 9).unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].input, "bugs");
+        let mcp = recent(&path, Kind::Mcp, "claude-mem", 9).unwrap();
+        assert_eq!(mcp.len(), 3);
+        assert_eq!(mcp[0].input, "bugs");
+        assert_eq!(mcp[1].status, "error");
         assert_eq!(recent(&path, Kind::Agent, "coder", 9).unwrap().len(), 1);
         let _ = std::fs::remove_file(&path);
     }

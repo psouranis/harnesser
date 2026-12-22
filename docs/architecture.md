@@ -39,7 +39,7 @@ pub trait Harness: Send + Sync {
     fn chat(
         &self,
         request: &ChatRequest,
-        on_delta: &mut dyn FnMut(&str) -> Result<()>,
+        on_delta: &mut dyn FnMut(ChatDelta<'_>) -> Result<()>,
     ) -> Result<ChatOutcome>;
 }
 ```
@@ -48,8 +48,8 @@ Only OpenCode and Pi implement it today. Core holds a registry of adapters and
 selects one per profile (`profile.harness`); profile-less operations use the
 first registered/default adapter. A second harness is a new adapter crate
 registered with `Core::with_harnesses`, not a fork of the core. OpenCode
-implements all capabilities, including `Chat` (`opencode run` JSON events);
-Pi implements basic profile lifecycle
+implements all capabilities, including `Chat` (server session API + streamed
+text/reasoning deltas); Pi implements basic profile lifecycle
 (scan/plan/apply/launch) for AGENTS.md, skills and prompt templates, and
 declares the OpenCode-specific capabilities (chat, usage, context, verify,
 eval, overlay, packages, source) unsupported. App/TUI commands that call those

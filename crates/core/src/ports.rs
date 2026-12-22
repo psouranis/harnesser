@@ -39,14 +39,14 @@ pub trait Harness: Send + Sync {
     /// Adds whatever records which profile a session runs under.
     fn tag_sessions(&self, _plan: &mut Plan, _profile: &str, _state_dir: &std::path::Path) {}
 
-    /// Runs one chat turn through this harness, streaming assistant text
-    /// chunks to `on_delta`. Adapters that cannot map the catalog's agents
-    /// and models onto a non-interactive chat client leave the default
-    /// unsupported error and `supports(Chat)` false.
+    /// Runs one chat turn through this harness, streaming assistant text and
+    /// reasoning chunks to `on_delta`. Adapters that cannot map the catalog's
+    /// agents and models onto a chat client leave the default unsupported
+    /// error and `supports(Chat)` false.
     fn chat(
         &self,
         _request: &ChatRequest,
-        _on_delta: &mut dyn FnMut(&str) -> Result<()>,
+        _on_delta: &mut dyn FnMut(ChatDelta<'_>) -> Result<()>,
     ) -> Result<ChatOutcome> {
         Err(crate::Error::InvalidInput(format!(
             "{} does not support chat completions",
@@ -192,6 +192,13 @@ pub struct ChatRequest {
     pub timeout: Duration,
 }
 
+/// One streamed piece of an assistant turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChatDelta<'a> {
+    Text(&'a str),
+    Reasoning(&'a str),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatUsage {
     pub input: u64,
@@ -203,6 +210,7 @@ pub struct ChatUsage {
 #[derive(Clone, Debug, Default)]
 pub struct ChatOutcome {
     pub text: String,
+    pub reasoning: String,
     pub session_id: Option<String>,
     pub usage: ChatUsage,
     pub finish_reason: String,

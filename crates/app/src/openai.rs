@@ -6,11 +6,11 @@
 //! chat to a harness session and persists under the harn state directory.
 
 use harnesser_core::domain::{ItemKind, Source};
-use harnesser_core::ports::{ApplyMode, Capability, ChatRequest, ChatUsage};
+use harnesser_core::ports::{ApplyMode, Capability, ChatDelta, ChatRequest, ChatUsage};
 use harnesser_core::util::atomic_write;
 use harnesser_core::{Core, Error, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -108,6 +108,21 @@ struct Preset {
     agent: Option<String>,
     model: Option<String>,
     name: String,
+    description: String,
+    tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AgentMeta {
+    description: String,
+    mode: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ModelMeta {
+    label: String,
+    context: Option<u64>,
+    output: Option<u64>,
 }
 
 struct OpenAiState {
@@ -453,47 +468,14 @@ fn handle_connection(
     match (request.method.as_str(), path) {
         ("GET", "/v1/models") => {
             let presets = presets(core)?;
-            let data: Vec<Value> = presets
-                .iter()
-                .map(|preset| {
-                    json!({
-                        "id": preset.id,
-                        "object": "model",
-                        "created": 0,
-                        "owned_by": "harn",
-                        "name": preset.name,
-                        "harn": {
-                            "harness": preset.harness,
-                            "profile": preset.profile,
-                            "agent": preset.agent,
-                            "model": preset.model,
-                        }
-                    })
-                })
-                .collect();
+            let data: Vec<Value> = presets.iter().map(model_json).collect();
             send_json(&mut stream, 200, &json!({"object": "list", "data": data}))
         }
         ("GET", p) if p.starts_with("/v1/models/") => {
             let id = &p["/v1/models/".len()..];
             let presets = presets(core)?;
             match presets.into_iter().find(|preset| preset.id == id) {
-                Some(preset) => send_json(
-                    &mut stream,
-                    200,
-                    &json!({
-                        "id": preset.id,
-                        "object": "model",
-                        "created": 0,
-                        "owned_by": "harn",
-                        "name": preset.name,
-                        "harn": {
-                            "harness": preset.harness,
-                            "profile": preset.profile,
-                            "agent": preset.agent,
-                            "model": preset.model,
-                        }
-                    }),
-                ),
+                Some(preset) => send_json(&mut stream, 200, &model_json(&preset)),
                 None => send_error(&mut stream, 404, format!("model not found: {id}")),
             }
         }
@@ -624,13 +606,17 @@ fn handle_chat(
         });
         write_sse(stream, &role_chunk)?;
         let result = {
-            let mut write_chunk = |delta: &str| -> Result<()> {
+            let mut write_chunk = |delta: ChatDelta<'_>| -> Result<()> {
+                let delta_value = match delta {
+                    ChatDelta::Text(text) => json!({"content": text}),
+                    ChatDelta::Reasoning(text) => json!({"reasoning_content": text}),
+                };
                 let value = json!({
                     "id": id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": preset.id,
-                    "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": null}]
+                    "choices": [{"index": 0, "delta": delta_value, "finish_reason": null}]
                 });
                 write_sse(stream, &value)
             };
@@ -688,7 +674,7 @@ fn handle_chat(
             }
         }
     } else {
-        let mut noop = |_: &str| Ok(());
+        let mut noop = |_: ChatDelta<'_>| Ok(());
         match harness.chat(&chat_request, &mut noop) {
             Ok(outcome) => {
                 if let Some(session_id) = &outcome.session_id {
@@ -699,6 +685,10 @@ fn handle_chat(
                 } else {
                     outcome.finish_reason.as_str()
                 };
+                let mut message = json!({"role": "assistant", "content": outcome.text});
+                if !outcome.reasoning.is_empty() {
+                    message["reasoning_content"] = json!(outcome.reasoning);
+                }
                 send_json(
                     stream,
                     200,
@@ -709,7 +699,7 @@ fn handle_chat(
                         "model": preset.id,
                         "choices": [{
                             "index": 0,
-                            "message": {"role": "assistant", "content": outcome.text},
+                            "message": message,
                             "finish_reason": finish_reason
                         }],
                         "usage": usage_json(&outcome.usage)
@@ -833,7 +823,31 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn catalog_models(catalog: &Path) -> BTreeMap<String, String> {
+fn model_json(preset: &Preset) -> Value {
+    let tags: Vec<Value> = preset.tags.iter().map(|tag| json!({"name": tag})).collect();
+    json!({
+        "id": preset.id,
+        "object": "model",
+        "created": 0,
+        "owned_by": "harn",
+        "name": preset.name,
+        "description": preset.description,
+        "info": {
+            "meta": {
+                "description": preset.description,
+                "tags": tags
+            }
+        },
+        "harn": {
+            "harness": preset.harness,
+            "profile": preset.profile,
+            "agent": preset.agent,
+            "model": preset.model,
+        }
+    })
+}
+
+fn catalog_models(catalog: &Path) -> BTreeMap<String, ModelMeta> {
     let mut models = BTreeMap::new();
     for name in ["opencode.jsonc", "opencode.json"] {
         let path = catalog.join(name);
@@ -852,14 +866,17 @@ fn catalog_models(catalog: &Path) -> BTreeMap<String, String> {
                 continue;
             };
             if let Some(model) = frontmatter_model(&text) {
-                models.entry(model.clone()).or_insert(model);
+                models.entry(model.clone()).or_insert_with(|| ModelMeta {
+                    label: model,
+                    ..ModelMeta::default()
+                });
             }
         }
     }
     models
 }
 
-fn collect_models_from_config(value: &Value, models: &mut BTreeMap<String, String>) {
+fn collect_models_from_config(value: &Value, models: &mut BTreeMap<String, ModelMeta>) {
     if let Some(providers) = value.get("provider").and_then(Value::as_object) {
         for (provider, config) in providers {
             if let Some(provider_models) = config.get("models").and_then(Value::as_object) {
@@ -871,7 +888,19 @@ fn collect_models_from_config(value: &Value, models: &mut BTreeMap<String, Strin
                         .filter(|name| !name.trim().is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| id.clone());
-                    models.insert(id, label);
+                    let limit = config.get("limit");
+                    models.insert(
+                        id,
+                        ModelMeta {
+                            label,
+                            context: limit
+                                .and_then(|limit| limit.get("context"))
+                                .and_then(Value::as_u64),
+                            output: limit
+                                .and_then(|limit| limit.get("output"))
+                                .and_then(Value::as_u64),
+                        },
+                    );
                 }
             }
         }
@@ -880,7 +909,10 @@ fn collect_models_from_config(value: &Value, models: &mut BTreeMap<String, Strin
         if !model.is_empty() {
             models
                 .entry(model.to_string())
-                .or_insert_with(|| model.to_string());
+                .or_insert_with(|| ModelMeta {
+                    label: model.to_string(),
+                    ..ModelMeta::default()
+                });
         }
     }
 }
@@ -903,6 +935,117 @@ fn frontmatter_model(text: &str) -> Option<String> {
     None
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn format_token_count(tokens: u64) -> String {
+    if tokens >= 1024 {
+        let k = tokens as f64 / 1024.0;
+        if tokens % 1024 == 0 {
+            format!("{}K", tokens / 1024)
+        } else {
+            format!("{k:.1}K")
+        }
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn agent_mode(detail: &str) -> Option<String> {
+    detail.split('·').find_map(|part| {
+        part.trim()
+            .strip_prefix("mode ")
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn add_tag(tags: &mut Vec<String>, tag: &str) {
+    let tag = tag.trim();
+    if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+        tags.push(tag.to_string());
+    }
+}
+
+struct PresetInfo<'a> {
+    harness_name: &'a str,
+    profile_id: &'a str,
+    profile_description: &'a str,
+    agent_label: &'a str,
+    agent: Option<&'a AgentMeta>,
+    model_label: &'a str,
+    model_id: Option<&'a str>,
+    model: Option<&'a ModelMeta>,
+}
+
+fn preset_metadata(info: &PresetInfo<'_>) -> (String, Vec<String>) {
+    let PresetInfo {
+        harness_name,
+        profile_id,
+        profile_description,
+        agent_label,
+        agent,
+        model_label,
+        model_id,
+        model,
+    } = *info;
+    let profile_description = collapse_whitespace(profile_description);
+    let mut lines = Vec::new();
+    let mut harness_line = format!("**Harness:** {harness_name} via harn (profile `{profile_id}`");
+    if !profile_description.is_empty() {
+        harness_line.push_str(" — ");
+        harness_line.push_str(&profile_description);
+    }
+    harness_line.push(')');
+    lines.push(harness_line);
+
+    let mut agent_line = format!("**Agent:** `{agent_label}`");
+    if let Some(agent) = agent {
+        if let Some(mode) = &agent.mode {
+            agent_line.push_str(&format!(" ({mode})"));
+        }
+        if !agent.description.is_empty() {
+            agent_line.push_str(" — ");
+            agent_line.push_str(&agent.description);
+        }
+    }
+    lines.push(agent_line);
+
+    let mut model_line = format!("**Model:** {model_label}");
+    if let Some(id) = model_id {
+        model_line.push_str(&format!(" (`{id}`)"));
+    }
+    if let Some(model) = model {
+        let mut limits = Vec::new();
+        if let Some(context) = model.context {
+            limits.push(format!("{} context", format_token_count(context)));
+        }
+        if let Some(output) = model.output {
+            limits.push(format!("{} output", format_token_count(output)));
+        }
+        if !limits.is_empty() {
+            model_line.push_str(&format!(" — {}", limits.join(", ")));
+        }
+    }
+    lines.push(model_line);
+
+    let mut tags = Vec::new();
+    add_tag(&mut tags, harness_name);
+    add_tag(&mut tags, profile_id);
+    add_tag(&mut tags, agent_label);
+    if let Some(mode) = agent.and_then(|agent| agent.mode.as_deref()) {
+        add_tag(&mut tags, mode);
+    }
+    if let Some(id) = model_id {
+        if let Some((provider, _)) = id.split_once('/') {
+            add_tag(&mut tags, provider);
+        }
+    }
+    (lines.join("\n"), tags)
+}
+
 fn presets(core: &Core) -> Result<Vec<Preset>> {
     let catalog_models = catalog_models(&core.roots().catalog_dir);
     let mut presets = Vec::new();
@@ -918,13 +1061,21 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
         else {
             continue;
         };
-        let agent_ids: BTreeSet<String> = inventory
+        let agent_meta: BTreeMap<String, AgentMeta> = inventory
             .of_kind(ItemKind::Agent)
             .filter(|item| item.source != Source::Builtin)
             .filter(|item| !profile.disabled.agents.contains(&item.id))
-            .map(|item| item.id.clone())
+            .map(|item| {
+                (
+                    item.id.clone(),
+                    AgentMeta {
+                        description: collapse_whitespace(&item.description),
+                        mode: item.detail.as_deref().and_then(agent_mode),
+                    },
+                )
+            })
             .collect();
-        let mut agents: Vec<Option<String>> = agent_ids.into_iter().map(Some).collect();
+        let mut agents: Vec<Option<String>> = agent_meta.keys().cloned().map(Some).collect();
         if agents.is_empty() {
             agents.push(None);
         }
@@ -935,23 +1086,33 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
             model_list.push(None);
         }
         for agent in &agents {
+            let agent_label = agent.as_deref().unwrap_or("default");
+            let agent_info = agent.as_deref().and_then(|id| agent_meta.get(id));
+            let harness_name = match summary.harness.as_str() {
+                "opencode" => "OpenCode",
+                "pi" => "Pi",
+                other => other,
+            };
             for model in &model_list {
-                let agent_label = agent.as_deref().unwrap_or("default");
                 let model_label = model.as_deref().unwrap_or("default");
                 let id = format!(
                     "{}/{}/{}/{}",
                     summary.harness, summary.id, agent_label, model_label
                 );
-                let harness_name = match summary.harness.as_str() {
-                    "opencode" => "OpenCode",
-                    "pi" => "Pi",
-                    other => other,
-                };
-                let model_name = model
-                    .as_deref()
-                    .and_then(|id| models.get(id))
-                    .cloned()
+                let model_info = model.as_deref().and_then(|id| models.get(id));
+                let model_name = model_info
+                    .map(|meta| meta.label.clone())
                     .unwrap_or_else(|| "default".to_string());
+                let (description, tags) = preset_metadata(&PresetInfo {
+                    harness_name,
+                    profile_id: &summary.id,
+                    profile_description: &profile.description,
+                    agent_label,
+                    agent: agent_info,
+                    model_label: &model_name,
+                    model_id: model.as_deref(),
+                    model: model_info,
+                });
                 presets.push(Preset {
                     id,
                     profile: summary.id.clone(),
@@ -959,6 +1120,8 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
                     agent: agent.clone(),
                     model: model.clone(),
                     name: format!("{harness_name} · {agent_label} · {model_name}"),
+                    description,
+                    tags,
                 });
             }
         }
@@ -1036,7 +1199,7 @@ mod tests {
         .unwrap();
         fs::write(
             catalog.join("opencode.jsonc"),
-            r#"{"provider":{"local":{"models":{"qwen4-256k":{"name":"Q4"}}}}}"#,
+            r#"{"provider":{"local":{"models":{"qwen4-256k":{"name":"Q4","limit":{"context":262144,"output":8192}}}}}}"#,
         )
         .unwrap();
         fs::write(
@@ -1087,11 +1250,11 @@ mod tests {
                     id: "architect".into(),
                     kind: ItemKind::Agent,
                     name: "architect".into(),
-                    description: String::new(),
+                    description: "Plans with the planner and reviews the diff.".into(),
                     source: Source::Global,
                     path: None,
                     policy: None,
-                    detail: None,
+                    detail: Some("mode primary · model local/qwen4-256k".into()),
                     shadows_catalog: false,
                 }],
                 warnings: vec![],
@@ -1151,13 +1314,15 @@ mod tests {
         fn chat(
             &self,
             request: &ChatRequest,
-            on_delta: &mut dyn FnMut(&str) -> Result<()>,
+            on_delta: &mut dyn FnMut(ChatDelta<'_>) -> Result<()>,
         ) -> Result<ChatOutcome> {
             self.log.requests.lock().unwrap().push(request.clone());
-            on_delta("hello")?;
-            on_delta(" world")?;
+            on_delta(ChatDelta::Reasoning("thinking"))?;
+            on_delta(ChatDelta::Text("hello"))?;
+            on_delta(ChatDelta::Text(" world"))?;
             Ok(ChatOutcome {
                 text: "hello world".into(),
+                reasoning: "thinking".into(),
                 session_id: Some("ses_test".into()),
                 usage: ChatUsage {
                     input: 12,
@@ -1225,6 +1390,25 @@ mod tests {
         assert!(list
             .iter()
             .any(|preset| preset.name.contains("Q4") && preset.name.contains("architect")));
+        let local = list
+            .iter()
+            .find(|preset| preset.model.as_deref() == Some("local/qwen4-256k"))
+            .unwrap();
+        assert!(local.description.contains("**Harness:** OpenCode via harn"));
+        assert!(local.description.contains("profile `minimal` — test"));
+        assert!(local
+            .description
+            .contains("**Agent:** `architect` (primary)"));
+        assert!(local
+            .description
+            .contains("Plans with the planner and reviews the diff."));
+        assert!(local
+            .description
+            .contains("**Model:** Q4 (`local/qwen4-256k`) — 256K context, 8K output"));
+        assert_eq!(
+            local.tags,
+            ["OpenCode", "minimal", "architect", "primary", "local"]
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1249,6 +1433,30 @@ mod tests {
         );
         assert!(models.starts_with("HTTP/1.1 200 OK"), "{models}");
         assert!(models.contains("opencode/minimal/architect/local/qwen4-256k"));
+        let models_body: Value =
+            serde_json::from_str(models.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let local_model = models_body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == "opencode/minimal/architect/local/qwen4-256k")
+            .unwrap();
+        assert_eq!(
+            local_model["info"]["meta"]["description"],
+            local_model["description"]
+        );
+        assert!(local_model["info"]["meta"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("**Agent:** `architect` (primary)"));
+        assert!(local_model["info"]["meta"]["tags"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name": "OpenCode"})));
+        assert!(local_model["info"]["meta"]["tags"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name": "local"})));
 
         let model = "opencode/minimal/architect/local/qwen4-256k";
         let body = json!({
@@ -1268,6 +1476,10 @@ mod tests {
         let body_text = response.split("\r\n\r\n").nth(1).unwrap();
         let parsed: Value = serde_json::from_str(body_text).unwrap();
         assert_eq!(parsed["choices"][0]["message"]["content"], "hello world");
+        assert_eq!(
+            parsed["choices"][0]["message"]["reasoning_content"],
+            "thinking"
+        );
         assert_eq!(parsed["usage"]["completion_tokens"], 3);
         let first = log.requests.lock().unwrap()[0].clone();
         assert_eq!(first.agent.as_deref(), Some("architect"));
@@ -1331,6 +1543,10 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         assert!(response.contains("text/event-stream"), "{response}");
         assert!(response.contains("\"role\":\"assistant\""), "{response}");
+        assert!(
+            response.contains("\"reasoning_content\":\"thinking\""),
+            "{response}"
+        );
         assert!(response.contains("\"content\":\"hello\""), "{response}");
         assert!(response.contains("\"content\":\" world\""), "{response}");
         assert!(

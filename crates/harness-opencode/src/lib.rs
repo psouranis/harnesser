@@ -25,8 +25,8 @@ pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
 use harnesser_core::ports::{
-    ApplyMode, ApplyReport, ChatOutcome, ChatRequest, FilePlan, Harness, LaunchRequest, LaunchSpec,
-    Plan, ScanContext,
+    ApplyMode, ApplyReport, ChatDelta, ChatOutcome, ChatRequest, FilePlan, Harness, LaunchRequest,
+    LaunchSpec, Plan, ScanContext,
 };
 use harnesser_core::Result;
 use std::path::Path;
@@ -67,7 +67,7 @@ impl Harness for OpenCodeHarness {
     fn chat(
         &self,
         request: &ChatRequest,
-        on_delta: &mut dyn FnMut(&str) -> Result<()>,
+        on_delta: &mut dyn FnMut(ChatDelta<'_>) -> Result<()>,
     ) -> Result<ChatOutcome> {
         chat::run(request, on_delta)
     }

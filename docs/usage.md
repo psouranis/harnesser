@@ -598,10 +598,21 @@ harness logic, model credentials or agent selection:
   catalog (built-in OpenCode agents are not listed);
 - a request's `model` picks the preset; `harness` is the adapter selected by
   that profile (`Harness::chat`, gated by `Capability::Chat`). The current
-  OpenCode adapter runs `opencode run --standalone --format json` with the
-  preset's `--agent` and `--model`;
-- `stream: true` returns OpenAI chat-completion chunks over SSE; otherwise a
-  regular JSON completion is returned. Usage tokens come from the harness;
+  OpenCode adapter uses OpenCode's server API (`POST /api/session`,
+  `POST /api/session/{id}/prompt`) and follows the server's `/api/event`
+  stream; it uses the running server when `OPENCODE_SERVER_PASSWORD` is set
+  (or `HARNESSER_OPENCODE_SERVER_URL`/`OPENCODE_SERVER_URL` is configured) and
+  otherwise starts a private loopback `opencode serve` for the turn;
+- `/v1/models` includes OpenWebUI-friendly metadata: a clear `name`,
+  `info.meta.description` (harness/profile, agent mode and catalog
+  description, model label and known context/output limits) and
+  `info.meta.tags` (harness, profile, agent, agent mode and model provider) so
+  the model picker can show and filter what each preset is;
+- `stream: true` returns OpenAI chat-completion chunks over SSE as OpenCode
+  emits them: `delta.content` for answer text and `delta.reasoning_content`
+  for live thinking/reasoning; otherwise a JSON completion includes
+  `message.reasoning_content` when the model reasoned. Usage tokens come from
+  the harness's step events;
 - workspace selection is fixed by `--workspace` (default: current directory),
   and each turn is bounded by `--timeout` seconds (or
   `HARNESSER_OPENAI_TIMEOUT_SECONDS`, default 600).

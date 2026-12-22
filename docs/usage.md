@@ -585,10 +585,10 @@ format and methodology.
 ## OpenAI-compatible gateway
 
 ```sh
-harn openai --port 8091 --workspace /work --timeout 600
+harn gateway --port 8091 --workspace /work --timeout 600
 ```
 
-`harn openai` (alias `harn serve-openai`) serves an OpenAI-compatible
+`harn gateway` (alias `harn serve-gateway`) serves an OpenAI-compatible
 `GET /v1/models` and `POST /v1/chat/completions` endpoint. It lets a
 ChatGPT-like frontend such as OpenWebUI pick harn presets without owning any
 harness logic, model credentials or agent selection:
@@ -637,11 +637,19 @@ the remembered session. A turn that hits an existing OpenCode session resumes
 it even after harn restarts.
 
 A non-loopback bind requires an API key via `--api-key` or
-`HARNESSER_OPENAI_API_KEY` (or `HARNESSER_API_KEY`); requests use
+`HARNESSER_GATEWAY_API_KEY` (or `HARNESSER_OPENAI_API_KEY` / `HARNESSER_API_KEY`) or a file via `--api-key-file` / `HARNESSER_GATEWAY_API_KEY_FILE`; requests use
 `Authorization: Bearer <key>` or `X-API-KEY`. `GET /health` stays
 unauthenticated. Pi currently supports the basic profile lifecycle only and
 does not claim `Capability::Chat`, so Pi profiles are not exposed by the
 gateway yet.
+
+Fallback deployments can narrow and mark what the gateway exposes:
+`--model-filter` (or `HARNESSER_OPENAI_MODEL_FILTER`) takes comma-separated
+model-id prefixes and keeps only presets whose model matches (e.g.
+`opencode-go/`); `--label-prefix` (or `HARNESSER_OPENAI_LABEL_PREFIX`)
+prefixes every preset name, adds a leading tag and description line; and
+`--banner` (or `HARNESSER_OPENAI_BANNER`) prepends a Markdown warning block to
+every response, both streamed and non-streamed.
 
 ## CLI reference
 
@@ -661,7 +669,7 @@ interactive.
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
 | `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | tools, MCP servers, agents, skills and Code Mode calls, the latest calls of one thing, or a profile's pruning alert |
 | `harn board [--port <n>]` | open the local browser dashboard for agents, calls and permission rules |
-| `harn openai [--host host] [--port 8091] [--api-key key] [--workspace dir] [--timeout seconds]` | OpenAI-compatible `/v1` gateway over profile/agent/model presets |
+| `harn gateway [--host host] [--port 8091] [--api-key key \| --api-key-file file] [--workspace dir] [--timeout seconds] [--model-filter prefixes] [--label-prefix text] [--banner text]` | OpenAI-compatible `/v1` gateway over profile/agent/model presets |
 | `harn catalog ...` | show/import/update/add catalog plugins |
 | `harn install <kind> <source> --profile <id> ...` | install one asset into a profile overlay |
 | `harn overlay list\|path --profile <id>` | inspect a profile overlay |

@@ -70,7 +70,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
     match command {
         "tui" => harnesser_tui::run(&core).map(|_| 0),
         "board" => handle_board(&core, &rest),
-        "openai" | "serve-openai" => handle_openai(&core, &rest),
+        "gateway" | "serve-gateway" => handle_openai(&core, &rest),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(0)
@@ -1708,7 +1708,8 @@ usage:
   harn                              open the TUI
   harn tui                          open the TUI
   harn board [--port <n>]           open the local browser dashboard
-  harn openai [--host host] [--port 8091] [--api-key key] [--workspace dir] [--timeout seconds]
+  harn gateway [--host host] [--port 8091] [--api-key key | --api-key-file file] [--workspace dir]
+               [--timeout seconds] [--model-filter prefixes] [--label-prefix text] [--banner text]
                                     OpenAI-compatible /v1 endpoint over profiles;
                                     model = harness/profile/agent/model preset
   harn list                         list profiles

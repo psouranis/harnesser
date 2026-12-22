@@ -66,7 +66,7 @@ operations (measure, verify, agent prompt capture, prompt reads and overlay
 install/update) run as one-at-a-time background jobs using a fresh `Core`
 over the same roots, with errors redacted before reaching the browser.
 
-`harn openai` serves the OpenAI-compatible facade on its own listener,
+`harn gateway` serves the OpenAI-compatible facade on its own listener,
 delegating chat turns to the profile's adapter via `Harness::chat` so
 OpenWebUI or another frontend never talks to OpenCode or model providers
 directly. Its conversation→session state is persisted beside other harn

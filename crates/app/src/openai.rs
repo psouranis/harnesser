@@ -35,6 +35,9 @@ pub struct Config {
     pub api_key: Option<String>,
     pub workspace: PathBuf,
     pub timeout: Duration,
+    pub model_filter: Option<String>,
+    pub label_prefix: String,
+    pub banner: Option<String>,
 }
 
 impl Config {
@@ -46,10 +49,29 @@ impl Config {
                 .map_err(|_| Error::InvalidInput("--port takes 0 to 65535".into()))?,
             None => DEFAULT_PORT,
         };
-        let api_key = flag_value(rest, "--api-key")?
+        let mut api_key = flag_value(rest, "--api-key")?
+            .or_else(|| std::env::var("HARNESSER_GATEWAY_API_KEY").ok())
             .or_else(|| std::env::var("HARNESSER_OPENAI_API_KEY").ok())
             .or_else(|| std::env::var("HARNESSER_API_KEY").ok())
             .filter(|key| !key.is_empty());
+        if api_key.is_none() {
+            let key_file = flag_value(rest, "--api-key-file")?
+                .or_else(|| std::env::var("HARNESSER_GATEWAY_API_KEY_FILE").ok())
+                .or_else(|| std::env::var("HARNESSER_OPENAI_API_KEY_FILE").ok())
+                .filter(|path| !path.is_empty());
+            if let Some(path) = key_file {
+                let key = fs::read_to_string(&path)
+                    .map_err(|err| Error::io(format!("read API key file {path}"), err))?
+                    .trim()
+                    .to_string();
+                if key.is_empty() {
+                    return Err(Error::InvalidInput(format!(
+                        "API key file is empty: {path}"
+                    )));
+                }
+                api_key = Some(key);
+            }
+        }
         let workspace = flag_value(rest, "--workspace")?
             .map(PathBuf::from)
             .unwrap_or(std::env::current_dir().map_err(|err| Error::io("current directory", err))?);
@@ -65,15 +87,35 @@ impl Config {
                 .ok()
                 .filter(|seconds| *seconds > 0)
                 .ok_or_else(|| Error::InvalidInput("--timeout takes seconds above 0".into()))?,
-            None => std::env::var("HARNESSER_OPENAI_TIMEOUT_SECONDS")
+            None => std::env::var("HARNESSER_GATEWAY_TIMEOUT_SECONDS")
+                .or_else(|_| std::env::var("HARNESSER_OPENAI_TIMEOUT_SECONDS"))
                 .ok()
                 .and_then(|raw| raw.parse::<u64>().ok())
                 .filter(|seconds| *seconds > 0)
                 .unwrap_or(DEFAULT_TIMEOUT_SECS),
         };
+        let model_filter = flag_value(rest, "--model-filter")?
+            .or_else(|| std::env::var("HARNESSER_GATEWAY_MODEL_FILTER").ok())
+            .or_else(|| std::env::var("HARNESSER_OPENAI_MODEL_FILTER").ok())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let mut label_prefix = flag_value(rest, "--label-prefix")?
+            .or_else(|| std::env::var("HARNESSER_GATEWAY_LABEL_PREFIX").ok())
+            .or_else(|| std::env::var("HARNESSER_OPENAI_LABEL_PREFIX").ok())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !label_prefix.is_empty() {
+            label_prefix.push(' ');
+        }
+        let banner = flag_value(rest, "--banner")?
+            .or_else(|| std::env::var("HARNESSER_GATEWAY_BANNER").ok())
+            .or_else(|| std::env::var("HARNESSER_OPENAI_BANNER").ok())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         if !is_loopback(&host) && api_key.is_none() {
             return Err(Error::InvalidInput(
-                "refusing a non-loopback bind without an API key; pass --api-key or set HARNESSER_OPENAI_API_KEY"
+                "refusing a non-loopback bind without an API key; pass --api-key/--api-key-file or set HARNESSER_GATEWAY_API_KEY"
                     .into(),
             ));
         }
@@ -83,6 +125,9 @@ impl Config {
             api_key,
             workspace,
             timeout: Duration::from_secs(timeout_secs),
+            model_filter,
+            label_prefix,
+            banner,
         })
     }
 }
@@ -175,7 +220,7 @@ impl OpenAiState {
         if let Ok(mut bytes) = serde_json::to_vec_pretty(&*sessions) {
             bytes.push(b'\n');
             if let Err(err) = atomic_write(&self.sessions_path, &bytes, 0o600) {
-                eprintln!("harn openai: could not persist session map: {err}");
+                eprintln!("harn gateway: could not persist session map: {err}");
             }
         }
     }
@@ -188,7 +233,7 @@ pub fn serve(core: &Core, config: Config) -> Result<()> {
         .local_addr()
         .map_err(|err| Error::io("read openai address", err))?;
     let state = OpenAiState::load(core.roots().state_dir.join("openai/sessions.json"));
-    println!("harn openai: {}", base_url(&config.host, addr.port()));
+    println!("harn gateway: {}", base_url(&config.host, addr.port()));
     println!("Workspace: {}", config.workspace.display());
     println!("Turn timeout: {}s", config.timeout.as_secs());
     if config.api_key.is_some() {
@@ -467,13 +512,13 @@ fn handle_connection(
     }
     match (request.method.as_str(), path) {
         ("GET", "/v1/models") => {
-            let presets = presets(core)?;
+            let presets = presets(core, config)?;
             let data: Vec<Value> = presets.iter().map(model_json).collect();
             send_json(&mut stream, 200, &json!({"object": "list", "data": data}))
         }
         ("GET", p) if p.starts_with("/v1/models/") => {
             let id = &p["/v1/models/".len()..];
-            let presets = presets(core)?;
+            let presets = presets(core, config)?;
             match presets.into_iter().find(|preset| preset.id == id) {
                 Some(preset) => send_json(&mut stream, 200, &model_json(&preset)),
                 None => send_error(&mut stream, 404, format!("model not found: {id}")),
@@ -506,7 +551,7 @@ fn handle_chat(
     let Some(model_id) = body.get("model").and_then(Value::as_str) else {
         return send_error(stream, 400, "missing model");
     };
-    let presets = match presets(core) {
+    let presets = match presets(core, config) {
         Ok(presets) => presets,
         Err(err) => return send_error(stream, 500, err.to_string()),
     };
@@ -592,6 +637,7 @@ fn handle_chat(
         .unwrap_or(false);
     let id = completion_id();
     let created = now_unix();
+    let banner = banner_text(config);
     if stream_response {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
         stream
@@ -605,6 +651,16 @@ fn handle_chat(
             "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]
         });
         write_sse(stream, &role_chunk)?;
+        if let Some(banner) = &banner {
+            let banner_chunk = json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": preset.id,
+                "choices": [{"index": 0, "delta": {"content": banner}, "finish_reason": null}]
+            });
+            write_sse(stream, &banner_chunk)?;
+        }
         let result = {
             let mut write_chunk = |delta: ChatDelta<'_>| -> Result<()> {
                 let (field, text) = match delta {
@@ -688,7 +744,8 @@ fn handle_chat(
                 } else {
                     outcome.finish_reason.as_str()
                 };
-                let mut content = outcome.text.clone();
+                let mut content = banner.clone().unwrap_or_default();
+                content.push_str(&outcome.text);
                 for diff in &outcome.diffs {
                     content.push_str(&render_diff(diff));
                 }
@@ -861,6 +918,14 @@ fn fnv1a(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+fn banner_text(config: &Config) -> Option<String> {
+    config
+        .banner
+        .as_ref()
+        .map(|banner| format!("{}\n\n", banner.trim()))
+        .filter(|banner| banner.len() > 2)
 }
 
 fn model_json(preset: &Preset) -> Value {
@@ -1086,7 +1151,21 @@ fn preset_metadata(info: &PresetInfo<'_>) -> (String, Vec<String>) {
     (lines.join("\n"), tags)
 }
 
-fn presets(core: &Core) -> Result<Vec<Preset>> {
+fn model_allowed(model: Option<&str>, filter: Option<&str>) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    let Some(model) = model else {
+        return false;
+    };
+    filter
+        .split(',')
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty())
+        .any(|prefix| model.starts_with(prefix))
+}
+
+fn presets(core: &Core, config: &Config) -> Result<Vec<Preset>> {
     let catalog_models = catalog_models(&core.roots().catalog_dir);
     let mut presets = Vec::new();
     for summary in core.profiles()? {
@@ -1134,6 +1213,9 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
                 other => other,
             };
             for model in &model_list {
+                if !model_allowed(model.as_deref(), config.model_filter.as_deref()) {
+                    continue;
+                }
                 let model_label = model.as_deref().unwrap_or("default");
                 let id = format!(
                     "{}/{}/{}/{}",
@@ -1143,7 +1225,7 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
                 let model_name = model_info
                     .map(|meta| meta.label.clone())
                     .unwrap_or_else(|| "default".to_string());
-                let (description, tags) = preset_metadata(&PresetInfo {
+                let (mut description, mut tags) = preset_metadata(&PresetInfo {
                     harness_name,
                     profile_id: &summary.id,
                     profile_description: &profile.description,
@@ -1153,13 +1235,20 @@ fn presets(core: &Core) -> Result<Vec<Preset>> {
                     model_id: model.as_deref(),
                     model: model_info,
                 });
+                let mut name = format!("{harness_name} · {agent_label} · {model_name}");
+                if !config.label_prefix.is_empty() {
+                    let mark = config.label_prefix.trim();
+                    name = format!("{}{}", config.label_prefix, name);
+                    description = format!("**{mark}**\n\n{description}");
+                    add_tag(&mut tags, mark);
+                }
                 presets.push(Preset {
                     id,
                     profile: summary.id.clone(),
                     harness: summary.harness.clone(),
                     agent: agent.clone(),
                     model: model.clone(),
-                    name: format!("{harness_name} · {agent_label} · {model_name}"),
+                    name,
                     description,
                     tags,
                 });
@@ -1422,6 +1511,9 @@ mod tests {
             api_key: api_key.map(str::to_string),
             workspace: root.join("work"),
             timeout: Duration::from_secs(5),
+            model_filter: None,
+            label_prefix: String::new(),
+            banner: None,
         }
     }
 
@@ -1429,7 +1521,8 @@ mod tests {
     fn lists_profile_agent_model_presets() {
         let root = temp("models");
         let core = scaffold(&root);
-        let list = presets(&core).unwrap();
+        let config = test_config(&root, None);
+        let list = presets(&core, &config).unwrap();
         let ids: Vec<&str> = list.iter().map(|preset| preset.id.as_str()).collect();
         assert!(ids.contains(&"opencode/minimal/architect/opencode-go/deepseek-v4.1-flash"));
         assert!(ids.contains(&"opencode/minimal/architect/local/qwen4-256k"));
@@ -1457,6 +1550,82 @@ mod tests {
         assert_eq!(
             local.tags,
             ["OpenCode", "minimal", "architect", "primary", "local"]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filters_models_and_marks_fallback_presets_and_responses() {
+        let root = temp("fallback");
+        let core = scaffold(&root);
+        let harness = TestHarness::default();
+        let mut roots = core.roots().clone();
+        roots.catalog_dir = root.join("catalog");
+        let core = Core::new(roots, Box::new(harness));
+        let mut config = test_config(&root, None);
+        config.model_filter = Some("opencode-go/".into());
+        config.label_prefix = "⚠ Fallback ".into();
+        config.banner = Some("⚠ Fallback runtime".into());
+        let state = OpenAiState::load(core.roots().state_dir.join("openai/sessions.json"));
+
+        let list = presets(&core, &config).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list.iter().all(|preset| preset
+            .model
+            .as_deref()
+            .unwrap()
+            .starts_with("opencode-go/")));
+        assert!(list
+            .iter()
+            .all(|preset| preset.name.starts_with("⚠ Fallback ")));
+        assert!(list
+            .iter()
+            .all(|preset| preset.description.starts_with("**⚠ Fallback**")));
+        assert!(list
+            .iter()
+            .all(|preset| preset.tags.iter().any(|tag| tag == "⚠ Fallback")));
+
+        let models = request_once(
+            &core,
+            &state,
+            &config,
+            b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(!models.contains("local/qwen4-256k"), "{models}");
+        assert!(models.contains("⚠ Fallback"), "{models}");
+        assert!(models.contains("⚠ Fallback runtime") == false);
+
+        let body = json!({
+            "model": "opencode/minimal/architect/opencode-go/deepseek-v4.1-flash",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let response = request_once(
+            &core,
+            &state,
+            &config,
+            &post("/v1/chat/completions", &body, None),
+        );
+        let parsed: Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("⚠ Fallback runtime\n\nhello world"));
+
+        let stream_body = json!({
+            "model": "opencode/minimal/architect/opencode-go/deepseek-v4.1-flash",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let stream = request_once(
+            &core,
+            &state,
+            &config,
+            &post("/v1/chat/completions", &stream_body, None),
+        );
+        assert!(
+            stream.contains("\"content\":\"⚠ Fallback runtime\\n\\n\""),
+            "{stream}"
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -1549,7 +1718,12 @@ mod tests {
             .prompt
             .contains("System instructions from the client:\nbe brief"));
         assert!(first.prompt.contains("User request:\nhi"));
-        let key = conversation_key(&body, &presets(&core).unwrap()[0], "be brief", "hi");
+        let key = conversation_key(
+            &body,
+            &presets(&core, &config).unwrap()[0],
+            "be brief",
+            "hi",
+        );
         assert_eq!(state.session(&key).as_deref(), Some("ses_test"));
 
         let second = request_once(

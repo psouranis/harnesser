@@ -4,6 +4,11 @@
 harn launch lean --box fix-login            # in a Git repository
 harn launch lean ./api --box fix-login -- --continue
 harn launch lean --box fix-login --allow rust,github.com
+
+harn box                                    # every box, and what changed in it
+harn box diff fix-login                     # review, new files included
+harn box run fix-login -- make test         # run what the agent wrote, inside
+harn box rm fix-login                       # clean up
 ```
 
 A box confines one agent to one Git worktree. The first launch creates the
@@ -33,8 +38,22 @@ fails: it never falls back to an open one.
 | Local network, Tailscale, everything else on this machine | absent |
 | Memory and processes | half of the RAM and 4096 tasks, with a systemd user session |
 
-The agent edits and you commit. When it exits, harn prints the command that
-shows the diff.
+## Reviewing
+
+The agent edits and you commit.
+
+- `harn box diff <name>` shows everything that differs from the last commit. A
+  plain `git diff` leaves out new files. Files that `.gitignore` covers are not
+  shown, so look at changes to that file too. Git's own options go after `--`,
+  such as `-- --stat`.
+- `harn box run <name> -- <command>` runs a command in the box, with the same
+  limits as the agent and without your models. Use it for tests and builds:
+  outside the box they would run the agent's code with all your access.
+- `harn box rm <name>` removes the worktree and the box's home. It refuses while
+  the agent runs or something is not committed, and keeps the branch. Files that
+  `.gitignore` covers are deleted without asking, as `git worktree remove` does.
+
+Run them in the repository, or add its folder after the name.
 
 ## Sites
 
@@ -88,7 +107,7 @@ need your Claude login.
 - **Credentials in the repository.** A token in a remote's URL in
   `.git/config` is readable.
 - **Running its code yourself.** Tests, builds, editors and `make` run what the
-  agent wrote, outside the box. Read the diff first.
+  agent wrote, outside the box. Use `harn box run`, or read the diff first.
 - **Git repositories the agent makes in the worktree.** Git runs commands named
   in a repository's config, and many shell prompts call Git. When the agent
   exits, harn lists such repositories; check or delete them before you go there.
@@ -103,21 +122,16 @@ need your Claude login.
 - MCP servers that need files from your home folder, other than the toolchains
   above, do not start, so OpenCode reports them as failed.
 - Everything after `--` goes to OpenCode, so `--box` must come before it.
-- Sessions stay in the box's own home, so `harn usage` and the board do not
-  count them yet.
+- `harn usage` and the board count a box's tool calls once its agent exits, not
+  while it runs.
 
 ## Files
 
 ```
 ~/.local/state/harnesser/worktrees/<repository>/<box>/   the worktree
 ~/.local/state/harnesser/boxes/<repository>/<box>/       private home and config
+~/.local/state/harnesser/box-sessions.db                 tool calls, for the usage counts
 ```
 
-`HARNESSER_STATE_DIR` moves both, `HARNESSER_WORKTREES_DIR` only the worktrees.
-To remove a box, commit or discard its changes first, then:
-
-```sh
-git worktree remove <worktree>      # refuses while there are changes
-git branch -d fix-login             # refuses while it is not merged
-rm -r ~/.local/state/harnesser/boxes/<repository>/fix-login
-```
+`HARNESSER_STATE_DIR` moves them all, `HARNESSER_WORKTREES_DIR` only the
+worktrees.

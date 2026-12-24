@@ -553,16 +553,26 @@ impl Core {
         AgentBox::open(&self.roots, from, name)
     }
 
+    /// Like [`Core::open_box`], but only finds one that is there.
+    pub fn find_box(&self, from: &Path, name: &str) -> Result<AgentBox> {
+        AgentBox::find(&self.roots, from, name)
+    }
+
+    pub fn boxes(&self) -> Result<Vec<AgentBox>> {
+        AgentBox::all(&self.roots)
+    }
+
     /// Runs a profile confined to `agent_box`. Unlike [`Core::launch`], one
     /// profile can run in several boxes at once. `notify` gets what the user
-    /// should know before the agent starts. Returns the exit code, and the
-    /// sites the agent asked for and did not get.
+    /// should know before the agent starts; `run` starts it and waits. Returns
+    /// the exit code, and the sites the agent asked for and did not get.
     pub fn launch_box(
         &self,
         id: &str,
         agent_box: &AgentBox,
-        args: Vec<String>,
+        request: &LaunchRequest,
         notify: &dyn Fn(&str),
+        run: impl FnOnce(Command) -> Result<i32>,
     ) -> Result<(i32, BTreeMap<String, u32>)> {
         validate_id(id)?;
         let harness = self.harness_for(&self.store.load(id)?.harness)?;
@@ -576,24 +586,44 @@ impl Core {
         let _running = agent_box.lock()?;
         let (_, _, plan) = self.plan_into(id, None, agent_box.config())?;
         harness.apply(&plan, ApplyMode::Full)?;
-        let request = LaunchRequest {
-            directory: Some(agent_box.worktree.clone()),
-            args,
-        };
-        let spec = harness.launch_spec(&plan, &request)?;
+        let spec = harness.launch_spec(&plan, request)?;
         let models = ModelAccess::start(harness.box_models(&plan, &self.roots.home)?)?;
-        let mut needs = harness.box_needs(&plan, &self.roots.home, &models)?;
+        let needs = harness.box_needs(&plan, &self.roots.home, &models)?;
         needs.notes.iter().for_each(|note| notify(note));
-        let mut sites = agent_box.sites()?;
-        sites.extend(needs.sites.iter().cloned());
-        let proxy = SiteProxy::start(sites)?;
-        needs.proxy = Some(proxy.port());
-        let status = agent_box
-            .command(&spec, &needs)?
-            .status()
-            .map_err(|err| Error::io(format!("start box {}", agent_box.name), err))?;
+        let launch = agent_box.record_launch(id)?;
+        let result = run_with_sites(agent_box, &spec, needs, run)?;
+        if let Some(name) = agent_box.full_name() {
+            let state_dir = &self.roots.state_dir;
+            let kept = harness.keep_box_usage(state_dir, &agent_box.home(), &name, &launch);
+            if let Err(err) = kept {
+                notify(&format!(
+                    "this launch is missing from the usage counts: {err}"
+                ));
+            }
+        }
         harness.verify_after_launch(&plan)?;
-        Ok((status.code().unwrap_or(1), proxy.blocked()))
+        Ok(result)
+    }
+
+    /// Runs any program in `agent_box`, such as the tests of what its agent
+    /// wrote. It gets the allowed sites, but no models.
+    pub fn run_in_box(
+        &self,
+        agent_box: &AgentBox,
+        program: &str,
+        args: &[String],
+        run: impl FnOnce(Command) -> Result<i32>,
+    ) -> Result<(i32, BTreeMap<String, u32>)> {
+        let _running = agent_box.lock()?;
+        let spec = LaunchSpec {
+            program: program.to_string(),
+            args: args.to_vec(),
+            env: BTreeMap::new(),
+            cwd: None,
+            unset_env: vec![],
+            config_dir: None,
+        };
+        run_with_sites(agent_box, &spec, BoxNeeds::default(), run)
     }
 
     fn spawn(&self, id: &str, spec: LaunchSpec) -> Result<i32> {
@@ -676,6 +706,23 @@ fn move_file_no_replace(old: &std::path::Path, new: &std::path::Path) -> std::io
         return Err(err);
     }
     Ok(())
+}
+
+fn run_with_sites(
+    agent_box: &AgentBox,
+    spec: &LaunchSpec,
+    mut needs: BoxNeeds,
+    run: impl FnOnce(Command) -> Result<i32>,
+) -> Result<(i32, BTreeMap<String, u32>)> {
+    let mut sites = agent_box.sites()?;
+    sites.extend(needs.sites.iter().cloned());
+    let proxy = SiteProxy::start(sites)?;
+    needs.proxy = Some(proxy.port());
+    let result = run(agent_box.command(spec, &needs)?);
+    // Also when it ran out of time: nothing may still write in the box when
+    // harn looks at what is there.
+    agent_box.stop()?;
+    Ok((result?, proxy.blocked()))
 }
 
 #[cfg(test)]

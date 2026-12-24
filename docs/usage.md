@@ -576,8 +576,8 @@ harn eval run evals/hard.json --profile minimal --model local/qwen4 --auto --san
 harn eval compare <run-dir> <run-dir> ...
 ```
 
-`--auto` requires `--sandbox` (bubblewrap with read-only `/`, writable work
-directory, private `HOME`) or `--unsafe`. Reports include pass rate, wall time,
+`--auto` requires `--sandbox` (each case and its `shell` checks run in a
+[box](boxes.md), without internet) or `--unsafe`. Reports include pass rate, wall time,
 tool calls, tokens, and per-case stdout/stderr logs. See
 [../evals/README.md](../evals/README.md) and [eval.md](eval.md) for the suite
 format and methodology.

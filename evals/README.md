@@ -6,9 +6,9 @@ Run a profile against a local suite and keep the raw trajectory plus a report.
 harn eval run evals/hard.json --profile default --model local/qwen4 --auto --sandbox
 ```
 
-`--auto` approves tool calls; it requires `--sandbox` (bubblewrap: `/`
-read-only, private writable `HOME` and work directory) or an explicit
-`--unsafe`. `--repeat N` repeats every case; `--out DIR` chooses the output
+`--auto` approves tool calls; it requires `--sandbox` (a
+[box](../docs/boxes.md): only the work directory is writable, no internet
+except your models) or an explicit `--unsafe`. `--repeat N` repeats every case; `--out DIR` chooses the output
 directory. `harn eval compare <run-dir>...` prints runs, pass rate, and mean
 calls/time/tokens per run across profiles.
 
@@ -44,8 +44,8 @@ Fixtures live under `fixtures/hard/`. Cases may set `timeout_secs`.
 ```
 
 Checks: `contains`, `not_contains`, `equals`, `max_words`, `tool_used`,
-`tool_not_used`, `shell` (runs a command in the case work directory, passes on
-exit 0). `.jsonl` suites are accepted; each line is one case.
+`tool_not_used`, `shell` (runs a command in the case work directory, in the same
+box with `--sandbox`; passes on exit 0). `.jsonl` suites are accepted; each line is one case.
 
 ## Output
 

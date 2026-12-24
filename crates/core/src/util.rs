@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,6 +55,42 @@ pub fn remove_any(path: &Path) -> Result<()> {
             .map_err(|err| Error::io(format!("remove {}", path.display()), err)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(Error::io(format!("stat {}", path.display()), err)),
+    }
+}
+
+/// Like [`remove_any`], also for folders that [`make_deletable`] is for.
+pub fn remove_tree(path: &Path) -> Result<()> {
+    make_deletable(path);
+    remove_any(path)
+}
+
+/// Some programs make their folders read-only, as Go does with its downloads,
+/// and nothing in those can be deleted.
+pub fn make_deletable(path: &Path) {
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(meta) = fs::symlink_metadata(&folder) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700));
+        }
+        folders.extend(
+            fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    entry
+                        .file_type()
+                        .is_ok_and(|kind| kind.is_dir())
+                        .then(|| entry.path())
+                }),
+        );
     }
 }
 

@@ -1,12 +1,12 @@
-use harnesser_core::ports::ApplyMode;
-use harnesser_core::{Core, Error, Result};
+use harnesser_core::ports::{ApplyMode, Capability, LaunchRequest};
+use harnesser_core::util::remove_tree;
+use harnesser_core::{AgentBox, Core, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -103,8 +103,9 @@ struct Manifest {
     repeat: usize,
     auto: bool,
     timeout_secs: u64,
-    profile_dir: PathBuf,
-    overrides_path: PathBuf,
+    sandbox: bool,
+    /// `None` in a box, which has its own.
+    profile_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,14 +216,15 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
             .map(|profile| profile.id.clone())
             .ok_or_else(|| Error::InvalidInput("no profiles".into()))?
     };
-    if core.running_for(&profile)?.is_some() {
+    // A box makes its own config; without one, the profile's is rebuilt.
+    if !sandbox && core.running_for(&profile)?.is_some() {
         return Err(Error::InvalidInput(format!(
-            "profile {profile} is running; stop it before evaluating it"
+            "profile {profile} is running; stop it first, or pass --sandbox"
         )));
     }
     let selected = core.profile(&profile)?;
     let harness = core.harness_for(&selected.harness)?;
-    if !harness.supports(harnesser_core::ports::Capability::Eval) {
+    if !harness.supports(Capability::Eval) {
         return Err(Error::InvalidInput(format!(
             "accuracy/speed evals are not supported by the {} harness",
             selected.harness
@@ -256,8 +258,7 @@ pub fn run(core: &Core, args: &[String]) -> Result<EvalReport> {
     };
     if auto && !sandbox && !unsafe_ {
         return Err(Error::InvalidInput(
-            "--auto runs model commands: pass --sandbox (bubblewrap, read-only home) or --unsafe"
-                .into(),
+            "--auto runs model commands: pass --sandbox (each case in a box) or --unsafe".into(),
         ));
     }
     execute(core, &suite, &suite_path, &suite_name, &options)
@@ -304,7 +305,8 @@ fn execute(
     suite_name: &str,
     options: &Options,
 ) -> Result<EvalReport> {
-    let prepared = prepare(core, &options.profile, options.dry_run)?;
+    let apply = !options.dry_run && !options.sandbox;
+    let prepared = prepare(core, &options.profile, apply)?;
     let suite_dir = suite_path.parent().unwrap_or_else(|| Path::new("."));
     let started = now_unix();
     let start = Instant::now();
@@ -321,8 +323,12 @@ fn execute(
                     case.id, options.profile, run
                 );
                 println!("  cwd: {}", work.display());
-                println!("  env OPENCODE_CONFIG_DIR={}", prepared.dest.display());
-                println!("  env OPENCODE_CONFIG={}", prepared.env["OPENCODE_CONFIG"]);
+                if options.sandbox {
+                    println!("  in a box");
+                } else {
+                    println!("  env OPENCODE_CONFIG_DIR={}", prepared.dest.display());
+                    println!("  env OPENCODE_CONFIG={}", prepared.env["OPENCODE_CONFIG"]);
+                }
                 println!("  prompt: {}", case.prompt);
             }
         }
@@ -353,8 +359,8 @@ fn execute(
         repeat: options.repeat,
         auto: options.auto,
         timeout_secs: options.timeout_secs,
-        profile_dir: prepared.dest.clone(),
-        overrides_path: prepared.dest.join("overrides.json"),
+        sandbox: options.sandbox,
+        profile_dir: (!options.sandbox).then(|| prepared.dest.clone()),
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     manifest_bytes.push(b'\n');
@@ -382,6 +388,7 @@ fn execute(
             let stdout_path = case_dir.join("stdout.jsonl");
             let stderr_path = case_dir.join("stderr.log");
             let outcome = run_case(
+                core,
                 &prepared,
                 case,
                 run,
@@ -417,9 +424,9 @@ fn execute(
     Ok(report)
 }
 
-fn prepare(core: &Core, profile: &str, dry_run: bool) -> Result<Prepared> {
+fn prepare(core: &Core, profile: &str, apply: bool) -> Result<Prepared> {
     let dest = core.roots().generated_dir(core.harness_id(), profile);
-    if !dry_run {
+    if apply {
         core.apply(profile, None, ApplyMode::Full)?;
     }
     let mut env = BTreeMap::new();
@@ -435,7 +442,9 @@ fn prepare(core: &Core, profile: &str, dry_run: bool) -> Result<Prepared> {
     Ok(Prepared { dest, env })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_case(
+    core: &Core,
     prepared: &Prepared,
     case: &Case,
     run: usize,
@@ -444,96 +453,90 @@ fn run_case(
     stderr_path: &Path,
     options: &Options,
 ) -> Result<CaseResult> {
-    let program =
-        std::env::var("HARNESSER_OPENCODE_BIN").unwrap_or_else(|_| "opencode".to_string());
-    let mut sandbox_home = None;
-    let mut command = if options.sandbox {
-        let home = work.parent().unwrap_or(work).join("sandbox-home");
-        let _ = fs::create_dir_all(home.join(".local/share/opencode"));
-        // bubblewrap needs absolute paths even when --out is relative.
-        let work_abs = work.canonicalize().unwrap_or_else(|_| work.to_path_buf());
-        let home_abs = home.canonicalize().unwrap_or_else(|_| home.clone());
-        sandbox_home = Some(home_abs.clone());
-        let mut command = Command::new("bwrap");
-        command.args([
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--bind",
-        ]);
-        command.arg(&work_abs);
-        command.arg(&work_abs);
-        command.arg("--bind");
-        command.arg(&home_abs);
-        command.arg(&home_abs);
-        command.arg("--chdir");
-        command.arg(&work_abs);
-        command.arg("--");
-        command.arg(&program);
-        command
-    } else {
-        let mut command = Command::new(&program);
-        command.current_dir(work);
-        command
-    };
-    if let Some(home) = &sandbox_home {
-        command.env("HOME", home);
-    }
-    command.args(["run", "--standalone", "--format", "json", "--archived"]);
-    command.args(["--title", &format!("eval {} #{}", case.id, run)]);
+    let title = format!("eval {} #{}", case.id, run);
+    let mut args: Vec<String> = ["run", "--format", "json", "--archived"]
+        .iter()
+        .chain(&["--title", &title])
+        .map(|arg| arg.to_string())
+        .collect();
     if let Some(model) = &options.model {
-        command.args(["--model", model]);
+        args.extend(["--model".to_string(), model.clone()]);
     }
     if options.auto {
-        command.arg("--auto");
+        args.push("--auto".to_string());
     }
-    command.arg(&case.prompt);
-    command.envs(&prepared.env);
-    command.env(harnesser_opencode::tags::NO_TAG, "1");
-    command.env_remove("OPENCODE_CONFIG_CONTENT");
-    command.env_remove("OPENCODE_CLI_CONFIG_CONTENT");
-    let stdout = File::create(stdout_path)
-        .map_err(|err| Error::io(format!("create {}", stdout_path.display()), err))?;
-    let stderr = File::create(stderr_path)
-        .map_err(|err| Error::io(format!("create {}", stderr_path.display()), err))?;
-    command.stdout(Stdio::from(stdout));
-    command.stderr(Stdio::from(stderr));
-    let start = Instant::now();
-    let mut child = command
-        .spawn()
-        .map_err(|err| Error::io(format!("start {program}"), err))?;
-    let timeout = Duration::from_secs(case.timeout_secs.unwrap_or(options.timeout_secs));
-    let mut timed_out = false;
-    let exit_code = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| Error::io("wait for eval process", err))?
-        {
-            break status.code();
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    args.push(case.prompt.clone());
+
+    let create = |path: &Path| {
+        File::create(path).map_err(|err| Error::io(format!("create {}", path.display()), err))
     };
+    let (stdout, stderr) = (create(stdout_path)?, create(stderr_path)?);
+    let timeout = Duration::from_secs(case.timeout_secs.unwrap_or(options.timeout_secs));
+    let start = Instant::now();
+    let mut exit_code = None;
+    let wait = |mut command: Command| {
+        command.stdout(stdout).stderr(stderr);
+        exit_code = finish_within(command, timeout)?;
+        Ok(exit_code.unwrap_or(1))
+    };
+    let agent_box = match options.sandbox {
+        true => Some(case_box(core, work)?),
+        false => None,
+    };
+    if let Some(agent_box) = &agent_box {
+        let request = LaunchRequest {
+            directory: None,
+            args,
+        };
+        let notify = |note: &str| {
+            if run == 1 {
+                eprintln!("harn: {}: {note}", case.id);
+            }
+        };
+        let (_, blocked) = core.launch_box(&options.profile, agent_box, &request, &notify, wait)?;
+        for site in blocked.keys() {
+            notify(&format!("blocked site {site}"));
+        }
+    } else {
+        let program =
+            std::env::var("HARNESSER_OPENCODE_BIN").unwrap_or_else(|_| "opencode".to_string());
+        let mut command = Command::new(program);
+        command
+            .current_dir(work)
+            .arg("--standalone")
+            .args(args)
+            .envs(&prepared.env)
+            .env(harnesser_opencode::tags::NO_TAG, "1")
+            .env_remove("OPENCODE_CONFIG_CONTENT")
+            .env_remove("OPENCODE_CLI_CONFIG_CONTENT");
+        wait(command)?;
+    }
+    let duration_ms = start.elapsed().as_millis();
+    let timed_out = exit_code.is_none();
     let stdout = fs::read_to_string(stdout_path).unwrap_or_default();
     let parsed = parse_events(&stdout);
-    let checks = evaluate_checks(case, &parsed, work);
-    let passed = !timed_out && exit_code == Some(0) && checks.iter().all(|check| check.passed);
-    if options.sandbox {
-        // The private HOME holds npm/opencode caches; it is scratch, not evidence.
-        if let Some(parent) = work.parent() {
-            let _ = fs::remove_dir_all(parent.join("sandbox-home"));
-        }
+    // The checks run what the agent wrote, so they belong in the box too.
+    let checks = evaluate_checks(case, &parsed, &|script| {
+        let args = ["-c".to_string(), script.to_string()];
+        let Some(agent_box) = &agent_box else {
+            let output = Command::new("sh").args(args).current_dir(work).output();
+            return output.map_err(|err| Error::io("start sh", err));
+        };
+        let mut found = None;
+        core.run_in_box(agent_box, "sh", &args, |mut command| {
+            let output = command
+                .output()
+                .map_err(|err| Error::io("start the box", err))?;
+            let code = output.status.code().unwrap_or(1);
+            found = Some(output);
+            Ok(code)
+        })?;
+        found.ok_or_else(|| Error::InvalidInput("the check did not run".into()))
+    });
+    let passed = exit_code == Some(0) && checks.iter().all(|check| check.passed);
+    if agent_box.is_some() {
+        // The private home holds caches; it is scratch, not evidence.
+        let _ = remove_tree(&box_dir(work));
     }
     Ok(CaseResult {
         id: case.id.clone(),
@@ -542,7 +545,7 @@ fn run_case(
         passed,
         exit_code,
         timed_out,
-        duration_ms: start.elapsed().as_millis(),
+        duration_ms,
         session_id: parsed.session_id,
         tokens: parsed.tokens,
         output: parsed.output,
@@ -552,6 +555,37 @@ fn run_case(
         stdout_path: stdout_path.to_path_buf(),
         stderr_path: stderr_path.to_path_buf(),
     })
+}
+
+/// Beside the case's work folder, which is all its agent can change.
+fn box_dir(work: &Path) -> PathBuf {
+    work.with_file_name("box")
+}
+
+fn case_box(core: &Core, work: &Path) -> Result<AgentBox> {
+    AgentBox::for_folder(core.roots(), work, &box_dir(work))
+}
+
+/// The exit code, or `None` when time ran out.
+fn finish_within(mut command: Command, timeout: Duration) -> Result<Option<i32>> {
+    let start = Instant::now();
+    let mut child = command
+        .spawn()
+        .map_err(|err| Error::io("start the eval", err))?;
+    loop {
+        let status = child
+            .try_wait()
+            .map_err(|err| Error::io("wait for eval process", err))?;
+        if let Some(status) = status {
+            return Ok(Some(status.code().unwrap_or(1)));
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[derive(Default)]
@@ -621,7 +655,11 @@ fn parse_events(text: &str) -> Parsed {
     parsed
 }
 
-fn evaluate_checks(case: &Case, parsed: &Parsed, work: &Path) -> Vec<CheckResult> {
+fn evaluate_checks(
+    case: &Case,
+    parsed: &Parsed,
+    shell: &dyn Fn(&str) -> Result<Output>,
+) -> Vec<CheckResult> {
     case.checks
         .iter()
         .map(|check| {
@@ -661,30 +699,23 @@ fn evaluate_checks(case: &Case, parsed: &Parsed, work: &Path) -> Vec<CheckResult
                         format!("tool {value:?} was not used"),
                     )
                 }
-                Check::Shell { value } => {
-                    let output = std::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(value)
-                        .current_dir(work)
-                        .output();
-                    match output {
-                        Ok(output) if output.status.success() => {
-                            ("shell", true, format!("`{value}` passed"))
-                        }
-                        Ok(output) => {
-                            let stderr = String::from_utf8_lossy(&output.stderr);
-                            (
-                                "shell",
-                                false,
-                                format!(
-                                    "`{value}` failed: {}",
-                                    stderr.lines().next().unwrap_or("no output")
-                                ),
-                            )
-                        }
-                        Err(err) => ("shell", false, format!("`{value}` could not run: {err}")),
+                Check::Shell { value } => match shell(value) {
+                    Ok(output) if output.status.success() => {
+                        ("shell", true, format!("`{value}` passed"))
                     }
-                }
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        (
+                            "shell",
+                            false,
+                            format!(
+                                "`{value}` failed: {}",
+                                stderr.lines().next().unwrap_or("no output")
+                            ),
+                        )
+                    }
+                    Err(err) => ("shell", false, format!("`{value}` could not run: {err}")),
+                },
             };
             CheckResult {
                 check: name.to_string(),
@@ -872,7 +903,7 @@ mod tests {
         assert_eq!(parsed.output, "OK");
         assert_eq!(parsed.tools, vec!["shell"]);
         assert_eq!(parsed.calls, vec!["shell"]);
-        let checks = evaluate_checks(&case(), &parsed, std::path::Path::new("."));
+        let checks = evaluate_checks(&case(), &parsed, &|_| unreachable!());
         assert_eq!(parsed.tokens.input, 10);
         assert_eq!(parsed.tokens.output, 2);
         assert!(checks[0].passed);

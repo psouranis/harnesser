@@ -92,6 +92,12 @@ fn secure_mode(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
+/// The name that calls from this harness's boxes are kept under. Everything
+/// that counts or lists a harness's calls includes them.
+pub fn boxes(harness: &str) -> String {
+    format!("{harness}:boxes")
+}
+
 /// The store file for a harn state directory.
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join("activity").join("store.db")
@@ -642,7 +648,7 @@ impl Store {
     pub fn parent_map(&self, harness: &str) -> Result<HashMap<String, String>> {
         let mut query = self
             .conn
-            .prepare("SELECT session_id, parent_id FROM sessions WHERE harness = ?1 AND parent_id IS NOT NULL")
+            .prepare("SELECT session_id, parent_id FROM sessions WHERE harness IN (?1, ?1 || ':boxes') AND parent_id IS NOT NULL")
             .map_err(|err| db("prepare parents", err))?;
         let rows = query
             .query_map([harness], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -655,7 +661,7 @@ impl Store {
         let found: Option<i64> = self
             .conn
             .query_row(
-                "SELECT min(at) FROM calls WHERE harness = ?1",
+                "SELECT min(at) FROM calls WHERE harness IN (?1, ?1 || ':boxes')",
                 [harness],
                 |row| row.get(0),
             )
@@ -711,7 +717,7 @@ impl Store {
         };
         let sql = format!(
             "SELECT at, session_id, kind, name, tool, skill_id, agent_id, status, duration_ms
-             FROM calls WHERE harness = ?1 AND {filter}"
+             FROM calls WHERE harness IN (?1, ?1 || ':boxes') AND {filter}"
         );
         let mut query = self
             .conn
@@ -814,7 +820,7 @@ impl Store {
             "SELECT c.at, c.kind, c.name, c.status, c.duration_ms, COALESCE(s.title, ''), c.input, c.error
              FROM calls c
              LEFT JOIN sessions s ON s.harness = c.harness AND s.session_id = c.session_id
-             WHERE c.harness = ?1 AND {filter}
+             WHERE c.harness IN (?1, ?1 || ':boxes') AND {filter}
              ORDER BY c.at DESC, c.source_rowid DESC, c.sub_index ASC
              LIMIT ?{last}"
         );
@@ -875,7 +881,7 @@ impl Store {
         let sql = format!(
             "SELECT c.at, c.session_id, c.status, c.duration_ms, c.input
              FROM calls c
-             WHERE c.harness = ?1 AND {filter}
+             WHERE c.harness IN (?1, ?1 || ':boxes') AND {filter}
                AND c.hidden = 0 AND c.kind = 'tool'
                AND COALESCE(c.tool, c.name) IN ('shell', 'bash')
                AND c.input <> ''
@@ -922,7 +928,7 @@ impl Store {
                     COALESCE(c.tool, c.name), c.input
                  FROM calls c
                  LEFT JOIN sessions s ON s.harness = c.harness AND s.session_id = c.session_id
-                 WHERE c.harness = ?1 AND c.owner = ?2 AND c.status = 'running' AND c.tool IS NOT NULL
+                 WHERE c.harness IN (?1, ?1 || ':boxes') AND c.owner = ?2 AND c.status = 'running' AND c.tool IS NOT NULL
                  ORDER BY c.at DESC, c.source_rowid DESC
                  LIMIT ?3",
             )

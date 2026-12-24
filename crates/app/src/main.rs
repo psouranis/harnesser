@@ -3,7 +3,7 @@ use harnesser_core::folders;
 use harnesser_core::gate::parse_sites;
 use harnesser_core::ports::{ApplyMode, Capability, LaunchRequest};
 use harnesser_core::protocol;
-use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
+use harnesser_core::{AgentBox, Core, Error, OverlayKind, Result, Roots};
 use harnesser_opencode::{context, prune, usage, OpenCodeHarness};
 use harnesser_pi::PiHarness;
 use serde::Serialize;
@@ -15,10 +15,11 @@ mod openai;
 mod prompt;
 mod upgrade;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn self_profile() -> String {
     "default".to_string()
@@ -428,7 +429,8 @@ fn run(raw: Vec<String>) -> Result<i32> {
             }
             if let Some(name) = box_name {
                 let from = here(directory.as_deref())?;
-                return launch_box(&core, &id, &from, &name, allow.as_deref(), after);
+                let dir = directory.as_deref();
+                return launch_box(&core, &id, &from, dir, &name, allow.as_deref(), after);
             }
             core.launch(
                 &id,
@@ -438,6 +440,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
                 },
             )
         }
+        "box" => handle_box(&core, &rest, json),
         "use" => handle_use(&core, &rest, json),
         "usage" => handle_usage(&core, &rest, json),
         "panel" => {
@@ -1090,6 +1093,7 @@ fn launch_box(
     core: &Core,
     id: &str,
     from: &Path,
+    directory: Option<&Path>,
     name: &str,
     allow: Option<&str>,
     args: Vec<String>,
@@ -1121,29 +1125,164 @@ fn launch_box(
     if !harnesser_core::sandbox::limits_available() {
         eprintln!("harn: no systemd user session, so this box has no memory or process limit");
     }
-    let (code, blocked) =
-        core.launch_box(id, &agent_box, args, &|note| eprintln!("harn: {note}"))?;
-    if !blocked.is_empty() {
+    let request = LaunchRequest {
+        directory: Some(agent_box.worktree.clone()),
+        args,
+    };
+    let notify = |note: &str| eprintln!("harn: {note}");
+    let (code, blocked) = core.launch_box(id, &agent_box, &request, &notify, run_to_end)?;
+    report_blocked(&blocked);
+    warn_planted(&agent_box);
+    let place = match directory {
+        Some(directory) => format!(" {}", directory.display()),
+        None => String::new(),
+    };
+    eprintln!("harn: review with: harn box diff {name}{place}");
+    Ok(code)
+}
+
+fn run_to_end(mut command: Command) -> Result<i32> {
+    let status = command
+        .status()
+        .map_err(|err| Error::io("start the box", err))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn report_blocked(blocked: &BTreeMap<String, u32>) {
+    if let Some(first) = blocked.keys().next() {
         let sites: Vec<&str> = blocked.keys().map(String::as_str).collect();
         eprintln!("harn: blocked sites: {}", sites.join(", "));
-        eprintln!("harn: to allow one from now on, add: --allow {}", sites[0]);
+        eprintln!("harn: to allow one from now on, launch with: --allow {first}");
     }
+}
+
+fn warn_planted(agent_box: &AgentBox) {
     let planted = agent_box.planted_repositories();
     if planted.is_empty() {
-        eprintln!("harn: review with: git -C {worktree} diff");
-        return Ok(code);
+        return;
     }
     eprintln!("harn: WARNING: there are Git repositories inside the worktree. Git runs commands");
     eprintln!("harn: named in their config, so check or delete them before you go there:");
+    // Quoted: the agent picked these names, and your terminal obeys some.
     for path in planted.iter().take(5) {
-        eprintln!("harn:   {}", path.display());
+        eprintln!("harn:   {path:?}");
     }
     if planted.len() > 5 {
         eprintln!("harn:   and {} more", planted.len() - 5);
     }
-    // A plain `git diff` would look into the ones in submodule folders.
-    eprintln!("harn: review with: git -C {worktree} diff --ignore-submodules=dirty");
-    Ok(code)
+}
+
+/// `harn box`: what the agents in boxes did, and cleaning up after them.
+fn handle_box(core: &Core, rest: &[String], json: bool) -> Result<i32> {
+    let split = rest.iter().position(|arg| arg == "--");
+    let (own, after) = match split {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, &[][..]),
+    };
+    if let Some(flag) = own
+        .iter()
+        .find(|arg| arg.starts_with('-') && *arg != "--json")
+    {
+        return Err(Error::InvalidInput(format!("unknown option {flag}")));
+    }
+    let words: Vec<&str> = own
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let (action, name, directory) = match words[..] {
+        [] | ["list"] if after.is_empty() => return list_boxes(core, json),
+        [action @ ("diff" | "run" | "rm"), name] => (action, name, None),
+        [action @ ("diff" | "run" | "rm"), name, directory] => {
+            (action, name, Some(Path::new(directory)))
+        }
+        _ => {
+            return Err(Error::InvalidInput(
+                "box takes list, diff <name>, run <name> -- <command>, or rm <name>".into(),
+            ))
+        }
+    };
+    let agent_box = core.find_box(&here(directory)?, name)?;
+    match (action, after) {
+        ("diff", options) => {
+            let code = agent_box.diff(options)?;
+            warn_planted(&agent_box);
+            Ok(code)
+        }
+        ("run", [program, args @ ..]) => {
+            let (code, blocked) = core.run_in_box(&agent_box, program, args, run_to_end)?;
+            report_blocked(&blocked);
+            Ok(code)
+        }
+        ("rm", []) => {
+            agent_box.remove()?;
+            println!("removed box {name}; its branch is still there");
+            Ok(0)
+        }
+        ("run", []) => Err(Error::InvalidInput(
+            "say what to run: harn box run <name> -- <command>".into(),
+        )),
+        _ => Err(Error::InvalidInput(format!(
+            "box {action} takes nothing after --"
+        ))),
+    }
+}
+
+fn list_boxes(core: &Core, json: bool) -> Result<i32> {
+    let boxes = core.boxes()?;
+    let now = harnesser_core::util::now_unix();
+    let mut rows = Vec::new();
+    let mut listed = Vec::new();
+    for agent_box in &boxes {
+        let running = agent_box.is_running();
+        let changes = if agent_box.worktree.exists() {
+            agent_box.changes().ok()
+        } else {
+            None
+        };
+        let last = agent_box.launches().pop();
+        let state = match (running, changes) {
+            (true, Some(count)) => format!("running, {count} changed"),
+            (true, None) => "running".to_string(),
+            (false, Some(0)) => "no changes".to_string(),
+            (false, Some(count)) => format!("{count} changed"),
+            (false, None) => "no worktree".to_string(),
+        };
+        let used = match &last {
+            Some(last) => format!("{}, {}", last.profile, ago(last.at, now)),
+            None => "not started yet".to_string(),
+        };
+        rows.push([agent_box.name.clone(), state, used, agent_box.repository()]);
+        listed.push(serde_json::json!({
+            "name": agent_box.name,
+            "repository": agent_box.repository(),
+            "worktree": agent_box.worktree,
+            "running": running,
+            "changes": changes,
+            "last": last,
+        }));
+    }
+    if json {
+        print_json(&listed, vec![])?;
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("no boxes; make one with: harn launch <profile> --box <name>");
+        return Ok(0);
+    }
+    let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
+    let widths = [0, 1, 2].map(|column| width(column).unwrap_or(0));
+    let mut out = String::new();
+    for [name, state, used, repository] in &rows {
+        out += &format!(
+            "{name:<a$}  {state:<b$}  {used:<c$}  {repository}\n",
+            a = widths[0],
+            b = widths[1],
+            c = widths[2]
+        );
+    }
+    show(&out);
+    Ok(0)
 }
 
 fn linked_profile(core: &Core, directory: Option<&Path>) -> Result<String> {
@@ -1249,7 +1388,7 @@ fn handle_openai(core: &Core, rest: &[String]) -> Result<i32> {
 /// `harn usage`: what agents used, or the latest calls of one thing.
 fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
     use std::fmt::Write as _;
-    let database = usage::database(&core.roots().home);
+    let databases = usage::databases(core.roots());
     let now = harnesser_core::util::now_unix();
     let days = match flag_value(rest, "--days")? {
         Some(days) => days
@@ -1281,7 +1420,7 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
         return Err(Error::InvalidInput("--alert needs --profile <id>".into()));
     }
     let tags = harnesser_opencode::tags::load(&core.roots().state_dir);
-    let owned = usage::read_owned(&database, days, now, &tags)?;
+    let owned = usage::read_owned(&databases, days, now, &tags)?;
     let found = match &profile {
         Some(id) => owned
             .profiles
@@ -1321,7 +1460,7 @@ fn handle_usage(core: &Core, rest: &[String], json: bool) -> Result<i32> {
                 found.days
             )));
         };
-        let calls = usage::recent(&database, kind, &target, 50)?;
+        let calls = usage::recent(&databases, kind, &target, 50)?;
         if json {
             print_json(&calls, vec![])?;
         } else {
@@ -1849,6 +1988,12 @@ usage:
   harn launch [id] [dir] --box <name> [--allow <sites>] [-- args]
                                     the same, confined to its own Git worktree;
                                     sites: names, go, node, python, rust, or none
+  harn box                          list the boxes and what changed in them
+  harn box diff <name> [dir] [-- git diff options]
+                                    what differs from the last commit, new files too
+  harn box run <name> [dir] -- <command>
+                                    run its tests, or anything else, inside the box
+  harn box rm <name> [dir]          remove the worktree and the box's own home
   harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
   harn usage [name] [--days <n>] [--profile <id>]
                                     what agents used, or the latest calls of one tool

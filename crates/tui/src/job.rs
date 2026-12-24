@@ -182,12 +182,12 @@ impl App<'_> {
             return;
         }
         let (send, done) = mpsc::channel();
-        let database = usage::database(&self.core.roots().home);
+        let databases = usage::databases(self.core.roots());
         let state = self.core.roots().state_dir.clone();
         std::thread::spawn(move || {
             let now = harnesser_core::util::now_unix();
             let tags = harnesser_opencode::tags::load(&state);
-            let found = usage::read_owned(&database, prune::WINDOW_DAYS, now, &tags);
+            let found = usage::read_owned(&databases, prune::WINDOW_DAYS, now, &tags);
             let _ = send.send(found.map_err(|err| err.to_string()));
         });
         self.usage_run = Some(done);
@@ -215,9 +215,9 @@ impl App<'_> {
             ));
             return;
         }
-        let database = usage::database(&self.core.roots().home);
+        let databases = usage::databases(self.core.roots());
         self.start(format!("Reading the latest {name} calls"), move |_| {
-            let calls = usage::recent(&database, kind, &name, 200)?;
+            let calls = usage::recent(&databases, kind, &name, 200)?;
             Ok(Done::Text {
                 title: format!("Latest {name} calls"),
                 note: format!(

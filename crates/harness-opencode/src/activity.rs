@@ -3,8 +3,9 @@
 //! OpenCode remains the source of truth. The sync is incremental by
 //! `session_part.rowid`, refreshes sessions with running calls so status and
 //! duration updates are picked up, and re-evaluates profile ownership when
-//! the tag files change.
+//! the tag files change. Calls from boxes come from harn's own copy of them.
 
+use crate::box_usage;
 use crate::tags::{self, Tags};
 use crate::usage::{self, DAY};
 use harnesser_core::{redact, util, Error, Result};
@@ -81,7 +82,12 @@ pub fn sync_to_store(state_dir: &Path, database: &Path, store: &mut Store, now: 
     let _serial = SYNC.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let result = (|| {
         let _lock = SyncLock::acquire(state_dir)?;
-        sync_inner(state_dir, database, store, now)
+        let tags = tags::load(state_dir);
+        let boxes = box_usage::file(state_dir);
+        if boxes.is_file() {
+            sync_inner(&harnesser_store::boxes(HARNESS), &tags, &boxes, store, now)?;
+        }
+        sync_inner(HARNESS, &tags, database, store, now)
     })();
     if result.is_err() {
         let _ = store.record_error(HARNESS, "OpenCode sessions are unavailable", now);
@@ -98,29 +104,34 @@ fn source_max_rowid(open: &Connection) -> Result<i64> {
     .map_err(|_| unavailable())
 }
 
-fn sync_inner(state_dir: &Path, database: &Path, store: &mut Store, now: u64) -> Result<()> {
-    let tags = tags::load(state_dir);
+fn sync_inner(
+    harness: &str,
+    tags: &Tags,
+    database: &Path,
+    store: &mut Store,
+    now: u64,
+) -> Result<()> {
     let open = usage::open(database)?;
     let (sessions, parents) = load_sessions(&open)?;
     let source_max = source_max_rowid(&open)?;
-    let mut state = store.state(HARNESS)?;
+    let mut state = store.state(harness)?;
     if state.cursor > source_max {
         // The source database was recreated or restored with lower row ids.
-        store.reset_harness(HARNESS)?;
-        state = store.state(HARNESS)?;
+        store.reset_harness(harness)?;
+        state = store.state(harness)?;
     }
     let sessions_hash = sessions_hash(&sessions);
     let sessions_changed = state.sessions_hash != sessions_hash;
     if sessions_changed {
-        store.replace_sessions(HARNESS, &sessions)?;
-        store.set_sessions_hash(HARNESS, sessions_hash)?;
+        store.replace_sessions(harness, &sessions)?;
+        store.set_sessions_hash(harness, sessions_hash)?;
     }
 
-    let hash = tags_hash(&tags);
+    let hash = tags_hash(tags);
     if state.tags_hash != hash || sessions_changed {
         let mut changes = Vec::new();
-        for row in store.call_owners(HARNESS)? {
-            let owner = usage::owner_of(&row.session_id, row.at, &tags, &parents);
+        for row in store.call_owners(harness)? {
+            let owner = usage::owner_of(&row.session_id, row.at, tags, &parents);
             if owner != row.owner {
                 changes.push(OwnerChange {
                     source_rowid: row.source_rowid,
@@ -129,21 +140,21 @@ fn sync_inner(state_dir: &Path, database: &Path, store: &mut Store, now: u64) ->
                 });
             }
         }
-        store.update_owners(HARNESS, &changes, hash)?;
+        store.update_owners(harness, &changes, hash)?;
     }
 
     let cutoff = now.saturating_sub(RETENTION_DAYS * DAY);
-    let mut cursor = store.state(HARNESS)?.cursor;
-    let mut active: BTreeSet<i64> = store.running_rows(HARNESS)?.into_iter().collect();
+    let mut cursor = store.state(harness)?.cursor;
+    let mut active: BTreeSet<i64> = store.running_rows(harness)?.into_iter().collect();
     let mut touched: BTreeSet<String> = BTreeSet::new();
     loop {
-        let batch = read_after(&open, cursor, BATCH, &tags, &parents, cutoff)?;
+        let batch = read_after(&open, cursor, BATCH, tags, &parents, cutoff)?;
         active.extend(batch.running_rows);
         for row in &batch.rows {
             touched.insert(row.session_id.clone());
         }
         if batch.max_rowid.is_some() || !batch.rows.is_empty() {
-            store.replace_calls(HARNESS, &batch.rows, batch.max_rowid, now)?;
+            store.replace_calls(harness, &batch.rows, batch.max_rowid, now)?;
         }
         if let Some(max) = batch.max_rowid {
             cursor = max;
@@ -157,7 +168,7 @@ fn sync_inner(state_dir: &Path, database: &Path, store: &mut Store, now: u64) ->
     if !active.is_empty() {
         let mut updated = Vec::new();
         for rowid in &active {
-            match read_rowid(&open, *rowid, &tags, &parents, cutoff)? {
+            match read_rowid(&open, *rowid, tags, &parents, cutoff)? {
                 Some(rows) => {
                     for row in &rows {
                         touched.insert(row.session_id.clone());
@@ -168,10 +179,10 @@ fn sync_inner(state_dir: &Path, database: &Path, store: &mut Store, now: u64) ->
             }
         }
         if !missing.is_empty() {
-            store.delete_source_rows(HARNESS, &missing)?;
+            store.delete_source_rows(harness, &missing)?;
         }
         if !updated.is_empty() {
-            store.replace_calls(HARNESS, &updated, None, now)?;
+            store.replace_calls(harness, &updated, None, now)?;
         }
     }
     if !touched.is_empty() {
@@ -180,21 +191,21 @@ fn sync_inner(state_dir: &Path, database: &Path, store: &mut Store, now: u64) ->
             .filter(|session| touched.contains(&session.session_id))
             .cloned()
             .collect();
-        store.upsert_sessions(HARNESS, &rows)?;
+        store.upsert_sessions(harness, &rows)?;
     }
 
-    if now.saturating_sub(store.state(HARNESS)?.last_reconcile_at) >= RECONCILE_SECS {
-        reconcile_source(&open, store)?;
-        store.set_last_reconcile(HARNESS, now)?;
+    if now.saturating_sub(store.state(harness)?.last_reconcile_at) >= RECONCILE_SECS {
+        reconcile_source(harness, &open, store)?;
+        store.set_last_reconcile(harness, now)?;
     }
-    store.prune_before(HARNESS, cutoff)?;
-    store.prune_sessions(HARNESS)?;
-    store.replace_calls(HARNESS, &[], None, now)?;
+    store.prune_before(harness, cutoff)?;
+    store.prune_sessions(harness)?;
+    store.replace_calls(harness, &[], None, now)?;
     Ok(())
 }
 
-fn reconcile_source(open: &Connection, store: &mut Store) -> Result<()> {
-    let mut missing: HashSet<i64> = store.cached_source_rowids(HARNESS)?.into_iter().collect();
+fn reconcile_source(harness: &str, open: &Connection, store: &mut Store) -> Result<()> {
+    let mut missing: HashSet<i64> = store.cached_source_rowids(harness)?.into_iter().collect();
     if missing.is_empty() {
         return Ok(());
     }
@@ -208,7 +219,7 @@ fn reconcile_source(open: &Connection, store: &mut Store) -> Result<()> {
     }
     if !missing.is_empty() {
         let ids: Vec<i64> = missing.into_iter().collect();
-        store.delete_source_rows(HARNESS, &ids)?;
+        store.delete_source_rows(harness, &ids)?;
     }
     Ok(())
 }

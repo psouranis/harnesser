@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod adapters;
 mod apply;
+pub mod box_usage;
 mod boxed;
 mod chat;
 mod config;
@@ -31,6 +32,7 @@ use harnesser_core::ports::{
     ApplyMode, ApplyReport, BoxNeeds, ChatDelta, ChatOutcome, ChatRequest, FilePlan, Harness,
     LaunchRequest, LaunchSpec, Plan, ScanContext,
 };
+use harnesser_core::sandbox::Launch;
 use harnesser_core::Result;
 use std::path::Path;
 
@@ -69,6 +71,16 @@ impl Harness for OpenCodeHarness {
 
     fn box_needs(&self, plan: &Plan, home: &Path, models: &ModelAccess) -> Result<BoxNeeds> {
         boxed::needs(&plan.dest, home, models)
+    }
+
+    fn keep_box_usage(
+        &self,
+        state_dir: &Path,
+        home: &Path,
+        box_name: &str,
+        launch: &Launch,
+    ) -> Result<()> {
+        box_usage::keep(state_dir, home, box_name, launch)
     }
 
     fn verify_after_launch(&self, plan: &Plan) -> Result<()> {

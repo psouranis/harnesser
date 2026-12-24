@@ -1,6 +1,7 @@
 use crate::domain::{Inventory, Item, Profile, RemovalReport, Warning};
 use crate::error::Result;
 use crate::gate::{ModelAccess, ModelApi};
+use crate::sandbox::Launch;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,17 @@ pub trait Harness: Send + Sync {
     /// cannot work without, so that a box lets exactly that in.
     fn box_needs(&self, _plan: &Plan, _home: &Path, _models: &ModelAccess) -> Result<BoxNeeds> {
         Ok(BoxNeeds::default())
+    }
+    /// Runs after the agent in a box exited, to keep what the usage counts
+    /// need. The agent could write anything in `home`, the box's own.
+    fn keep_box_usage(
+        &self,
+        _state_dir: &Path,
+        _home: &Path,
+        _box_name: &str,
+        _launch: &Launch,
+    ) -> Result<()> {
+        Ok(())
     }
     /// Runs after a launched app exits; fails loudly if it stripped generated
     /// files that must stay intact.

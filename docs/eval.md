@@ -22,9 +22,9 @@ That turns opinion questions into data:
 - does skill X help, hurt, or change tool usage?
 - (planned) same suite, different harness — one matrix, one verdict table.
 
-`--auto` needs `--sandbox`: each case runs inside `bwrap` with `/` read-only,
-its own writable work directory and private `HOME` (`--unsafe` opt-outs the
-guard). `harn eval compare <run-dir>...` prints runs, pass rate, and mean
+`--auto` needs `--sandbox`: each case runs in a [box](boxes.md) that can change
+only its own work directory, reaches your models and no sites, and also runs the
+`shell` checks (`--unsafe` opts out). `harn eval compare <run-dir>...` prints runs, pass rate, and mean
 calls/time/tokens per run across profiles. Suite format:
 [evals/README.md](../evals/README.md).
 

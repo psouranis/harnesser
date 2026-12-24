@@ -133,8 +133,8 @@ pub fn alert_for(core: &Core, id: &str, now: u64) -> Result<Option<Prune>> {
     if found.first(id).is_none() {
         return Ok(None);
     }
-    let database = usage::database(&core.roots().home);
-    let owned = usage::read_owned(&database, WINDOW_DAYS, now, &found)?;
+    let databases = usage::databases(core.roots());
+    let owned = usage::read_owned(&databases, WINDOW_DAYS, now, &found)?;
     let own = owned.profiles.get(id).cloned().unwrap_or_default();
     alert_with_usage(core, id, &own, now)
 }

@@ -4,7 +4,7 @@
 
 use crate::tags::Tags;
 use harnesser_core::domain::ItemKind;
-use harnesser_core::{redact, Core, Error, Result};
+use harnesser_core::{redact, Core, Error, Result, Roots};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
@@ -146,6 +146,14 @@ pub fn database(home: &Path) -> PathBuf {
         .join("opencode/opencode.db")
 }
 
+/// Every database to count: OpenCode's own, and what harn kept of boxes.
+pub fn databases(roots: &Roots) -> Vec<PathBuf> {
+    let boxes = crate::box_usage::file(&roots.state_dir);
+    let mut all = vec![database(&roots.home)];
+    all.extend(Some(boxes).filter(|path| path.is_file()));
+    all
+}
+
 pub(crate) fn open(database: &Path) -> Result<Connection> {
     if !database.is_file() {
         return Err(Error::InvalidInput(format!(
@@ -284,34 +292,35 @@ pub struct Owned {
     pub other: Usage,
 }
 
-pub fn read(database: &Path, days: u64, now: u64) -> Result<Usage> {
-    read_owned(database, days, now, &Tags::default()).map(|owned| owned.all)
+pub fn read(databases: &[PathBuf], days: u64, now: u64) -> Result<Usage> {
+    read_owned(databases, days, now, &Tags::default()).map(|owned| owned.all)
 }
 
 /// Like `read`, and also per profile. A call belongs to the profile tagged
 /// on its session most recently before it; a session without a tag yet
 /// belongs to whoever ran its parent session then; anything else is other.
-pub fn read_owned(database: &Path, days: u64, now: u64, tags: &Tags) -> Result<Owned> {
-    let open = open(database)?;
+pub fn read_owned(databases: &[PathBuf], days: u64, now: u64, tags: &Tags) -> Result<Owned> {
+    let open: Vec<Connection> = databases
+        .iter()
+        .map(|path| open(path))
+        .collect::<Result<_>>()?;
     let days = days.clamp(1, 36_500);
     let asked = now.saturating_sub(days * DAY);
-    let oldest: Option<i64> = open
-        .query_row("SELECT min(time_created) FROM session_part", [], |row| {
-            row.get(0)
-        })
-        .map_err(failed)?;
+    let mut oldest: Option<i64> = None;
+    for open in &open {
+        let found: Option<i64> = open
+            .query_row("SELECT min(time_created) FROM session_part", [], |row| {
+                row.get(0)
+            })
+            .map_err(failed)?;
+        oldest = oldest.into_iter().chain(found).min();
+    }
     let start = asked.max(oldest.unwrap_or_default().max(0) as u64 / 1000);
     let days = now.saturating_sub(start).div_ceil(DAY).clamp(1, days);
     let start = now.saturating_sub(days * DAY);
 
     // Older databases or other layouts may lack parents; then none inherit.
-    let parents: HashMap<String, String> = open
-        .prepare("SELECT id, parent_id FROM session_v2 WHERE parent_id IS NOT NULL")
-        .and_then(|mut query| {
-            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect()
-        })
-        .unwrap_or_default();
+    let parents: HashMap<String, String> = open.iter().flat_map(parent_map).collect();
 
     // Each profile counts from its first tag, or the window start if later.
     let mut windows: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
@@ -339,9 +348,12 @@ pub fn read_owned(database: &Path, days: u64, now: u64, tags: &Tags) -> Result<O
         None
     };
 
-    let mut query = open
-        .prepare(
-            "SELECT session_id, time_created,
+    let (mut all, mut other) = (Acc::default(), Acc::default());
+    let mut profiles: BTreeMap<String, Acc> = BTreeMap::new();
+    for open in &open {
+        let mut query = open
+            .prepare(
+                "SELECT session_id, time_created,
                 data ->> '$.name',
                 data ->> '$.state.status',
                 data ->> '$.time.ran',
@@ -353,44 +365,42 @@ pub fn read_owned(database: &Path, days: u64, now: u64, tags: &Tags) -> Result<O
                 END
              FROM session_part
              WHERE type = 'tool' AND time_created >= ?1",
-        )
-        .map_err(failed)?;
-    let mut rows = query.query([(start * 1000) as i64]).map_err(failed)?;
-
-    let (mut all, mut other) = (Acc::default(), Acc::default());
-    let mut profiles: BTreeMap<String, Acc> = BTreeMap::new();
-    while let Some(found) = rows.next().map_err(failed)? {
-        // Unexpected types count as missing, so one odd row cannot hide the rest.
-        let text = |index: usize| found.get::<_, Option<String>>(index).ok().flatten();
-        let number = |index: usize| {
-            let value = found.get::<_, Option<f64>>(index).ok().flatten()?;
-            (value > 0.0).then_some(value as u64)
-        };
-        let (Some(session), Some(at), Some(name)) = (text(0), number(1), text(2)) else {
-            continue;
-        };
-        let row = Row {
-            session,
-            at: at / 1000,
-            failed: text(3).as_deref() == Some("error"),
-            ms: number(4)
-                .zip(number(5))
-                .map(|(ran, done)| done.saturating_sub(ran)),
-        };
-        let extra = text(6);
-        all.add(&row, &name, extra.as_deref(), start, days as usize);
-        match owner(&row.session, row.at) {
-            Some(profile) => {
-                let (_, from, own_days) = windows[&profile];
-                profiles.entry(profile).or_default().add(
-                    &row,
-                    &name,
-                    extra.as_deref(),
-                    from,
-                    own_days as usize,
-                );
+            )
+            .map_err(failed)?;
+        let mut rows = query.query([(start * 1000) as i64]).map_err(failed)?;
+        while let Some(found) = rows.next().map_err(failed)? {
+            // Unexpected types count as missing, so one odd row cannot hide the rest.
+            let text = |index: usize| found.get::<_, Option<String>>(index).ok().flatten();
+            let number = |index: usize| {
+                let value = found.get::<_, Option<f64>>(index).ok().flatten()?;
+                (value > 0.0).then_some(value as u64)
+            };
+            let (Some(session), Some(at), Some(name)) = (text(0), number(1), text(2)) else {
+                continue;
+            };
+            let row = Row {
+                session,
+                at: at / 1000,
+                failed: text(3).as_deref() == Some("error"),
+                ms: number(4)
+                    .zip(number(5))
+                    .map(|(ran, done)| done.saturating_sub(ran)),
+            };
+            let extra = text(6);
+            all.add(&row, &name, extra.as_deref(), start, days as usize);
+            match owner(&row.session, row.at) {
+                Some(profile) => {
+                    let (_, from, own_days) = windows[&profile];
+                    profiles.entry(profile).or_default().add(
+                        &row,
+                        &name,
+                        extra.as_deref(),
+                        from,
+                        own_days as usize,
+                    );
+                }
+                None => other.add(&row, &name, extra.as_deref(), start, days as usize),
             }
-            None => other.add(&row, &name, extra.as_deref(), start, days as usize),
         }
     }
 
@@ -435,7 +445,17 @@ pub enum Kind {
 }
 
 /// The latest calls, newest first. Inputs are one redacted line each.
-pub fn recent(database: &Path, kind: Kind, name: &str, limit: usize) -> Result<Vec<Call>> {
+pub fn recent(databases: &[PathBuf], kind: Kind, name: &str, limit: usize) -> Result<Vec<Call>> {
+    let mut calls = Vec::new();
+    for database in databases {
+        calls.extend(recent_in(database, kind, name, limit)?);
+    }
+    calls.sort_by_key(|call| std::cmp::Reverse(call.at));
+    calls.truncate(limit);
+    Ok(calls)
+}
+
+fn recent_in(database: &Path, kind: Kind, name: &str, limit: usize) -> Result<Vec<Call>> {
     let open = open(database)?;
     let filter = match kind {
         Kind::Tool => "data ->> '$.name' = ?1",
@@ -875,7 +895,7 @@ mod tests {
     #[test]
     fn calls_go_to_the_profile_running_at_the_time() {
         let (path, tags) = owned_database("at");
-        let owned = read_owned(&path, 30, NOW, &tags).unwrap();
+        let owned = read_owned(std::slice::from_ref(&path), 30, NOW, &tags).unwrap();
         let lean = &owned.profiles["lean"].usage;
         let slim = &owned.profiles["slim"].usage;
         assert!(lean.skills.contains_key("early") && !lean.skills.contains_key("later"));
@@ -887,7 +907,10 @@ mod tests {
         assert_eq!(owned.all.calls, 4);
         assert_eq!(
             owned.all.skills.len(),
-            read(&path, 30, NOW).unwrap().skills.len()
+            read(std::slice::from_ref(&path), 30, NOW)
+                .unwrap()
+                .skills
+                .len()
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -895,7 +918,7 @@ mod tests {
     #[test]
     fn profile_window_starts_at_its_first_tag() {
         let (path, tags) = owned_database("window");
-        let owned = read_owned(&path, 30, NOW, &tags).unwrap();
+        let owned = read_owned(std::slice::from_ref(&path), 30, NOW, &tags).unwrap();
         let lean = &owned.profiles["lean"];
         assert_eq!(lean.usage.days, 5);
         assert_eq!(lean.first_tag, NOW - 5 * DAY);
@@ -908,7 +931,7 @@ mod tests {
     #[test]
     fn counts_every_kind_inside_the_window() {
         let path = database("usage");
-        let usage = read(&path, 30, NOW).unwrap();
+        let usage = read(std::slice::from_ref(&path), 30, NOW).unwrap();
         let shell = &usage.tools["shell"];
         assert_eq!((shell.calls, shell.failed, shell.sessions), (3, 1, 2));
         assert_eq!(shell.typical_ms, 250);
@@ -931,38 +954,52 @@ mod tests {
         );
         assert_eq!(mcps["claude"].calls, 0);
         assert_eq!(mcps["other"].calls, 0);
-        assert!(read(&path, u64::MAX, NOW).is_ok());
-        assert_eq!(read(&path, 3650, NOW).unwrap().days, 91);
+        assert!(read(std::slice::from_ref(&path), u64::MAX, NOW).is_ok());
+        assert_eq!(
+            read(std::slice::from_ref(&path), 3650, NOW).unwrap().days,
+            91
+        );
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn recent_calls_are_newest_first_and_redacted() {
         let path = database("recent");
-        let calls = recent(&path, Kind::Tool, "shell", 2).unwrap();
+        let calls = recent(std::slice::from_ref(&path), Kind::Tool, "shell", 2).unwrap();
         let inputs: Vec<&str> = calls.iter().map(|call| call.input.as_str()).collect();
         assert_eq!(inputs, ["deploy --token ***", "make"]);
         assert_eq!(calls[0].session, "Fix the parser");
-        let calls = recent(&path, Kind::CodeMode, "claude-mem.search", 9).unwrap();
+        let calls = recent(
+            std::slice::from_ref(&path),
+            Kind::CodeMode,
+            "claude-mem.search",
+            9,
+        )
+        .unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].input, "bugs");
-        let mcp = recent(&path, Kind::Mcp, "claude-mem", 9).unwrap();
+        let mcp = recent(std::slice::from_ref(&path), Kind::Mcp, "claude-mem", 9).unwrap();
         assert_eq!(mcp.len(), 3);
         assert_eq!(mcp[0].input, "bugs");
         assert_eq!(mcp[1].status, "error");
-        assert_eq!(recent(&path, Kind::Agent, "coder", 9).unwrap().len(), 1);
+        assert_eq!(
+            recent(std::slice::from_ref(&path), Kind::Agent, "coder", 9)
+                .unwrap()
+                .len(),
+            1
+        );
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn a_missing_or_foreign_database_is_an_error() {
-        assert!(read(Path::new("/nonexistent/x.db"), 30, NOW).is_err());
+        assert!(read(&["/nonexistent/x.db".into()], 30, NOW).is_err());
         let path = std::env::temp_dir().join(format!("harn-empty-{}.db", std::process::id()));
         Connection::open(&path)
             .unwrap()
             .execute_batch("CREATE TABLE other (id TEXT)")
             .unwrap();
-        assert!(read(&path, 30, NOW).is_err());
+        assert!(read(std::slice::from_ref(&path), 30, NOW).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

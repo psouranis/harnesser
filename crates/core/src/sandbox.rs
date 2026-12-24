@@ -11,14 +11,16 @@ use crate::ports::{BoxNeeds, LaunchSpec};
 use crate::roots::Roots;
 use crate::service::profiles::validate_id;
 use crate::state::LockGuard;
-use crate::util::{atomic_write, remove_any};
+use crate::util::{atomic_write, make_deletable, now_unix, remove_any, remove_tree};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Names are looked up by the proxy, outside the box. This one refuses at
 /// once, so that programs which do not use the proxy fail quickly.
@@ -69,13 +71,22 @@ const ENVIRONMENT: [&str; 11] = [
 /// before the agent starts.
 const SESSION: [&str; 2] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
 
+/// When a box was started, and with which profile.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Launch {
+    /// Unix seconds.
+    pub at: u64,
+    pub profile: String,
+}
+
 /// One box: a worktree the agent may change, and a private home folder.
 #[derive(Clone, Debug)]
 pub struct AgentBox {
     pub name: String,
     pub worktree: PathBuf,
-    /// The repository's own Git folder, which the worktree points into.
-    git_dir: PathBuf,
+    /// The repository's own Git folder, which the worktree points into. `None`
+    /// for a box around a plain folder.
+    git_dir: Option<PathBuf>,
     /// Kept between launches: `home/` and the profile's `config/`.
     dir: PathBuf,
     user_home: PathBuf,
@@ -86,6 +97,73 @@ impl AgentBox {
     /// Opens the box `name` for the repository `from` is in, creating its
     /// worktree and branch the first time.
     pub fn open(roots: &Roots, from: &Path, name: &str) -> Result<Self> {
+        let (this, git_dir) = Self::locate(roots, from, name)?;
+        claim(&this.dir, &git_dir)?;
+        if !this.worktree.exists() {
+            add_worktree(from, &this.worktree, name)?;
+        }
+        this.checked(&git_dir)?.prepared()
+    }
+
+    /// The box `name` for the repository `from` is in, if there is one. Its
+    /// worktree may be gone.
+    pub fn find(roots: &Roots, from: &Path, name: &str) -> Result<Self> {
+        let (this, git_dir) = Self::locate(roots, from, name)?;
+        if owner(&this.dir)?.as_ref() != Some(&git_dir) {
+            return Err(Error::InvalidInput(format!(
+                "no box {name} for {}; `harn box` lists them all",
+                git_dir.display()
+            )));
+        }
+        this.checked(&git_dir)
+    }
+
+    /// Every box of every repository.
+    pub fn all(roots: &Roots) -> Result<Vec<Self>> {
+        let folders = |dir: &Path| -> Vec<PathBuf> {
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            let mut found: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+            found.sort();
+            found
+        };
+        let mut all = Vec::new();
+        for dir in folders(&roots.state_dir.join("boxes"))
+            .iter()
+            .flat_map(|repo| folders(repo))
+        {
+            let names = (dir.file_name(), dir.parent().and_then(Path::file_name));
+            let ((Some(name), Some(repo)), Some(git_dir)) = (names, owner(&dir)?) else {
+                continue;
+            };
+            all.push(Self {
+                name: name.to_string_lossy().into_owned(),
+                worktree: roots.worktrees_dir.join(repo).join(name),
+                git_dir: Some(git_dir),
+                user_home: canonical(&roots.home)?,
+                state_dir: roots.state_dir.clone(),
+                dir,
+            });
+        }
+        Ok(all)
+    }
+
+    /// A box around a plain folder instead of a worktree. `dir` is where it
+    /// keeps its home and config.
+    pub fn for_folder(roots: &Roots, folder: &Path, dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir)
+            .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;
+        let this = Self {
+            name: folder.display().to_string(),
+            worktree: canonical(folder)?,
+            git_dir: None,
+            dir: canonical(dir)?,
+            user_home: canonical(&roots.home)?,
+            state_dir: roots.state_dir.clone(),
+        };
+        this.prepared()
+    }
+
+    fn locate(roots: &Roots, from: &Path, name: &str) -> Result<(Self, PathBuf)> {
         validate_id(name).map_err(|_| {
             Error::InvalidInput(format!(
                 "invalid box name {name:?}: use lowercase letters, digits and hyphens"
@@ -100,33 +178,38 @@ impl AgentBox {
             )));
         }
         let repo = repo_name(&git_dir)?;
-        let dir = roots.state_dir.join("boxes").join(&repo).join(name);
-        claim(&dir, &git_dir)?;
-        let worktree = roots.worktrees_dir.join(&repo).join(name);
-        if worktree.exists() {
-            if common_git_dir(&worktree)? != git_dir || !worktree.join(".git").is_file() {
-                return Err(Error::Conflict(format!(
-                    "{} is not a worktree of {}; pick another box name",
-                    worktree.display(),
-                    git_dir.display()
-                )));
-            }
-        } else {
-            add_worktree(from, &worktree, name)?;
-        }
         let this = Self {
             name: name.to_string(),
-            worktree: canonical(&worktree)?,
-            git_dir,
-            dir,
+            worktree: roots.worktrees_dir.join(&repo).join(name),
+            git_dir: Some(git_dir.clone()),
+            dir: roots.state_dir.join("boxes").join(&repo).join(name),
             user_home: canonical(&roots.home)?,
             state_dir: roots.state_dir.clone(),
         };
-        for dir in [this.home(), this.config()] {
+        Ok((this, git_dir))
+    }
+
+    /// Fails if something else is where this box's worktree should be.
+    fn checked(mut self, git_dir: &Path) -> Result<Self> {
+        if self.worktree.exists() {
+            if common_git_dir(&self.worktree)? != git_dir || !self.worktree.join(".git").is_file() {
+                return Err(Error::Conflict(format!(
+                    "{} is not a worktree of {}; pick another box name",
+                    self.worktree.display(),
+                    git_dir.display()
+                )));
+            }
+            self.worktree = canonical(&self.worktree)?;
+        }
+        Ok(self)
+    }
+
+    fn prepared(self) -> Result<Self> {
+        for dir in [self.home(), self.config()] {
             fs::create_dir_all(&dir)
                 .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;
         }
-        Ok(this)
+        Ok(self)
     }
 
     /// The generated profile config this box runs with. Its own copy, so one
@@ -135,15 +218,61 @@ impl AgentBox {
         self.dir.join("config")
     }
 
-    fn home(&self) -> PathBuf {
+    pub(crate) fn home(&self) -> PathBuf {
         self.dir.join("home")
+    }
+
+    /// `<repository>/<box>`; `None` for a box around a plain folder.
+    pub fn full_name(&self) -> Option<String> {
+        self.git_dir.as_ref()?;
+        let repo = self.dir.parent()?.file_name()?.to_string_lossy();
+        Some(format!("{repo}/{}", self.name))
+    }
+
+    /// What the user calls this box's repository.
+    pub fn repository(&self) -> String {
+        let git_dir = self.git_dir.as_deref().unwrap_or(&self.worktree);
+        let named = match git_dir.parent() {
+            Some(parent) if git_dir.ends_with(".git") => parent,
+            _ => git_dir,
+        };
+        named.display().to_string()
+    }
+
+    /// Writes down that the box starts now, where its agent cannot.
+    pub fn record_launch(&self, profile: &str) -> Result<Launch> {
+        let path = self.launches_file();
+        let failed = |err| Error::io(format!("write {}", path.display()), err);
+        let launch = Launch {
+            at: now_unix(),
+            profile: profile.to_string(),
+        };
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(failed)?;
+        writeln!(file, "{}", serde_json::to_string(&launch)?).map_err(failed)?;
+        Ok(launch)
+    }
+
+    /// Oldest first.
+    pub fn launches(&self) -> Vec<Launch> {
+        let text = fs::read_to_string(self.launches_file()).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn launches_file(&self) -> PathBuf {
+        self.dir.join("launches.jsonl")
     }
 
     /// The sites every box of this repository can reach.
     pub fn sites(&self) -> Result<BTreeSet<String>> {
         Ok(self
             .all_sites()?
-            .remove(&self.repository())
+            .remove(&self.sites_key())
             .unwrap_or_default())
     }
 
@@ -154,10 +283,10 @@ impl AgentBox {
     ) -> Result<BTreeSet<String>> {
         let _changing = LockGuard::acquire(&self.state_dir, "allowed-sites")?;
         let mut all = self.all_sites()?;
-        let mut sites = all.remove(&self.repository()).unwrap_or_default();
+        let mut sites = all.remove(&self.sites_key()).unwrap_or_default();
         change(&mut sites);
         if !sites.is_empty() {
-            all.insert(self.repository(), sites.clone());
+            all.insert(self.sites_key(), sites.clone());
         }
         let text = serde_json::to_vec_pretty(&all)
             .map_err(|err| Error::json("write the allowed sites", err))?;
@@ -178,8 +307,9 @@ impl AgentBox {
             .map_err(|err| Error::json(format!("read {}", file.display()), err))
     }
 
-    fn repository(&self) -> String {
-        self.git_dir.display().to_string()
+    fn sites_key(&self) -> String {
+        let key = self.git_dir.as_ref().unwrap_or(&self.worktree);
+        key.display().to_string()
     }
 
     /// Held for as long as the agent runs.
@@ -191,25 +321,56 @@ impl AgentBox {
         })?;
         // The lock names the harn that took it. If that one was killed, its
         // agent may live on.
-        if self.has_processes() {
+        if self.is_running() {
             return Err(busy());
         }
         Ok(guard)
     }
 
-    /// Whether a `bwrap` for this box is alive: the box home is on its command
-    /// line, which the agent cannot change.
-    fn has_processes(&self) -> bool {
+    /// Whether an agent, or anything else, runs in this box.
+    pub fn is_running(&self) -> bool {
+        !self.processes().is_empty()
+    }
+
+    /// Ends whatever runs in this box. Killing the command that started it is
+    /// not enough: `bwrap` outlives that.
+    pub fn stop(&self) -> Result<()> {
+        for _ in 0..100 {
+            let running = self.processes();
+            if running.is_empty() {
+                return Ok(());
+            }
+            // They may be gone by now, so what it says does not matter.
+            Command::new("kill")
+                .arg("-KILL")
+                .args(running)
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|err| Error::io("start kill", err))?;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(Error::InvalidInput(format!(
+            "cannot stop box {}",
+            self.name
+        )))
+    }
+
+    /// The `bwrap`s of this box: its home is on their command line, which the
+    /// agent cannot change.
+    fn processes(&self) -> Vec<String> {
         let home = self.home();
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return false;
-        };
-        entries.flatten().any(|entry| {
-            fs::read(entry.path().join("cmdline")).is_ok_and(|line| {
-                line.split(|byte| *byte == 0)
-                    .any(|arg| arg == home.as_os_str().as_bytes())
+        let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+        entries
+            .filter(|entry| {
+                fs::read(entry.path().join("cmdline")).is_ok_and(|line| {
+                    let mut args = line.split(|byte| *byte == 0);
+                    args.next()
+                        .is_some_and(|program| program.ends_with(b"/bwrap"))
+                        && args.any(|arg| arg == home.as_os_str().as_bytes())
+                })
             })
-        })
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
     }
 
     /// The command that runs `spec` inside this box. Fails when a tool it
@@ -340,9 +501,11 @@ impl AgentBox {
         // The agent edits, you commit: writable Git data would let it plant a
         // hook or config that runs outside the box the next time you use Git.
         args.bind("--bind", &self.worktree, &self.worktree);
-        let pointer = self.worktree.join(".git");
-        args.bind("--ro-bind", &pointer, &pointer);
-        args.bind("--ro-bind", &self.git_dir, &self.git_dir);
+        if let Some(git_dir) = &self.git_dir {
+            let pointer = self.worktree.join(".git");
+            args.bind("--ro-bind", &pointer, &pointer);
+            args.bind("--ro-bind", git_dir, git_dir);
+        }
         args.push(["--chdir".into(), self.worktree.clone().into()]);
         self.clear_links(&args.targets)?;
 
@@ -398,6 +561,127 @@ impl AgentBox {
             }
         }
         Ok(())
+    }
+
+    /// How many files differ from the last commit, new ones included.
+    pub fn changes(&self) -> Result<usize> {
+        let args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            // Git would run commands from the config of a repository in there.
+            "--ignore-submodules=all",
+        ];
+        let listed = output(git(&self.worktree, &args)?, "git status")?;
+        Ok(listed
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .count())
+    }
+
+    /// Shows how the worktree differs from the last commit. Unlike a plain
+    /// `git diff`, that includes new files.
+    pub fn diff(&self, args: &[String]) -> Result<i32> {
+        if !self.worktree.exists() {
+            return Err(Error::InvalidInput(format!(
+                "the worktree of box {} is gone",
+                self.name
+            )));
+        }
+        // New files only show up once the index has them, so use a copy of it.
+        let index = self.dir.join(format!("diff-index.{}", std::process::id()));
+        let find = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let real = output(git(&self.worktree, &find)?, "git rev-parse")?;
+        let real = PathBuf::from(OsStr::from_bytes(real.trim_ascii_end()));
+        fs::copy(&real, &index)
+            .map_err(|err| Error::io(format!("copy {}", real.display()), err))?;
+        let shown = self
+            .diff_command(&index, args)
+            .and_then(|mut command| command.status().map_err(|err| Error::io("start git", err)));
+        let _ = fs::remove_file(&index);
+        Ok(shown?.code().unwrap_or(1))
+    }
+
+    fn diff_command(&self, index: &Path, args: &[String]) -> Result<Command> {
+        let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let untracked = output(git(&self.worktree, &untracked)?, "git ls-files")?;
+        // A folder in this list is a repository of its own.
+        let names: Vec<&[u8]> = untracked
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty() && !name.ends_with(b"/"))
+            .collect();
+        let git = || {
+            let mut git = Command::new("git");
+            git.arg("-C")
+                .arg(&self.worktree)
+                .env("GIT_INDEX_FILE", index);
+            git
+        };
+        let start = |err| Error::io("start git", err);
+        if !names.is_empty() {
+            let mut add = git()
+                .args(["add", "--intent-to-add", "--pathspec-from-file=-"])
+                .arg("--pathspec-file-nul")
+                .env("GIT_LITERAL_PATHSPECS", "1")
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(start)?;
+            if let Some(mut stdin) = add.stdin.take() {
+                let _ = stdin.write_all(&names.join(&0));
+            }
+            if !add.wait().map_err(start)?.success() {
+                return Err(Error::InvalidInput(
+                    "git could not list the new files".into(),
+                ));
+            }
+        }
+        // Git would run commands from the config of a repository in there.
+        let mut diff = git();
+        diff.args([
+            "diff",
+            "--ignore-submodules=dirty",
+            "--submodule=short",
+            "HEAD",
+        ]);
+        diff.args(args);
+        Ok(diff)
+    }
+
+    /// Removes the worktree and the private home, but not the branch. Fails
+    /// while the agent runs or there is work that was not committed.
+    pub fn remove(&self) -> Result<()> {
+        let _stopped = self.lock()?;
+        if self.worktree.exists() {
+            let planted = self.planted_repositories();
+            if let Some(first) = planted.first() {
+                return Err(Error::InvalidInput(format!(
+                    "delete the Git repositories in the worktree first, such as {first:?}"
+                )));
+            }
+            match self.changes()? {
+                0 => {}
+                count => {
+                    return Err(Error::InvalidInput(format!(
+                    "box {} has {count} uncommitted changes; commit or discard them first, in {}",
+                    self.name,
+                    self.worktree.display()
+                )))
+                }
+            }
+        }
+        if let Some(git_dir) = &self.git_dir {
+            make_deletable(&self.worktree);
+            let path = self.worktree.display().to_string();
+            let removed = git(git_dir, &["worktree", "remove", &path])?;
+            // Git may not know a worktree that was deleted by hand.
+            if self.worktree.exists() {
+                output(removed, "git worktree remove")?;
+            }
+        }
+        remove_tree(&self.dir)
     }
 
     /// Git repositories inside the worktree, which the agent may have made.
@@ -525,19 +809,28 @@ fn claim(dir: &Path, git_dir: &Path) -> Result<()> {
         .mode(0o700)
         .create(dir)
         .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;
-    let owner = dir.join("repository");
-    match fs::read(&owner) {
-        Ok(found) if found == git_dir.as_os_str().as_bytes() => Ok(()),
-        Ok(found) => Err(Error::Conflict(format!(
+    match owner(dir)? {
+        Some(found) if found == git_dir => Ok(()),
+        Some(found) => Err(Error::Conflict(format!(
             "{} belongs to {}; pick another box name",
             dir.display(),
-            String::from_utf8_lossy(&found)
+            found.display()
         ))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            fs::write(&owner, git_dir.as_os_str().as_bytes())
-                .map_err(|err| Error::io(format!("write {}", owner.display()), err))
+        None => {
+            let file = dir.join("repository");
+            fs::write(&file, git_dir.as_os_str().as_bytes())
+                .map_err(|err| Error::io(format!("write {}", file.display()), err))
         }
-        Err(err) => Err(Error::io(format!("read {}", owner.display()), err)),
+    }
+}
+
+/// The repository a box folder belongs to; `None` if it is not one.
+fn owner(dir: &Path) -> Result<Option<PathBuf>> {
+    let file = dir.join("repository");
+    match fs::read(&file) {
+        Ok(found) => Ok(Some(PathBuf::from(OsStr::from_bytes(&found)))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(Error::io(format!("read {}", file.display()), err)),
     }
 }
 
@@ -552,6 +845,15 @@ fn git(from: &Path, args: &[&str]) -> Result<std::process::Output> {
         .args(args)
         .output()
         .map_err(|err| Error::io("start git", err))
+}
+
+/// What a Git command printed, or its complaint as an error.
+fn output(result: std::process::Output, what: &str) -> Result<Vec<u8>> {
+    if result.status.success() {
+        return Ok(result.stdout);
+    }
+    let problem = String::from_utf8_lossy(&result.stderr);
+    Err(Error::InvalidInput(format!("{what}: {}", problem.trim())))
 }
 
 fn common_git_dir(from: &Path) -> Result<PathBuf> {
@@ -609,8 +911,8 @@ fn add_worktree(from: &Path, worktree: &Path, branch: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::io::Write;
     use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
 
     struct Fixture {
         root: PathBuf,
@@ -934,6 +1236,125 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_has_the_new_files_and_leaves_git_alone() {
+        let fixture = Fixture::new("diff");
+        let agent_box = fixture.open("task").unwrap();
+        assert_eq!(agent_box.changes().unwrap(), 0);
+        let write = |name: &str, text: &str| {
+            let path = agent_box.worktree.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("README", "hello\nthere\n");
+        write("new/a b", "from the agent\n");
+        write(":(top)*", "odd name\n");
+        // A repository that runs a command whenever Git looks inside.
+        let nested = agent_box.worktree.join("nested");
+        write("nested/file", "x");
+        assert!(git(&nested, &["init", "-q"]).unwrap().status.success());
+        let ran = fixture.root.join("ran");
+        let monitor = format!("touch {}; false", ran.display());
+        assert!(git(&nested, &["config", "core.fsmonitor", &monitor])
+            .unwrap()
+            .status
+            .success());
+
+        assert_eq!(agent_box.changes().unwrap(), 4);
+        let status = || {
+            git(&agent_box.worktree, &["status", "--short"])
+                .unwrap()
+                .stdout
+        };
+        let before = status();
+        let index = fixture.root.join("index");
+        fs::copy(fixture.repo.join(".git/worktrees/task/index"), &index).unwrap();
+        let shown = agent_box
+            .diff_command(&index, &["--no-ext-diff".into()])
+            .unwrap()
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+        for line in ["+there", "+from the agent", "+odd name"] {
+            assert!(shown.contains(line), "{line}: {shown}");
+        }
+        assert_eq!(status(), before);
+        assert_eq!(agent_box.diff(&["--quiet".into()]).unwrap(), 1);
+        let left = fs::read_dir(&agent_box.dir).unwrap().flatten();
+        let mut left = left.map(|entry| entry.file_name().into_string().unwrap());
+        assert!(!left.any(|name| name.starts_with("diff-index")));
+        assert!(!ran.exists(), "ran a command the agent wrote");
+    }
+
+    #[test]
+    fn boxes_are_listed_and_only_removed_without_losing_work() {
+        let fixture = Fixture::new("remove");
+        assert!(AgentBox::all(&fixture.roots).unwrap().is_empty());
+        let find = |name| AgentBox::find(&fixture.roots, &fixture.repo, name);
+        let err = find("task").unwrap_err().to_string();
+        assert!(err.contains("no box task"), "{err}");
+        assert!(!fixture.roots.state_dir.join("boxes/api/task").exists());
+
+        let agent_box = fixture.open("task").unwrap();
+        fixture.open("other").unwrap();
+        agent_box.record_launch("lean").unwrap();
+        agent_box.record_launch("slim").unwrap();
+        let all = AgentBox::all(&fixture.roots).unwrap();
+        let names: Vec<_> = all.iter().map(|found| found.name.as_str()).collect();
+        assert_eq!(names, ["other", "task"]);
+        assert_eq!(all[1].worktree, agent_box.worktree);
+        assert_eq!(all[1].repository(), fixture.repo.display().to_string());
+        assert_eq!(all[1].launches()[1].profile, "slim");
+
+        let new = agent_box.worktree.join("new");
+        fs::write(&new, "").unwrap();
+        let err = find("task").unwrap().remove().unwrap_err().to_string();
+        assert!(err.contains("1 uncommitted"), "{err}");
+        fs::remove_file(&new).unwrap();
+
+        let running = agent_box.lock().unwrap();
+        let err = agent_box.remove().unwrap_err().to_string();
+        assert!(err.contains("already running"), "{err}");
+        drop(running);
+
+        // Go leaves its downloads like this.
+        let locked = agent_box.home().join("go/pkg");
+        fs::create_dir_all(locked.join("mod")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        find("task").unwrap().remove().unwrap();
+        assert!(!agent_box.worktree.exists() && !agent_box.dir.exists());
+        let branch = git(&fixture.repo, &["branch", "--list", "task"]).unwrap();
+        assert!(!branch.stdout.is_empty(), "the branch may hold work");
+        fixture.open("task").unwrap();
+
+        // Deleted by hand: what is left can still be removed.
+        let other = find("other").unwrap();
+        fs::remove_dir_all(&other.worktree).unwrap();
+        find("other").unwrap().remove().unwrap();
+        assert!(!other.dir.exists());
+    }
+
+    #[test]
+    fn a_box_around_a_plain_folder_only_changes_that_folder() {
+        let fixture = Fixture::new("folder");
+        let folder = fixture.root.join("case/work");
+        fs::create_dir_all(&folder).unwrap();
+        let dir = fixture.root.join("case/box");
+        let agent_box = AgentBox::for_folder(&fixture.roots, &folder, &dir).unwrap();
+        assert!(agent_box.sites().unwrap().is_empty());
+        let script = format!(
+            "echo x > made; [ -e {}/secret ] && echo LEAK; ls {}; true",
+            fixture.root.join("home").display(),
+            fixture.root.join("case").display()
+        );
+        let Some(output) = run(&agent_box, &BoxNeeds::default(), &script) else {
+            return;
+        };
+        assert!(folder.join("made").is_file());
+        assert!(!output.contains("LEAK"), "{output}");
+        assert!(output.contains("work"), "{output}");
+    }
+
+    #[test]
     fn planted_repositories_are_found_and_the_worktree_is_not_one() {
         let fixture = Fixture::new("planted");
         let agent_box = fixture.open("task").unwrap();
@@ -1017,6 +1438,8 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(err.unwrap().contains("already running"));
+        agent_box.stop().unwrap();
+        agent_box.lock().unwrap();
     }
 
     #[test]

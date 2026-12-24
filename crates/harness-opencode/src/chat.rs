@@ -1048,7 +1048,7 @@ fn read_chunked(reader: &mut impl BufRead, out: &mut Vec<u8>) -> Result<()> {
         if out
             .len()
             .checked_add(size)
-            .map_or(true, |length| length > MAX_RESPONSE)
+            .is_none_or(|length| length > MAX_RESPONSE)
         {
             return Err(Error::InvalidInput("OpenCode response too large".into()));
         }

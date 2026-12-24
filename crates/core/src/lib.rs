@@ -1,6 +1,7 @@
 pub mod domain;
 pub mod error;
 pub mod folders;
+pub mod gate;
 pub mod jsonc;
 pub mod overlay;
 pub mod ports;
@@ -24,6 +25,7 @@ pub use sandbox::AgentBox;
 pub use service::profiles::{validate_id, ProfileStore};
 pub use state::{LockGuard, StateStore};
 
+use gate::{ModelAccess, SiteProxy};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -552,8 +554,16 @@ impl Core {
     }
 
     /// Runs a profile confined to `agent_box`. Unlike [`Core::launch`], one
-    /// profile can run in several boxes at once.
-    pub fn launch_box(&self, id: &str, agent_box: &AgentBox, args: Vec<String>) -> Result<i32> {
+    /// profile can run in several boxes at once. `notify` gets what the user
+    /// should know before the agent starts. Returns the exit code, and the
+    /// sites the agent asked for and did not get.
+    pub fn launch_box(
+        &self,
+        id: &str,
+        agent_box: &AgentBox,
+        args: Vec<String>,
+        notify: &dyn Fn(&str),
+    ) -> Result<(i32, BTreeMap<String, u32>)> {
         validate_id(id)?;
         let harness = self.harness_for(&self.store.load(id)?.harness)?;
         if !harness.supports(Capability::Box) {
@@ -571,13 +581,19 @@ impl Core {
             args,
         };
         let spec = harness.launch_spec(&plan, &request)?;
-        let needs = harness.box_needs(&plan, &self.roots.home)?;
+        let models = ModelAccess::start(harness.box_models(&plan, &self.roots.home)?)?;
+        let mut needs = harness.box_needs(&plan, &self.roots.home, &models)?;
+        needs.notes.iter().for_each(|note| notify(note));
+        let mut sites = agent_box.sites()?;
+        sites.extend(needs.sites.iter().cloned());
+        let proxy = SiteProxy::start(sites)?;
+        needs.proxy = Some(proxy.port());
         let status = agent_box
             .command(&spec, &needs)?
             .status()
             .map_err(|err| Error::io(format!("start box {}", agent_box.name), err))?;
         harness.verify_after_launch(&plan)?;
-        Ok(status.code().unwrap_or(1))
+        Ok((status.code().unwrap_or(1), proxy.blocked()))
     }
 
     fn spawn(&self, id: &str, spec: LaunchSpec) -> Result<i32> {

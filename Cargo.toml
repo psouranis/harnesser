@@ -12,7 +12,7 @@ members = [
 [workspace.package]
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 description = "Profile manager for coding-agent harnesses, tools, MCP servers, and plugins"
 repository = "https://github.com/psouranis/harnesser"
 license = "MIT"
@@ -25,6 +25,7 @@ harnesser-pi = { path = "crates/harness-pi" }
 harnesser-tui = { path = "crates/tui" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.154"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
 ratatui = "=0.29.0"
 crossterm = "=0.28.1"

@@ -14,7 +14,7 @@ core + store + harness-opencode + tui  <-  app (harn)
 
 | Crate | Owns | Must not know |
 |---|---|---|
-| `harnesser-core` | domain, ports, services, profile store, state, locks, boxes | OpenCode, Ratatui |
+| `harnesser-core` | domain, ports, services, profile store, state, locks, boxes and their network gate | OpenCode, Ratatui |
 | `harnesser-store` | harness-neutral SQLite activity store, sync upserts and usage/activity queries | OpenCode, Pi, UI, CLI |
 | `harnesser-opencode` | scan, plan, apply, policy map, launch spec, packages, OpenCode-to-store activity sync | UI, CLI |
 | `harnesser-pi` | Pi agent directory: shared catalog to AGENTS.md, skills, prompt templates; Pi model/settings launch; capability gate for OpenCode-only features | OpenCode, UI, CLI |

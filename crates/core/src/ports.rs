@@ -1,5 +1,6 @@
 use crate::domain::{Inventory, Item, Profile, RemovalReport, Warning};
 use crate::error::Result;
+use crate::gate::{ModelAccess, ModelApi};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,9 +26,14 @@ pub trait Harness: Send + Sync {
     ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
-    /// Host files and local services an app launched from `plan` cannot work
-    /// without, so that a box lets exactly those in.
-    fn box_needs(&self, _plan: &Plan, _home: &Path) -> Result<BoxNeeds> {
+    /// The model providers an app launched from `plan` uses, with their keys.
+    /// A box gets neither: it calls them through a broker that adds the key.
+    fn box_models(&self, _plan: &Plan, _home: &Path) -> Result<Vec<ModelApi>> {
+        Ok(vec![])
+    }
+    /// Points the applied `plan` at `models`, and says what else the app
+    /// cannot work without, so that a box lets exactly that in.
+    fn box_needs(&self, _plan: &Plan, _home: &Path, _models: &ModelAccess) -> Result<BoxNeeds> {
         Ok(BoxNeeds::default())
     }
     /// Runs after a launched app exits; fails loudly if it stripped generated
@@ -187,11 +193,17 @@ pub struct LaunchSpec {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BoxNeeds {
-    /// Files the app reads, such as logins and key files: the path on the
-    /// host, and the path inside the box.
+    /// Files the app reads, such as key files: the path on the host, and the
+    /// path inside the box.
     pub read_paths: Vec<(PathBuf, PathBuf)>,
-    /// Ports on the host's localhost, such as a local model server's.
+    /// Ports on the host's localhost, such as a local tool server's.
     pub local_ports: Vec<u16>,
+    /// Sites the app itself downloads from.
+    pub sites: Vec<String>,
+    /// The localhost port of the proxy to the allowed sites.
+    pub proxy: Option<u16>,
+    /// What the user should know before the agent starts.
+    pub notes: Vec<String>,
 }
 
 /// One prompt to send through a harness's non-interactive chat client.

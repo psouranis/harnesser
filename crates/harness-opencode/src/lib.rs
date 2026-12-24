@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod adapters;
 mod apply;
+mod boxed;
 mod chat;
 mod config;
 pub mod context;
@@ -9,6 +10,7 @@ mod frontmatter;
 pub mod implsrc;
 pub(crate) use harnesser_core::jsonc;
 mod launch;
+mod login;
 pub mod overlay;
 pub mod packages;
 mod plan;
@@ -24,6 +26,7 @@ pub mod usage;
 pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
+use harnesser_core::gate::{ModelAccess, ModelApi};
 use harnesser_core::ports::{
     ApplyMode, ApplyReport, BoxNeeds, ChatDelta, ChatOutcome, ChatRequest, FilePlan, Harness,
     LaunchRequest, LaunchSpec, Plan, ScanContext,
@@ -60,8 +63,12 @@ impl Harness for OpenCodeHarness {
         launch::build(plan, request)
     }
 
-    fn box_needs(&self, plan: &Plan, home: &Path) -> Result<BoxNeeds> {
-        launch::box_needs(&plan.dest, home)
+    fn box_models(&self, plan: &Plan, home: &Path) -> Result<Vec<ModelApi>> {
+        boxed::models(&plan.dest, home)
+    }
+
+    fn box_needs(&self, plan: &Plan, home: &Path, models: &ModelAccess) -> Result<BoxNeeds> {
+        boxed::needs(&plan.dest, home, models)
     }
 
     fn verify_after_launch(&self, plan: &Plan) -> Result<()> {

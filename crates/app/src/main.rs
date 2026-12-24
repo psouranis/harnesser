@@ -1,5 +1,6 @@
 use harnesser_core::domain::{Disabled, ItemKind, PermissionEffect, Profile, Warning};
 use harnesser_core::folders;
+use harnesser_core::gate::parse_sites;
 use harnesser_core::ports::{ApplyMode, Capability, LaunchRequest};
 use harnesser_core::protocol;
 use harnesser_core::{Core, Error, OverlayKind, Result, Roots};
@@ -14,6 +15,7 @@ mod openai;
 mod prompt;
 mod upgrade;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -396,6 +398,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
                 before,
                 after,
                 box_name,
+                allow,
             } = launch_args(&rest)?;
             // `launch <id> [dir]`, or `launch [dir]` with a linked profile. A
             // plain word is always a profile, so a typo cannot pick a folder.
@@ -424,7 +427,8 @@ fn run(raw: Vec<String>) -> Result<i32> {
                 }
             }
             if let Some(name) = box_name {
-                return launch_box(&core, &id, &here(directory.as_deref())?, &name, after);
+                let from = here(directory.as_deref())?;
+                return launch_box(&core, &id, &from, &name, allow.as_deref(), after);
             }
             core.launch(
                 &id,
@@ -1043,6 +1047,7 @@ struct LaunchArgs {
     before: Vec<String>,
     after: Vec<String>,
     box_name: Option<String>,
+    allow: Option<String>,
 }
 
 /// Unknown options are errors: a mistyped `--box` must never start an agent
@@ -1056,14 +1061,19 @@ fn launch_args(args: &[String]) -> Result<LaunchArgs> {
     let mut parsed = LaunchArgs {
         after,
         box_name: flag_value(own, "--box")?,
+        allow: flag_value(own, "--allow")?,
         ..LaunchArgs::default()
     };
+    if parsed.allow.is_some() && parsed.box_name.is_none() {
+        return Err(Error::InvalidInput("--allow needs --box".into()));
+    }
     let mut skip = false;
     for arg in own {
-        if std::mem::take(&mut skip) || arg == "--json" || arg.starts_with("--box=") {
+        let joined = arg.starts_with("--box=") || arg.starts_with("--allow=");
+        if std::mem::take(&mut skip) || arg == "--json" || joined {
             continue;
         }
-        if arg == "--box" {
+        if arg == "--box" || arg == "--allow" {
             skip = true;
         } else if arg.starts_with('-') {
             return Err(Error::InvalidInput(format!(
@@ -1076,14 +1086,48 @@ fn launch_args(args: &[String]) -> Result<LaunchArgs> {
     Ok(parsed)
 }
 
-fn launch_box(core: &Core, id: &str, from: &Path, name: &str, args: Vec<String>) -> Result<i32> {
+fn launch_box(
+    core: &Core,
+    id: &str,
+    from: &Path,
+    name: &str,
+    allow: Option<&str>,
+    args: Vec<String>,
+) -> Result<i32> {
+    // Before the box is made, so that a typo leaves nothing behind.
+    let allow = match allow {
+        Some("none") => Some(BTreeSet::new()),
+        Some(sites) => Some(parse_sites(sites)?),
+        None => None,
+    };
     let agent_box = core.open_box(from, name)?;
+    let sites = match allow {
+        None => agent_box.sites()?,
+        Some(allow) => agent_box.change_sites(|sites| {
+            if allow.is_empty() {
+                sites.clear();
+            }
+            sites.extend(allow);
+        })?,
+    };
     let worktree = agent_box.worktree.display();
     eprintln!("harn: box {name}: only {worktree} can be changed");
+    if sites.is_empty() {
+        eprintln!("harn: it can reach your models, and no sites (allow some with --allow)");
+    } else {
+        let sites: Vec<String> = sites.into_iter().collect();
+        eprintln!("harn: it can reach your models, and {}", sites.join(", "));
+    }
     if !harnesser_core::sandbox::limits_available() {
         eprintln!("harn: no systemd user session, so this box has no memory or process limit");
     }
-    let code = core.launch_box(id, &agent_box, args)?;
+    let (code, blocked) =
+        core.launch_box(id, &agent_box, args, &|note| eprintln!("harn: {note}"))?;
+    if !blocked.is_empty() {
+        let sites: Vec<&str> = blocked.keys().map(String::as_str).collect();
+        eprintln!("harn: blocked sites: {}", sites.join(", "));
+        eprintln!("harn: to allow one from now on, add: --allow {}", sites[0]);
+    }
     let planted = agent_box.planted_repositories();
     if planted.is_empty() {
         eprintln!("harn: review with: git -C {worktree} diff");
@@ -1802,8 +1846,9 @@ usage:
   harn agent-prompt <profile> <agent> [--raw] [--json]
                                     exact assembled prompt for one agent
   harn launch [id] [dir] [-- args]  launch a profile, by default the folder's own
-  harn launch [id] [dir] --box <name> [-- args]
-                                    the same, confined to its own Git worktree
+  harn launch [id] [dir] --box <name> [--allow <sites>] [-- args]
+                                    the same, confined to its own Git worktree;
+                                    sites: names, go, node, python, rust, or none
   harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
   harn usage [name] [--days <n>] [--profile <id>]
                                     what agents used, or the latest calls of one tool
@@ -1845,12 +1890,17 @@ mod tests {
             Some("fix")
         );
         assert_eq!(parse(&["lean"]).unwrap().box_name, None);
+        let sites = parse(&["lean", "--allow", "rust", "--box", "fix", "./api"]).unwrap();
+        assert_eq!(sites.allow.as_deref(), Some("rust"));
+        assert_eq!(sites.before, ["lean", "./api"]);
         for bad in [
             &["lean", "--bx", "fix"][..],
             &["lean", "--boxed"],
             &["lean", "-box", "fix"],
             &["lean", "--box"],
             &["lean", "--box", "--"],
+            &["lean", "--allow", "rust"],
+            &["lean", "--box", "fix", "--allow"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

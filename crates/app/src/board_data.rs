@@ -3018,7 +3018,7 @@ fn valid_npm_spec(source: &str) -> bool {
     } else {
         !name.contains('/') && valid_part(&name)
     };
-    let valid_version = version.map_or(true, |version| {
+    let valid_version = version.is_none_or(|version| {
         !version.is_empty()
             && version
                 .chars()

@@ -1,15 +1,18 @@
 //! Rootless boxes: one coding agent confined to one Git worktree.
 //!
-//! `bwrap` limits files, processes and privileges, `pasta` gives the box its
-//! own network, and `systemd-run` caps memory and process count. What a box
-//! does and does not protect from is in `docs/boxes.md`.
+//! `bwrap` limits files, processes and privileges, `pasta` cuts the network
+//! down to the services in [`crate::gate`], and `systemd-run` caps memory and
+//! process count. What a box does and does not protect from is in
+//! `docs/boxes.md`.
 
 use crate::error::{Error, Result};
+use crate::jsonc;
 use crate::ports::{BoxNeeds, LaunchSpec};
 use crate::roots::Roots;
 use crate::service::profiles::validate_id;
 use crate::state::LockGuard;
-use crate::util::remove_any;
+use crate::util::{atomic_write, remove_any};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -17,8 +20,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-/// Where the box finds a resolver; `pasta` passes its queries to the host's.
-const RESOLVER: &str = "169.254.1.1";
+/// Names are looked up by the proxy, outside the box. This one refuses at
+/// once, so that programs which do not use the proxy fail quickly.
+const RESOLVER: &str = "127.0.0.1";
 
 /// Sound that goes nowhere. A box has no sound device (that would include the
 /// microphone), and ALSA prints errors over the agent's screen without one.
@@ -26,9 +30,10 @@ const SILENCE: &str = "pcm.!default { type null }\nctl.!default { type null }\n"
 
 /// Toolchains under the home folder that a box may read. Only folders that
 /// hold programs: `~/.cargo` or `~/.local/share/uv` as a whole also hold
-/// registry logins.
-const TOOLCHAINS: [&str; 14] = [
-    ".bun",
+/// registry logins, and `~/.bun` a cache that `bun` must be able to write.
+const TOOLCHAINS: [&str; 15] = [
+    ".bun/bin",
+    ".bun/install/global",
     ".cargo/bin",
     ".deno/bin",
     ".go/bin",
@@ -74,6 +79,7 @@ pub struct AgentBox {
     /// Kept between launches: `home/` and the profile's `config/`.
     dir: PathBuf,
     user_home: PathBuf,
+    state_dir: PathBuf,
 }
 
 impl AgentBox {
@@ -114,6 +120,7 @@ impl AgentBox {
             git_dir,
             dir,
             user_home: canonical(&roots.home)?,
+            state_dir: roots.state_dir.clone(),
         };
         for dir in [this.home(), this.config()] {
             fs::create_dir_all(&dir)
@@ -130,6 +137,49 @@ impl AgentBox {
 
     fn home(&self) -> PathBuf {
         self.dir.join("home")
+    }
+
+    /// The sites every box of this repository can reach.
+    pub fn sites(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .all_sites()?
+            .remove(&self.repository())
+            .unwrap_or_default())
+    }
+
+    /// Changes the list of sites, for every box of this repository.
+    pub fn change_sites(
+        &self,
+        change: impl FnOnce(&mut BTreeSet<String>),
+    ) -> Result<BTreeSet<String>> {
+        let _changing = LockGuard::acquire(&self.state_dir, "allowed-sites")?;
+        let mut all = self.all_sites()?;
+        let mut sites = all.remove(&self.repository()).unwrap_or_default();
+        change(&mut sites);
+        if !sites.is_empty() {
+            all.insert(self.repository(), sites.clone());
+        }
+        let text = serde_json::to_vec_pretty(&all)
+            .map_err(|err| Error::json("write the allowed sites", err))?;
+        atomic_write(&self.sites_file(), &text, 0o600)?;
+        Ok(sites)
+    }
+
+    fn sites_file(&self) -> PathBuf {
+        self.state_dir.join("allowed-sites.json")
+    }
+
+    fn all_sites(&self) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let file = self.sites_file();
+        if !file.exists() {
+            return Ok(BTreeMap::new());
+        }
+        serde_json::from_value(jsonc::read_jsonc(&file)?)
+            .map_err(|err| Error::json(format!("read {}", file.display()), err))
+    }
+
+    fn repository(&self) -> String {
+        self.git_dir.display().to_string()
     }
 
     /// Held for as long as the agent runs.
@@ -202,7 +252,13 @@ impl AgentBox {
             );
         }
         args.push(pasta.into());
-        args.extend(network_args(&needs.local_ports));
+        let ports: BTreeSet<u16> = needs
+            .local_ports
+            .iter()
+            .copied()
+            .chain(needs.proxy)
+            .collect();
+        args.extend(network_args(&ports));
         args.push(bwrap.into());
         args.extend(self.bwrap_args(spec, needs, &resolv, &sound)?);
 
@@ -221,6 +277,17 @@ impl AgentBox {
         // Git cannot refresh the read-only index, so it must not try to.
         command.env("GIT_OPTIONAL_LOCKS", "0");
         command.env("ALSA_CONFIG_PATH", "/run/asound.conf");
+        if let Some(port) = needs.proxy {
+            for name in ["HTTP_PROXY", "HTTPS_PROXY"] {
+                let proxy = format!("http://127.0.0.1:{port}");
+                command.env(name.to_lowercase(), &proxy).env(name, proxy);
+            }
+            for name in ["NO_PROXY", "no_proxy"] {
+                command.env(name, "127.0.0.1,localhost,::1");
+            }
+            // Node only looks at the ones above when told to.
+            command.env("NODE_USE_ENV_PROXY", "1");
+        }
         // Not the worktree: what runs before the box exists must not start in
         // a folder the agent fills.
         command.current_dir("/");
@@ -391,9 +458,11 @@ impl Mounts {
     }
 }
 
-/// A network of its own. Out of it: the internet and local network through
-/// the host, and on the host's own localhost only `ports`.
-fn network_args(ports: &[u16]) -> Vec<OsString> {
+/// A network of its own, with no way out but `ports` on the host's localhost.
+/// `pasta` can also connect it to the internet, but only when asked to
+/// configure an address; without one, and without the privileges to add one,
+/// the agent cannot either.
+fn network_args(ports: &BTreeSet<u16>) -> Vec<OsString> {
     let ports = if ports.is_empty() {
         "none".to_string()
     } else {
@@ -404,11 +473,10 @@ fn network_args(ports: &[u16]) -> Vec<OsString> {
             .join(",")
     };
     [
-        "--config-net",
         "--quiet",
         "--no-map-gw",
-        "--dns-forward",
-        RESOLVER,
+        "--dns",
+        "none",
         "-t",
         "none",
         "-u",
@@ -795,6 +863,77 @@ mod tests {
     }
 
     #[test]
+    fn the_box_has_no_network_and_cannot_make_one() {
+        let fixture = Fixture::new("offline");
+        let agent_box = fixture.open("task").unwrap();
+        let needs = BoxNeeds {
+            proxy: Some(1),
+            ..BoxNeeds::default()
+        };
+        let script = r#"
+            grep -v ' lo$' /proc/net/if_inet6 && echo LEAK address
+            sed 1d /proc/net/route | grep . && echo LEAK route
+            for ip in 1.1.1.1 192.168.1.1 100.100.100.100 169.254.1.1; do
+                timeout 3 bash -c "exec 3<>/dev/tcp/$ip/443" 2>/dev/null && echo LEAK $ip
+            done
+            getent hosts example.com && echo LEAK dns
+            for link in /sys/class/net/*; do
+                [ "${link##*/}" = lo ] && continue
+                ip link set "${link##*/}" up 2>/dev/null && echo LEAK up
+                ip addr add 10.0.0.2/24 dev "${link##*/}" 2>/dev/null && echo LEAK add
+            done
+            echo "$HTTPS_PROXY $https_proxy $NO_PROXY"
+        "#;
+        let Some(output) = run(&agent_box, &needs, script) else {
+            return;
+        };
+        let proxy = "http://127.0.0.1:1 http://127.0.0.1:1 127.0.0.1,localhost,::1\n";
+        assert_eq!(output, proxy);
+    }
+
+    #[test]
+    fn allowed_sites_are_kept_for_the_repository() {
+        let fixture = Fixture::new("sites");
+        let first = fixture.open("one").unwrap();
+        assert!(first.sites().unwrap().is_empty());
+        let sites = BTreeSet::from(["github.com".to_string()]);
+        let added = first.change_sites(|all| all.extend(sites.clone()));
+        assert_eq!(added.unwrap(), sites);
+        assert_eq!(fixture.open("two").unwrap().sites().unwrap(), sites);
+
+        let twin = fixture.root.join("home/other/api");
+        fs::create_dir_all(&twin).unwrap();
+        assert!(git(&twin, &["init", "-q", "-b", "main"])
+            .unwrap()
+            .status
+            .success());
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ];
+        assert!(git(&twin, &commit).unwrap().status.success());
+        let other = AgentBox::open(&fixture.roots, &twin, "three").unwrap();
+        assert!(
+            other.sites().unwrap().is_empty(),
+            "same name, other repository"
+        );
+
+        first.change_sites(BTreeSet::clear).unwrap();
+        assert!(fixture.open("two").unwrap().sites().unwrap().is_empty());
+        fs::write(first.sites_file(), "not json").unwrap();
+        assert!(first.sites().is_err(), "a broken list must not be ignored");
+    }
+
+    #[test]
     fn planted_repositories_are_found_and_the_worktree_is_not_one() {
         let fixture = Fixture::new("planted");
         let agent_box = fixture.open("task").unwrap();
@@ -883,7 +1022,7 @@ mod tests {
     #[test]
     fn no_port_means_no_way_to_localhost() {
         let text = |ports: &[u16]| {
-            network_args(ports)
+            network_args(&ports.iter().copied().collect())
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()

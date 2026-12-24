@@ -389,7 +389,7 @@ fn read_chunked_body(stream: &mut TcpStream, mut raw: Vec<u8>) -> Result<Vec<u8>
         if decoded
             .len()
             .checked_add(size)
-            .map_or(true, |length| length > MAX_BODY)
+            .is_none_or(|length| length > MAX_BODY)
         {
             return Err(Error::InvalidInput("request body too large".into()));
         }

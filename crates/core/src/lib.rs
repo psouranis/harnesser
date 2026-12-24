@@ -7,6 +7,7 @@ pub mod ports;
 pub mod protocol;
 pub mod redact;
 pub mod roots;
+pub mod sandbox;
 pub mod service;
 pub mod state;
 pub mod util;
@@ -19,11 +20,12 @@ pub use overlay::{
 };
 pub use ports::*;
 pub use roots::Roots;
+pub use sandbox::AgentBox;
 pub use service::profiles::{validate_id, ProfileStore};
 pub use state::{LockGuard, StateStore};
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct Core {
@@ -544,6 +546,40 @@ impl Core {
         Ok(code)
     }
 
+    /// The box `name` for the repository `from` is in; see [`AgentBox::open`].
+    pub fn open_box(&self, from: &Path, name: &str) -> Result<AgentBox> {
+        AgentBox::open(&self.roots, from, name)
+    }
+
+    /// Runs a profile confined to `agent_box`. Unlike [`Core::launch`], one
+    /// profile can run in several boxes at once.
+    pub fn launch_box(&self, id: &str, agent_box: &AgentBox, args: Vec<String>) -> Result<i32> {
+        validate_id(id)?;
+        let harness = self.harness_for(&self.store.load(id)?.harness)?;
+        if !harness.supports(Capability::Box) {
+            return Err(Error::InvalidInput(format!(
+                "{} is not supported by the {} harness",
+                Capability::Box.label(),
+                harness.id()
+            )));
+        }
+        let _running = agent_box.lock()?;
+        let (_, _, plan) = self.plan_into(id, None, agent_box.config())?;
+        harness.apply(&plan, ApplyMode::Full)?;
+        let request = LaunchRequest {
+            directory: Some(agent_box.worktree.clone()),
+            args,
+        };
+        let spec = harness.launch_spec(&plan, &request)?;
+        let needs = harness.box_needs(&plan, &self.roots.home)?;
+        let status = agent_box
+            .command(&spec, &needs)?
+            .status()
+            .map_err(|err| Error::io(format!("start box {}", agent_box.name), err))?;
+        harness.verify_after_launch(&plan)?;
+        Ok(status.code().unwrap_or(1))
+    }
+
     fn spawn(&self, id: &str, spec: LaunchSpec) -> Result<i32> {
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).envs(&spec.env);
@@ -579,6 +615,25 @@ impl Core {
     }
 
     fn plan_for(&self, id: &str, disabled: Option<Disabled>) -> Result<(Profile, Inventory, Plan)> {
+        let harness = self.store.load(id)?.harness;
+        let dest = self
+            .roots
+            .generated_dir(self.harness_for(&harness)?.id(), id);
+        if !dest.starts_with(self.roots.generated_root()) {
+            return Err(Error::UnsafePath(format!(
+                "generated directory escapes ~/.harnesser: {}",
+                dest.display()
+            )));
+        }
+        self.plan_into(id, disabled, dest)
+    }
+
+    fn plan_into(
+        &self,
+        id: &str,
+        disabled: Option<Disabled>,
+        dest: PathBuf,
+    ) -> Result<(Profile, Inventory, Plan)> {
         let mut profile = self.store.load(id)?;
         if let Some(disabled) = disabled {
             profile.disabled = disabled;
@@ -590,13 +645,6 @@ impl Core {
             config_dir: self.roots.catalog_dir.clone(),
             overlay_dir: Some(overlay.clone()),
         })?;
-        let dest = self.roots.generated_dir(harness.id(), id);
-        if !dest.starts_with(self.roots.generated_root()) {
-            return Err(Error::UnsafePath(format!(
-                "generated directory escapes ~/.harnesser: {}",
-                dest.display()
-            )));
-        }
         let overlay = overlay.is_dir().then_some(overlay.as_path());
         let mut plan = harness.plan(&profile, &inventory, &dest, overlay)?;
         plan.profile_id = id.to_string();
@@ -618,7 +666,6 @@ fn move_file_no_replace(old: &std::path::Path, new: &std::path::Path) -> std::io
 mod tests {
     use super::*;
     use crate::domain::{PermissionEffect, PluginPin};
-    use std::path::{Path, PathBuf};
 
     struct Nothing;
 

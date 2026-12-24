@@ -666,6 +666,7 @@ interactive.
 | `harn plan <id>` | show the files a profile will materialize |
 | `harn apply <id> [--live] [--stdin-json]` | generate a profile's config directory |
 | `harn launch [id] [dir] [-- args]` | apply and launch OpenCode with a profile, by default the folder's own |
+| `harn launch [id] [dir] --box <name> [-- args]` | the same, confined to its own Git worktree; see [boxes.md](boxes.md) |
 | `harn use [id] [dir] [--clear]` | link a folder to a profile, or show its link |
 | `harn usage [name] [--days <n>] [--profile <id>] [--alert <n>]` | tools, MCP servers, agents, skills and Code Mode calls, the latest calls of one thing, or a profile's pruning alert |
 | `harn board [--port <n>]` | open the local browser dashboard for agents, calls and permission rules |

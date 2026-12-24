@@ -392,18 +392,11 @@ fn run(raw: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "launch" => {
-            let mut before = Vec::new();
-            let mut after = Vec::new();
-            let mut in_after = false;
-            for arg in &rest {
-                if arg == "--" {
-                    in_after = true;
-                } else if in_after {
-                    after.push(arg.clone());
-                } else if !arg.starts_with("--") {
-                    before.push(arg.clone());
-                }
-            }
+            let LaunchArgs {
+                before,
+                after,
+                box_name,
+            } = launch_args(&rest)?;
             // `launch <id> [dir]`, or `launch [dir]` with a linked profile. A
             // plain word is always a profile, so a typo cannot pick a folder.
             let named = before
@@ -429,6 +422,9 @@ fn run(raw: Vec<String>) -> Result<i32> {
                         plural_days(alert.days)
                     );
                 }
+            }
+            if let Some(name) = box_name {
+                return launch_box(&core, &id, &here(directory.as_deref())?, &name, after);
             }
             core.launch(
                 &id,
@@ -1040,6 +1036,70 @@ fn here(directory: Option<&Path>) -> Result<PathBuf> {
         ))),
         None => std::env::current_dir().map_err(|err| Error::io("read current folder", err)),
     }
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+struct LaunchArgs {
+    before: Vec<String>,
+    after: Vec<String>,
+    box_name: Option<String>,
+}
+
+/// Unknown options are errors: a mistyped `--box` must never start an agent
+/// outside one.
+fn launch_args(args: &[String]) -> Result<LaunchArgs> {
+    let split = args.iter().position(|arg| arg == "--");
+    let (own, after) = match split {
+        Some(at) => (&args[..at], args[at + 1..].to_vec()),
+        None => (args, vec![]),
+    };
+    let mut parsed = LaunchArgs {
+        after,
+        box_name: flag_value(own, "--box")?,
+        ..LaunchArgs::default()
+    };
+    let mut skip = false;
+    for arg in own {
+        if std::mem::take(&mut skip) || arg == "--json" || arg.starts_with("--box=") {
+            continue;
+        }
+        if arg == "--box" {
+            skip = true;
+        } else if arg.starts_with('-') {
+            return Err(Error::InvalidInput(format!(
+                "unknown option {arg}; put OpenCode's own options after --"
+            )));
+        } else {
+            parsed.before.push(arg.clone());
+        }
+    }
+    Ok(parsed)
+}
+
+fn launch_box(core: &Core, id: &str, from: &Path, name: &str, args: Vec<String>) -> Result<i32> {
+    let agent_box = core.open_box(from, name)?;
+    let worktree = agent_box.worktree.display();
+    eprintln!("harn: box {name}: only {worktree} can be changed");
+    if !harnesser_core::sandbox::limits_available() {
+        eprintln!("harn: no systemd user session, so this box has no memory or process limit");
+    }
+    let code = core.launch_box(id, &agent_box, args)?;
+    let planted = agent_box.planted_repositories();
+    if planted.is_empty() {
+        eprintln!("harn: review with: git -C {worktree} diff");
+        return Ok(code);
+    }
+    eprintln!("harn: WARNING: there are Git repositories inside the worktree. Git runs commands");
+    eprintln!("harn: named in their config, so check or delete them before you go there:");
+    for path in planted.iter().take(5) {
+        eprintln!("harn:   {}", path.display());
+    }
+    if planted.len() > 5 {
+        eprintln!("harn:   and {} more", planted.len() - 5);
+    }
+    // A plain `git diff` would look into the ones in submodule folders.
+    eprintln!("harn: review with: git -C {worktree} diff --ignore-submodules=dirty");
+    Ok(code)
 }
 
 fn linked_profile(core: &Core, directory: Option<&Path>) -> Result<String> {
@@ -1742,6 +1802,8 @@ usage:
   harn agent-prompt <profile> <agent> [--raw] [--json]
                                     exact assembled prompt for one agent
   harn launch [id] [dir] [-- args]  launch a profile, by default the folder's own
+  harn launch [id] [dir] --box <name> [-- args]
+                                    the same, confined to its own Git worktree
   harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
   harn usage [name] [--days <n>] [--profile <id>]
                                     what agents used, or the latest calls of one tool
@@ -1768,6 +1830,31 @@ profiles: {profiles}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_reads_the_box_name_and_rejects_unknown_options() {
+        let parse = |args: &[&str]| {
+            launch_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        let both = parse(&["lean", "--box", "fix", "./api", "--", "--continue", "--box"]).unwrap();
+        assert_eq!(both.before, ["lean", "./api"]);
+        assert_eq!(both.after, ["--continue", "--box"]);
+        assert_eq!(both.box_name.as_deref(), Some("fix"));
+        assert_eq!(
+            parse(&["--box=fix"]).unwrap().box_name.as_deref(),
+            Some("fix")
+        );
+        assert_eq!(parse(&["lean"]).unwrap().box_name, None);
+        for bad in [
+            &["lean", "--bx", "fix"][..],
+            &["lean", "--boxed"],
+            &["lean", "-box", "fix"],
+            &["lean", "--box"],
+            &["lean", "--box", "--"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn permission_cli_mutates_default_and_specific_resources() {

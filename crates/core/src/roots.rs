@@ -9,6 +9,8 @@ pub struct Roots {
     pub cache_dir: PathBuf,
     pub state_dir: PathBuf,
     pub catalog_dir: PathBuf,
+    /// Where boxes keep their worktrees, as `<repository>/<box>`.
+    pub worktrees_dir: PathBuf,
 }
 
 impl Roots {
@@ -28,13 +30,16 @@ impl Roots {
 
         let config_dir =
             env_path("HARNESSER_CONFIG_DIR").unwrap_or_else(|| config_home.join("harnesser"));
+        let state_dir =
+            env_path("HARNESSER_STATE_DIR").unwrap_or_else(|| state_home.join("harnesser"));
         Self {
             profiles_dir: env_path("HARNESSER_PROFILES_DIR")
                 .unwrap_or_else(|| config_dir.join("profiles")),
             cache_dir: env_path("HARNESSER_CACHE_DIR")
                 .unwrap_or_else(|| cache_home.join("harnesser")),
-            state_dir: env_path("HARNESSER_STATE_DIR")
-                .unwrap_or_else(|| state_home.join("harnesser")),
+            worktrees_dir: env_path("HARNESSER_WORKTREES_DIR")
+                .unwrap_or_else(|| state_dir.join("worktrees")),
+            state_dir,
             catalog_dir: env_path("HARNESSER_CATALOG_DIR")
                 .or_else(|| env_path("HARNESSER_OPENCODE_CONFIG_DIR"))
                 .unwrap_or_else(|| home.join(".harnesser/catalog")),
@@ -51,6 +56,7 @@ impl Roots {
             cache_dir: home.join(".cache/harnesser"),
             state_dir: home.join(".local/state/harnesser"),
             catalog_dir: home.join(".harnesser/catalog"),
+            worktrees_dir: home.join(".local/state/harnesser/worktrees"),
             home,
         }
     }

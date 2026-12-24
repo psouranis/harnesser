@@ -25,8 +25,8 @@ pub mod verify;
 
 use harnesser_core::domain::{Inventory, Item, Profile, RemovalReport};
 use harnesser_core::ports::{
-    ApplyMode, ApplyReport, ChatDelta, ChatOutcome, ChatRequest, FilePlan, Harness, LaunchRequest,
-    LaunchSpec, Plan, ScanContext,
+    ApplyMode, ApplyReport, BoxNeeds, ChatDelta, ChatOutcome, ChatRequest, FilePlan, Harness,
+    LaunchRequest, LaunchSpec, Plan, ScanContext,
 };
 use harnesser_core::Result;
 use std::path::Path;
@@ -58,6 +58,10 @@ impl Harness for OpenCodeHarness {
 
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec> {
         launch::build(plan, request)
+    }
+
+    fn box_needs(&self, plan: &Plan, home: &Path) -> Result<BoxNeeds> {
+        launch::box_needs(&plan.dest, home)
     }
 
     fn verify_after_launch(&self, plan: &Plan) -> Result<()> {

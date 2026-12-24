@@ -1,0 +1,895 @@
+//! Rootless boxes: one coding agent confined to one Git worktree.
+//!
+//! `bwrap` limits files, processes and privileges, `pasta` gives the box its
+//! own network, and `systemd-run` caps memory and process count. What a box
+//! does and does not protect from is in `docs/boxes.md`.
+
+use crate::error::{Error, Result};
+use crate::ports::{BoxNeeds, LaunchSpec};
+use crate::roots::Roots;
+use crate::service::profiles::validate_id;
+use crate::state::LockGuard;
+use crate::util::remove_any;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// Where the box finds a resolver; `pasta` passes its queries to the host's.
+const RESOLVER: &str = "169.254.1.1";
+
+/// Sound that goes nowhere. A box has no sound device (that would include the
+/// microphone), and ALSA prints errors over the agent's screen without one.
+const SILENCE: &str = "pcm.!default { type null }\nctl.!default { type null }\n";
+
+/// Toolchains under the home folder that a box may read. Only folders that
+/// hold programs: `~/.cargo` or `~/.local/share/uv` as a whole also hold
+/// registry logins.
+const TOOLCHAINS: [&str; 14] = [
+    ".bun",
+    ".cargo/bin",
+    ".deno/bin",
+    ".go/bin",
+    ".local/bin",
+    ".local/share/pipx",
+    ".local/share/pnpm",
+    ".local/share/uv/python",
+    ".local/share/uv/tools",
+    ".nvm",
+    ".pyenv",
+    ".rustup",
+    ".volta",
+    "go/bin",
+];
+
+/// The only variables a box gets from the caller: the rest may hold tokens or
+/// point at the desktop session and the SSH agent.
+const ENVIRONMENT: [&str; 11] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TZ",
+    "LANG",
+    "NO_COLOR",
+];
+
+/// What `systemd-run --user` needs to reach the user's systemd. Dropped again
+/// before the agent starts.
+const SESSION: [&str; 2] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+
+/// One box: a worktree the agent may change, and a private home folder.
+#[derive(Clone, Debug)]
+pub struct AgentBox {
+    pub name: String,
+    pub worktree: PathBuf,
+    /// The repository's own Git folder, which the worktree points into.
+    git_dir: PathBuf,
+    /// Kept between launches: `home/` and the profile's `config/`.
+    dir: PathBuf,
+    user_home: PathBuf,
+}
+
+impl AgentBox {
+    /// Opens the box `name` for the repository `from` is in, creating its
+    /// worktree and branch the first time.
+    pub fn open(roots: &Roots, from: &Path, name: &str) -> Result<Self> {
+        validate_id(name).map_err(|_| {
+            Error::InvalidInput(format!(
+                "invalid box name {name:?}: use lowercase letters, digits and hyphens"
+            ))
+        })?;
+        let git_dir = common_git_dir(from)?;
+        // Git runs hooks and commands from a repository's own config.
+        if canonical(&roots.worktrees_dir).is_ok_and(|boxes| git_dir.starts_with(boxes)) {
+            return Err(Error::UnsafePath(format!(
+                "{} is a repository inside a box; an agent may have made it",
+                git_dir.display()
+            )));
+        }
+        let repo = repo_name(&git_dir)?;
+        let dir = roots.state_dir.join("boxes").join(&repo).join(name);
+        claim(&dir, &git_dir)?;
+        let worktree = roots.worktrees_dir.join(&repo).join(name);
+        if worktree.exists() {
+            if common_git_dir(&worktree)? != git_dir || !worktree.join(".git").is_file() {
+                return Err(Error::Conflict(format!(
+                    "{} is not a worktree of {}; pick another box name",
+                    worktree.display(),
+                    git_dir.display()
+                )));
+            }
+        } else {
+            add_worktree(from, &worktree, name)?;
+        }
+        let this = Self {
+            name: name.to_string(),
+            worktree: canonical(&worktree)?,
+            git_dir,
+            dir,
+            user_home: canonical(&roots.home)?,
+        };
+        for dir in [this.home(), this.config()] {
+            fs::create_dir_all(&dir)
+                .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;
+        }
+        Ok(this)
+    }
+
+    /// The generated profile config this box runs with. Its own copy, so one
+    /// profile can run in several boxes at once.
+    pub fn config(&self) -> PathBuf {
+        self.dir.join("config")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.join("home")
+    }
+
+    /// Held for as long as the agent runs.
+    pub fn lock(&self) -> Result<LockGuard> {
+        let busy = || Error::InvalidInput(format!("box {} is already running", self.name));
+        let guard = LockGuard::acquire(&self.dir, "box").map_err(|err| match err {
+            Error::Locked(_) => busy(),
+            other => other,
+        })?;
+        // The lock names the harn that took it. If that one was killed, its
+        // agent may live on.
+        if self.has_processes() {
+            return Err(busy());
+        }
+        Ok(guard)
+    }
+
+    /// Whether a `bwrap` for this box is alive: the box home is on its command
+    /// line, which the agent cannot change.
+    fn has_processes(&self) -> bool {
+        let home = self.home();
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            fs::read(entry.path().join("cmdline")).is_ok_and(|line| {
+                line.split(|byte| *byte == 0)
+                    .any(|arg| arg == home.as_os_str().as_bytes())
+            })
+        })
+    }
+
+    /// The command that runs `spec` inside this box. Fails when a tool it
+    /// depends on is missing: a box never falls back to an open launch.
+    pub fn command(&self, spec: &LaunchSpec, needs: &BoxNeeds) -> Result<Command> {
+        if !cfg!(target_os = "linux") {
+            return Err(Error::InvalidInput("boxes need Linux".into()));
+        }
+        let tool = |name: &str, package: &str| {
+            find_program(name).ok_or_else(|| {
+                Error::InvalidInput(format!("boxes need {name}: install the {package} package"))
+            })
+        };
+        let bwrap = tool("bwrap", "bubblewrap")?;
+        let pasta = tool("pasta", "passt")?;
+        let resolv = self.dir.join("resolv.conf");
+        let sound = self.dir.join("asound.conf");
+        for (path, text) in [
+            (&resolv, format!("nameserver {RESOLVER}\n")),
+            (&sound, SILENCE.to_string()),
+        ] {
+            fs::write(path, text)
+                .map_err(|err| Error::io(format!("write {}", path.display()), err))?;
+        }
+
+        let mut args: Vec<OsString> = Vec::new();
+        if let Some(systemd_run) = limiter() {
+            args.push(systemd_run.into());
+            args.extend(
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--property=MemoryMax=50%",
+                    "--property=TasksMax=4096",
+                    "--",
+                ]
+                .map(OsString::from),
+            );
+        }
+        args.push(pasta.into());
+        args.extend(network_args(&needs.local_ports));
+        args.push(bwrap.into());
+        args.extend(self.bwrap_args(spec, needs, &resolv, &sound)?);
+
+        let mut command = Command::new(&args[0]);
+        command.args(&args[1..]).env_clear();
+        command.envs(std::env::vars_os().filter(|(key, _)| {
+            key.to_str().is_some_and(|key| {
+                ENVIRONMENT.contains(&key) || SESSION.contains(&key) || key.starts_with("LC_")
+            })
+        }));
+        command.envs(&spec.env);
+        for key in &spec.unset_env {
+            command.env_remove(key);
+        }
+        command.env("HOME", &self.user_home);
+        // Git cannot refresh the read-only index, so it must not try to.
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+        command.env("ALSA_CONFIG_PATH", "/run/asound.conf");
+        // Not the worktree: what runs before the box exists must not start in
+        // a folder the agent fills.
+        command.current_dir("/");
+        Ok(command)
+    }
+
+    fn bwrap_args(
+        &self,
+        spec: &LaunchSpec,
+        needs: &BoxNeeds,
+        resolv: &Path,
+        sound: &Path,
+    ) -> Result<Vec<OsString>> {
+        let mut args = Mounts::default();
+        // The system, without /run, /var, /mnt or other people's homes.
+        for dir in ["/usr", "/etc", "/opt", "/nix"] {
+            args.read_only(Path::new(dir));
+        }
+        for dir in ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] {
+            match fs::read_link(dir) {
+                Ok(target) => args.push(["--symlink".into(), target.into(), dir.into()]),
+                Err(_) => args.read_only(Path::new(dir)),
+            }
+        }
+        args.push(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"].map(OsString::from));
+        args.push(["--tmpfs", "/run"].map(OsString::from));
+        // /etc/resolv.conf is often a link into /run.
+        let resolv_target =
+            fs::canonicalize("/etc/resolv.conf").unwrap_or_else(|_| "/etc/resolv.conf".into());
+        args.bind("--ro-bind", resolv, &resolv_target);
+        args.bind("--ro-bind", sound, Path::new("/run/asound.conf"));
+
+        // A private home over the real one, then back in only what it needs.
+        args.bind("--bind", &self.home(), &self.user_home);
+        for dir in TOOLCHAINS {
+            args.read_only(&self.user_home.join(dir));
+        }
+        // A program given by path may be a link, which nothing can mount over.
+        let mut program = PathBuf::from(&spec.program);
+        if program.is_absolute() {
+            program = canonical(&program)?;
+            args.read_only(&program);
+        }
+        for (host, inside) in &needs.read_paths {
+            args.bind("--ro-bind-try", host, inside);
+        }
+        let config = canonical(&self.config())?;
+        args.bind("--ro-bind", &config, &config);
+
+        // The agent edits, you commit: writable Git data would let it plant a
+        // hook or config that runs outside the box the next time you use Git.
+        args.bind("--bind", &self.worktree, &self.worktree);
+        let pointer = self.worktree.join(".git");
+        args.bind("--ro-bind", &pointer, &pointer);
+        args.bind("--ro-bind", &self.git_dir, &self.git_dir);
+        args.push(["--chdir".into(), self.worktree.clone().into()]);
+        self.clear_links(&args.targets)?;
+
+        // `pasta` maps the caller to root; map back, with no privileges left.
+        let owner = fs::metadata(&self.worktree)
+            .map_err(|err| Error::io(format!("stat {}", self.worktree.display()), err))?;
+        args.push(["--uid".into(), owner.uid().to_string().into()]);
+        args.push(["--gid".into(), owner.gid().to_string().into()]);
+        args.push(
+            [
+                "--unshare-user",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--unshare-cgroup-try",
+                "--disable-userns",
+                "--cap-drop",
+                "ALL",
+                "--die-with-parent",
+            ]
+            .map(OsString::from),
+        );
+        // Without this, a program in the box could type into your terminal.
+        // A new session also stops resize signals, so only where needed.
+        if fs::read_to_string("/proc/sys/dev/tty/legacy_tiocsti")
+            .map_or(true, |value| value.trim() != "0")
+        {
+            args.push(["--new-session".into()]);
+        }
+        for key in SESSION {
+            args.push(["--unsetenv".into(), key.into()]);
+        }
+        args.push(["--".into(), program.into()]);
+        args.push(spec.args.iter().map(OsString::from));
+        Ok(args.args)
+    }
+
+    /// Removes links the agent left in its home where this launch mounts
+    /// something, so that every mount lands where it says.
+    fn clear_links(&self, targets: &[PathBuf]) -> Result<()> {
+        for target in targets {
+            let Ok(path) = target.strip_prefix(&self.user_home) else {
+                continue;
+            };
+            let mut at = self.home();
+            for part in path.components() {
+                if let Component::Normal(part) = part {
+                    at.push(part);
+                    if at.is_symlink() {
+                        remove_any(&at)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Git repositories inside the worktree, which the agent may have made.
+    /// Git, and prompts that call it, run commands named in such a
+    /// repository's config as soon as you step into its folder. In a submodule
+    /// folder, `git status` and `git diff` at the top are enough.
+    pub fn planted_repositories(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.worktree.clone()];
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = fs::read_dir(&folder) else {
+                continue;
+            };
+            // At the top, Git finds the worktree's own `.git` first.
+            let bare = folder != self.worktree
+                && ["HEAD", "objects", "refs", "config"]
+                    .iter()
+                    .all(|name| folder.join(name).exists());
+            if bare {
+                found.push(folder.clone());
+            }
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_name() == ".git" {
+                    if folder != self.worktree {
+                        found.push(path);
+                    }
+                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push(path);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+}
+
+#[derive(Default)]
+struct Mounts {
+    args: Vec<OsString>,
+    /// Paths inside the box that something is mounted on.
+    targets: Vec<PathBuf>,
+}
+
+impl Mounts {
+    fn push(&mut self, args: impl IntoIterator<Item = OsString>) {
+        self.args.extend(args);
+    }
+
+    fn bind(&mut self, kind: &str, source: &Path, dest: &Path) {
+        self.targets.push(dest.to_path_buf());
+        self.push([kind.into(), source.into(), dest.into()]);
+    }
+
+    /// Readable at the same path; skipped when the host does not have it.
+    fn read_only(&mut self, path: &Path) {
+        self.bind("--ro-bind-try", path, path);
+    }
+}
+
+/// A network of its own. Out of it: the internet and local network through
+/// the host, and on the host's own localhost only `ports`.
+fn network_args(ports: &[u16]) -> Vec<OsString> {
+    let ports = if ports.is_empty() {
+        "none".to_string()
+    } else {
+        ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    [
+        "--config-net",
+        "--quiet",
+        "--no-map-gw",
+        "--dns-forward",
+        RESOLVER,
+        "-t",
+        "none",
+        "-u",
+        "none",
+        "-U",
+        "none",
+        "-T",
+        &ports,
+        "--",
+    ]
+    .map(OsString::from)
+    .to_vec()
+}
+
+/// Whether memory and process limits can be applied: they need a systemd user
+/// session, which containers and some servers do not have.
+pub fn limits_available() -> bool {
+    limiter().is_some()
+}
+
+fn limiter() -> Option<PathBuf> {
+    let session = std::env::var_os("XDG_RUNTIME_DIR")?;
+    if !Path::new(&session).join("systemd/private").exists() {
+        return None;
+    }
+    find_program("systemd-run")
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    find_in(&std::env::var_os("PATH")?, name)
+}
+
+/// Skips relative `PATH` entries: they could name a folder the agent fills.
+fn find_in(path: &OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+/// Makes `dir` this repository's. Fails if another repository of the same name
+/// has it: its home holds the other agent's files and sessions.
+fn claim(dir: &Path, git_dir: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|err| Error::io(format!("create {}", dir.display()), err))?;
+    let owner = dir.join("repository");
+    match fs::read(&owner) {
+        Ok(found) if found == git_dir.as_os_str().as_bytes() => Ok(()),
+        Ok(found) => Err(Error::Conflict(format!(
+            "{} belongs to {}; pick another box name",
+            dir.display(),
+            String::from_utf8_lossy(&found)
+        ))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::write(&owner, git_dir.as_os_str().as_bytes())
+                .map_err(|err| Error::io(format!("write {}", owner.display()), err))
+        }
+        Err(err) => Err(Error::io(format!("read {}", owner.display()), err)),
+    }
+}
+
+fn canonical(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path).map_err(|err| Error::io(format!("resolve {}", path.display()), err))
+}
+
+fn git(from: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(from)
+        .args(args)
+        .output()
+        .map_err(|err| Error::io("start git", err))
+}
+
+fn common_git_dir(from: &Path) -> Result<PathBuf> {
+    let output = git(
+        from,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if !output.status.success() {
+        return Err(Error::InvalidInput(format!(
+            "a box needs a Git repository, and {} is not in one",
+            from.display()
+        )));
+    }
+    canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))
+}
+
+/// `api` for both `~/code/api/.git` and the bare `~/code/api.git`.
+fn repo_name(git_dir: &Path) -> Result<String> {
+    let named = if git_dir.file_name().is_some_and(|name| name == ".git") {
+        git_dir.parent().and_then(Path::file_name)
+    } else {
+        git_dir.file_stem()
+    };
+    named
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| Error::InvalidInput(format!("no name for {}", git_dir.display())))
+}
+
+fn add_worktree(from: &Path, worktree: &Path, branch: &str) -> Result<()> {
+    if let Some(parent) = worktree.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| Error::io(format!("create {}", parent.display()), err))?;
+    }
+    let path = worktree.display().to_string();
+    let reference = format!("refs/heads/{branch}");
+    let exists = git(from, &["show-ref", "--verify", "--quiet", &reference])?
+        .status
+        .success();
+    let output = if exists {
+        git(from, &["worktree", "add", &path, branch])?
+    } else {
+        git(from, &["worktree", "add", "-b", branch, &path])?
+    };
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::InvalidInput(format!(
+        "cannot create the worktree for box {branch}: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    struct Fixture {
+        root: PathBuf,
+        roots: Roots,
+        repo: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("harn-box-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let home = root.join("home");
+            let repo = home.join("code/api");
+            fs::create_dir_all(&repo).unwrap();
+            fs::write(home.join("secret"), "token").unwrap();
+            fs::write(repo.join("README"), "hello\n").unwrap();
+            for args in [
+                vec!["init", "-q", "-b", "main"],
+                vec!["add", "README"],
+                vec![
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "first",
+                ],
+            ] {
+                assert!(git(&repo, &args).unwrap().status.success(), "{args:?}");
+            }
+            Self {
+                roots: Roots::for_home(&home),
+                root,
+                repo,
+            }
+        }
+
+        fn open(&self, name: &str) -> Result<AgentBox> {
+            AgentBox::open(&self.roots, &self.repo, name)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn shell(script: &str) -> LaunchSpec {
+        LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::new(),
+            cwd: None,
+            unset_env: vec![],
+            config_dir: None,
+        }
+    }
+
+    /// Runs `script` in the box, or `None` where this machine cannot make one
+    /// (no tools, or a kernel that forbids unprivileged user namespaces).
+    fn run(agent_box: &AgentBox, needs: &BoxNeeds, script: &str) -> Option<String> {
+        let probe = agent_box
+            .command(&shell("true"), needs)
+            .and_then(|mut command| Ok(command.output()?));
+        let problem = match probe {
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(String::from_utf8_lossy(&output.stderr).into_owned()),
+            Err(err) => Some(err.to_string()),
+        };
+        if let Some(problem) = problem {
+            assert!(
+                std::env::var_os("HARNESSER_REQUIRE_BOX").is_none(),
+                "this machine cannot run boxes: {problem}"
+            );
+            eprintln!("skipped: this machine cannot run boxes: {problem}");
+            return None;
+        }
+        let output = agent_box
+            .command(&shell(script), needs)
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    #[test]
+    fn a_box_is_a_worktree_on_its_own_branch_and_can_be_reopened() {
+        let fixture = Fixture::new("open");
+        let first = fixture.open("fix-login").unwrap();
+        assert!(first.worktree.join("README").is_file());
+        assert!(first.worktree.ends_with("api/fix-login"));
+        let branch = git(&first.worktree, &["branch", "--show-current"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "fix-login");
+        assert_eq!(fixture.open("fix-login").unwrap().worktree, first.worktree);
+        // Opened from inside another box, it still belongs to the repository.
+        let nested = AgentBox::open(&fixture.roots, &first.worktree, "other").unwrap();
+        assert!(nested.worktree.ends_with("api/other"));
+    }
+
+    #[test]
+    fn a_box_refuses_bad_names_other_folders_and_a_second_agent() {
+        let fixture = Fixture::new("refuse");
+        for name in ["", "../up", "Fix", "-x", "a/b"] {
+            let err = fixture.open(name).unwrap_err().to_string();
+            assert!(err.contains("invalid box name"), "{name}: {err}");
+        }
+        let outside = fixture.root.join("plain");
+        fs::create_dir_all(&outside).unwrap();
+        let err = AgentBox::open(&fixture.roots, &outside, "x").unwrap_err();
+        assert!(err.to_string().contains("needs a Git repository"), "{err}");
+
+        // Same repository name elsewhere: never hand out the other's worktree.
+        let shared = fixture.open("shared").unwrap();
+        let twin = fixture.root.join("home/other/api");
+        fs::create_dir_all(&twin).unwrap();
+        assert!(git(&twin, &["init", "-q"]).unwrap().status.success());
+        let err = AgentBox::open(&fixture.roots, &twin, "shared").unwrap_err();
+        assert!(err.to_string().contains("belongs to"), "{err}");
+        // Nor its home, which outlives the worktree.
+        fs::remove_dir_all(&shared.worktree).unwrap();
+        let err = AgentBox::open(&fixture.roots, &twin, "shared").unwrap_err();
+        assert!(err.to_string().contains("belongs to"), "{err}");
+
+        // A repository the agent made is not one to open boxes from.
+        let planted = fixture.open("task").unwrap().worktree.join("vendor");
+        fs::create_dir_all(&planted).unwrap();
+        assert!(git(&planted, &["init", "-q"]).unwrap().status.success());
+        let err = AgentBox::open(&fixture.roots, &planted, "next").unwrap_err();
+        assert!(err.to_string().contains("inside a box"), "{err}");
+
+        let agent_box = fixture.open("busy").unwrap();
+        let _held = agent_box.lock().unwrap();
+        let err = agent_box.lock().err().unwrap().to_string();
+        assert!(err.contains("box busy is already running"), "{err}");
+    }
+
+    #[test]
+    fn the_box_hides_everything_but_the_worktree() {
+        let fixture = Fixture::new("files");
+        let agent_box = fixture.open("task").unwrap();
+        let home = fixture.root.join("home");
+        let script = format!(
+            r#"
+            [ -e {home}/secret ] && echo LEAK home
+            [ -e {home}/code/api/README ] && echo LEAK checkout
+            [ -e /var/run/docker.sock ] && echo LEAK docker
+            [ -e /run/user ] && echo LEAK session
+            [ -n "$HARN_BOX_TEST_TOKEN$SSH_AUTH_SOCK$XDG_RUNTIME_DIR$DBUS_SESSION_BUS_ADDRESS" ] && echo LEAK env
+            touch /usr/x 2>/dev/null && echo LEAK system
+            echo note > {home}/kept && echo changed >> README && echo new > file && echo wrote
+            id -u; grep CapEff /proc/self/status
+            "#,
+            home = home.display()
+        );
+        std::env::set_var("HARN_BOX_TEST_TOKEN", "x");
+        let Some(output) = run(&agent_box, &BoxNeeds::default(), &script) else {
+            return;
+        };
+        assert!(!output.contains("LEAK"), "{output}");
+        assert!(output.contains("wrote"), "{output}");
+        let uid = fs::metadata(&fixture.root).unwrap().uid();
+        assert!(output.contains(&format!("\n{uid}\n")), "{output}");
+        assert!(output.contains("0000000000000000"), "{output}");
+        assert!(agent_box.worktree.join("file").is_file());
+        assert!(!home.join("kept").exists(), "wrote into the real home");
+        let again = run(
+            &agent_box,
+            &BoxNeeds::default(),
+            &format!("cat {}/kept", home.display()),
+        );
+        assert_eq!(again.as_deref(), Some("note\n"), "the box home is kept");
+    }
+
+    #[test]
+    fn git_can_be_read_but_not_changed_from_the_box() {
+        let fixture = Fixture::new("git");
+        let agent_box = fixture.open("task").unwrap();
+        let git_dir = fixture.repo.join(".git");
+        let script = format!(
+            r#"
+            echo changed >> README
+            git diff --stat | grep -q README && echo diff works
+            git add README 2>/dev/null && echo ESCAPE index
+            echo x > {git}/hooks/post-commit 2>/dev/null && echo ESCAPE hook
+            git config core.fsmonitor evil 2>/dev/null && echo ESCAPE config
+            rm -f .git 2>/dev/null; mv .git moved 2>/dev/null; echo x > .git 2>/dev/null && echo ESCAPE pointer
+            [ -f .git ] && echo pointer intact
+            "#,
+            git = git_dir.display()
+        );
+        let Some(output) = run(&agent_box, &BoxNeeds::default(), &script) else {
+            return;
+        };
+        assert!(!output.contains("ESCAPE"), "{output}");
+        assert!(output.contains("diff works"), "{output}");
+        assert!(output.contains("pointer intact"), "{output}");
+        assert!(!git_dir.join("hooks/post-commit").exists());
+    }
+
+    #[test]
+    fn only_named_localhost_ports_are_reachable() {
+        let fixture = Fixture::new("net");
+        let agent_box = fixture.open("task").unwrap();
+        let serve = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\nhi");
+                }
+            });
+            port
+        };
+        let (allowed, other) = (serve(), serve());
+        let needs = BoxNeeds {
+            local_ports: vec![allowed],
+            ..BoxNeeds::default()
+        };
+        let probe = |port: u16| {
+            format!(
+                "(bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}; read -t 3 -u 3 line; echo {port} \
+                 $line') 2>/dev/null; true;"
+            )
+        };
+        let script = format!(
+            "{} {} grep -c '@/tmp/.X11-unix' /proc/net/unix || true",
+            probe(allowed),
+            probe(other)
+        );
+        let Some(output) = run(&agent_box, &needs, &script) else {
+            return;
+        };
+        assert!(
+            output.contains(&format!("{allowed} HTTP/1.0 200")),
+            "{output}"
+        );
+        assert!(!output.contains(&format!("{other} HTTP")), "{output}");
+        assert!(output.trim_end().ends_with('0'), "desktop: {output}");
+    }
+
+    #[test]
+    fn planted_repositories_are_found_and_the_worktree_is_not_one() {
+        let fixture = Fixture::new("planted");
+        let agent_box = fixture.open("task").unwrap();
+        for name in ["HEAD", "objects", "refs", "config"] {
+            fs::write(agent_box.worktree.join(name), "").unwrap();
+        }
+        assert!(agent_box.planted_repositories().is_empty());
+        let nested = agent_box.worktree.join("vendor/evil");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(git(&nested, &["init", "-q"]).unwrap().status.success());
+        let bare = agent_box.worktree.join("bare");
+        fs::create_dir_all(&bare).unwrap();
+        assert!(git(&bare, &["init", "-q", "--bare"])
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(
+            agent_box.planted_repositories(),
+            vec![bare, nested.join(".git")]
+        );
+    }
+
+    #[test]
+    fn nothing_before_the_box_is_looked_up_in_the_agents_folder() {
+        let shell_path = find_in(OsStr::new(".:/bin"), "sh");
+        assert_eq!(shell_path, Some(PathBuf::from("/bin/sh")));
+        // Tests start in the crate's folder, so this file is there to find.
+        assert!(Path::new("Cargo.toml").is_file());
+        assert_eq!(find_in(OsStr::new(".:"), "Cargo.toml"), None);
+
+        let fixture = Fixture::new("path");
+        let agent_box = fixture.open("task").unwrap();
+        let Ok(command) = agent_box.command(&shell("true"), &BoxNeeds::default()) else {
+            return;
+        };
+        assert!(Path::new(command.get_program()).is_absolute());
+        for tool in ["pasta", "bwrap"] {
+            assert!(!command.get_args().any(|arg| arg == tool), "{tool}");
+        }
+        assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+    }
+
+    #[test]
+    fn links_left_in_the_box_home_do_not_redirect_the_next_launch() {
+        let fixture = Fixture::new("links");
+        let agent_box = fixture.open("task").unwrap();
+        fs::create_dir_all(fixture.root.join("home/.cargo/bin")).unwrap();
+        let outside = fixture.root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let link = agent_box.home().join(".cargo");
+        for target in ["outside", "missing"] {
+            remove_any(&link).unwrap();
+            std::os::unix::fs::symlink(fixture.root.join(target), &link).unwrap();
+            let found = run(&agent_box, &BoxNeeds::default(), "ls -d ~/.cargo/bin");
+            if found.is_none() {
+                return;
+            }
+            assert!(link.symlink_metadata().unwrap().is_dir(), "{target}");
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_box_whose_harn_died_still_counts_as_running() {
+        let fixture = Fixture::new("orphan");
+        let agent_box = fixture.open("task").unwrap();
+        if run(&agent_box, &BoxNeeds::default(), "true").is_none() {
+            return;
+        }
+        drop(agent_box.lock().unwrap());
+        let mut child = agent_box
+            .command(&shell("echo up; sleep 30"), &BoxNeeds::default())
+            .unwrap()
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut up = [0; 2];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut up).unwrap();
+        // Nothing holds the lock, as when the harn that did was killed.
+        let err = agent_box.lock().err().map(|err| err.to_string());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(err.unwrap().contains("already running"));
+    }
+
+    #[test]
+    fn no_port_means_no_way_to_localhost() {
+        let text = |ports: &[u16]| {
+            network_args(ports)
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(text(&[]).ends_with("-T none --"));
+        assert!(text(&[8080, 11434]).ends_with("-T 8080,11434 --"));
+    }
+}

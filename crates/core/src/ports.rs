@@ -25,6 +25,11 @@ pub trait Harness: Send + Sync {
     ) -> Result<Plan>;
     fn apply(&self, plan: &Plan, mode: ApplyMode) -> Result<ApplyReport>;
     fn launch_spec(&self, plan: &Plan, request: &LaunchRequest) -> Result<LaunchSpec>;
+    /// Host files and local services an app launched from `plan` cannot work
+    /// without, so that a box lets exactly those in.
+    fn box_needs(&self, _plan: &Plan, _home: &Path) -> Result<BoxNeeds> {
+        Ok(BoxNeeds::default())
+    }
     /// Runs after a launched app exits; fails loudly if it stripped generated
     /// files that must stay intact.
     fn verify_after_launch(&self, _plan: &Plan) -> Result<()> {
@@ -75,6 +80,7 @@ pub enum Capability {
     Overlay,
     Packages,
     Source,
+    Box,
 }
 
 impl Capability {
@@ -91,6 +97,7 @@ impl Capability {
             Self::Overlay => "profile overlays",
             Self::Packages => "plugin package tooling",
             Self::Source => "local source inspection",
+            Self::Box => "boxed launches",
         }
     }
 }
@@ -176,6 +183,15 @@ pub struct LaunchSpec {
     /// Generated config directory for this launch; recorded in running state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BoxNeeds {
+    /// Files the app reads, such as logins and key files: the path on the
+    /// host, and the path inside the box.
+    pub read_paths: Vec<(PathBuf, PathBuf)>,
+    /// Ports on the host's localhost, such as a local model server's.
+    pub local_ports: Vec<u16>,
 }
 
 /// One prompt to send through a harness's non-interactive chat client.

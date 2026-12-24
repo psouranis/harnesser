@@ -37,11 +37,12 @@ harn                  # the TUI
 harn board            # local browser dashboard
 harn gateway          # OpenAI-compatible /v1 gateway over profile presets
 harn launch lean      # launch OpenCode with a profile
+harn launch lean --box fix-login   # the same, confined to its own Git worktree
 harn use lean         # make this folder use that profile
 harn usage            # what agents used, per profile
 harn upgrade          # update harn
 ```
 
 See [docs/usage.md](docs/usage.md) for the full guide, plus
-[profiles](docs/profiles.md), [architecture](docs/architecture.md), and
+[profiles](docs/profiles.md), [boxes](docs/boxes.md), [architecture](docs/architecture.md), and
 [evaluation](docs/eval.md).

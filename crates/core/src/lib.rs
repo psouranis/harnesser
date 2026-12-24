@@ -707,15 +707,19 @@ mod tests {
         assert_eq!(core.harness_id(), "opencode");
         assert_eq!(core.harness_ids(), vec!["opencode", "pi"]);
         core.save_profile("default", &Profile::default()).unwrap();
-        let mut pi_profile = Profile::default();
-        pi_profile.harness = "pi".into();
+        let pi_profile = Profile {
+            harness: "pi".into(),
+            ..Profile::default()
+        };
         core.save_profile("pi", &pi_profile).unwrap();
         assert_eq!(core.inventory().unwrap().harness, "opencode");
         assert_eq!(core.inventory_for("default").unwrap().harness, "opencode");
         assert_eq!(core.inventory_for("pi").unwrap().harness, "pi");
         assert_eq!(core.plan("pi", None).unwrap().harness, "pi");
-        let mut unknown = Profile::default();
-        unknown.harness = "unknown".into();
+        let unknown = Profile {
+            harness: "unknown".into(),
+            ..Profile::default()
+        };
         core.save_profile("unknown", &unknown).unwrap();
         assert!(matches!(
             core.plan("unknown", None),

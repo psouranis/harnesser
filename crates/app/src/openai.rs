@@ -1593,7 +1593,7 @@ mod tests {
         );
         assert!(!models.contains("local/qwen4-256k"), "{models}");
         assert!(models.contains("⚠ Fallback"), "{models}");
-        assert!(models.contains("⚠ Fallback runtime") == false);
+        assert!(!models.contains("⚠ Fallback runtime"));
 
         let body = json!({
             "model": "opencode/minimal/architect/opencode-go/deepseek-v4.1-flash",

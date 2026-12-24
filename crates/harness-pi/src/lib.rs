@@ -582,15 +582,17 @@ mod tests {
         assert_eq!(inventory.count(ItemKind::Agent), 1);
         assert_eq!(inventory.count(ItemKind::Command), 1);
         assert_eq!(inventory.count(ItemKind::Skill), 1);
-        let mut profile = Profile::default();
-        profile.harness = "pi".into();
-        profile.disabled = Disabled {
-            agents: BTreeSet::new(),
-            commands: BTreeSet::new(),
-            skills: BTreeSet::from(["demo".to_string()]),
-            plugins: BTreeSet::new(),
-            mcps: BTreeSet::new(),
-            tools: BTreeSet::new(),
+        let profile = Profile {
+            harness: "pi".into(),
+            disabled: Disabled {
+                agents: BTreeSet::new(),
+                commands: BTreeSet::new(),
+                skills: BTreeSet::from(["demo".to_string()]),
+                plugins: BTreeSet::new(),
+                mcps: BTreeSet::new(),
+                tools: BTreeSet::new(),
+            },
+            ..Profile::default()
         };
         let dest = root.join("pi/minimal");
         let plan = harness.plan(&profile, &inventory, &dest, None).unwrap();
@@ -618,8 +620,10 @@ mod tests {
         fixture(&root);
         let roots = roots(&root);
         let core = Core::with_harnesses(roots, vec![Box::new(crate::PiHarness)]).unwrap();
-        let mut profile = Profile::default();
-        profile.harness = "pi".into();
+        let profile = Profile {
+            harness: "pi".into(),
+            ..Profile::default()
+        };
         core.save_profile("work", &profile).unwrap();
         let plan = core.plan("work", None).unwrap();
         assert_eq!(plan.harness, "pi");

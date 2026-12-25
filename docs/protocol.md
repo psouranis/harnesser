@@ -52,6 +52,12 @@ Exit code 0 on success, 1 on error.
 | `harn remove <plugin|mcp> <id> --yes --json` | `RemovalReport` |
 | `harn remove <kind> <id> --profile <id> --yes --json` | `OverlayRemovalReport` |
 | `harn doctor [id] --json` | `DoctorReport` (includes profile overlays) |
+| `harn service bind <name> <profile> --listen <addr> --json` | `{ "service": ..., "profile": ..., "listen": ..., "token_created": ..., "token"?: ... }` |
+| `harn service link <name> <url> --token ... --json` | `{ "service": ..., "url": ..., "linked": true }` |
+| `harn service list --json` | `{ "services": [{ "name", "profile", "listen", "url", "has_token" }] }` |
+| `harn service show <name> [--show-token] --json` | service fields; `token` only with `--show-token` |
+| `harn service unlink <name> --json` | `{ "service": ..., "removed": ... }` |
+| `harn service push <name> --json` | receiver's apply report (`{ "ok", "service", "profile", "files_changed", "changed", "warnings" }`) |
 
 `apply` additions:
 

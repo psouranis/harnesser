@@ -689,11 +689,61 @@ interactive.
 | `harn doctor [id]` | check profiles, state, and catalog warnings |
 | `harn protocol` / `harn version` | print protocol version or binary version |
 
+## Services: syncing profiles between machines
+
+A service links a profile to something that runs it on another machine (for
+example T3 Code on the homelab server). The receiver binds a profile and a
+listen address, then runs `harn service serve`; the sender stores the URL and
+a shared token, and runs `harn service push` by hand or `harn service watch`
+to push whenever the catalog or profiles change.
+
+On the receiver (the machine where the service runs):
+
+```sh
+harn service bind t3code server --listen 127.0.0.1:8095
+# new binding: prints the one-time pairing token; later binds keep it
+harn service show t3code --show-token     # print the token again for pairing
+harn service serve t3code                 # foreground listener, e.g. in the container
+```
+
+With `--json`, `bind` includes `"token"` only when it created a new token (or
+with `--show-token`). Bind the listener to `127.0.0.1` and put an HTTPS
+reverse proxy in front of it (Tailscale Serve, Caddy, nginx), or keep both
+ends on a private encrypted network. The token travels in
+`Authorization: Bearer ...`; do not expose the plain HTTP listener.
+
+On the sender (the machine whose catalog and profiles are canonical):
+
+```sh
+harn service link t3code https://host.example:8505 --token-file ~/.config/harnesser/t3code.token
+harn service push t3code                  # one sync now
+harn service watch t3code --interval 2    # push on every change (foreground)
+harn service list                         # bindings and links; never shows tokens
+harn service unlink t3code
+```
+
+`link` reads `--token` or `--token-file`; the token is stored in
+`~/.config/harnesser/services.json` (0600), never in a profile. The receiver
+checks the Bearer token in constant time before accepting anything. A push
+sends a snapshot of the local `~/.harnesser/catalog` and
+`~/.config/harnesser/profiles`; the receiver writes the files (removing stale
+ones, refusing paths that escape those folders), then runs `harn apply` on
+the bound profile with `ApplyMode::Live`, so a running OpenCode picks up the
+configuration at its next model step. Profiles' machine-local overlays and
+credentials are not part of the snapshot.
+
+`harn service watch` prints a line after each successful sync and keeps
+retrying with the same interval if the receiver is unreachable. Run it as a
+user service so edits reached through any tool (not just harn's TUI) are
+pushed automatically. If the sender is off, the receiver keeps its last
+applied copy.
+
 ## Files and state
 
 ```
 ~/.config/harnesser/profiles/<id>.json    portable profile definitions
 ~/.config/harnesser/config.json           theme and linked folders
+~/.config/harnesser/services.json         service bindings/links and tokens (0600)
 ~/.harnesser/catalog/                     OpenCode source catalog for all profiles
 ~/.harnesser/profiles/<id>/               per-profile overlay and manifest.json
 ~/.harnesser/opencode/<id>/               generated complete OpenCode config copy

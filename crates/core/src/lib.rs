@@ -10,6 +10,7 @@ pub mod redact;
 pub mod roots;
 pub mod sandbox;
 pub mod service;
+pub mod services;
 pub mod state;
 pub mod util;
 

@@ -100,6 +100,12 @@ profile JSON: they reference absolute paths and installed versions. The profile
 store merges the sidecar on load and splits it on save, so profiles can be
 shared between machines.
 
+Service bindings and links live in `~/.config/harnesser/services.json` (0600):
+a receiver binds a profile and listen address, a sender stores the URL and
+shared token. `harn service serve` authenticates a snapshot of the catalog and
+portable profiles and applies the bound profile; `harn service watch` pushes
+changes from the canonical machine.
+
 The activity store is a cache, not a source of truth. Each harness adapter
 syncs its own sessions into the normalized `sessions` and `calls` tables;
 OpenCode remains authoritative for OpenCode. The board reads the store, so a

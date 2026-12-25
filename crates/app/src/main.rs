@@ -13,6 +13,7 @@ mod board_data;
 mod eval;
 mod openai;
 mod prompt;
+mod sync;
 mod upgrade;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -441,6 +442,7 @@ fn run(raw: Vec<String>) -> Result<i32> {
             )
         }
         "box" => handle_box(&core, &rest, json),
+        "service" => sync::run(&core, &rest, json),
         "use" => handle_use(&core, &rest, json),
         "usage" => handle_usage(&core, &rest, json),
         "panel" => {
@@ -1995,6 +1997,15 @@ usage:
                                     run its tests, or anything else, inside the box
   harn box rm <name> [dir]          remove the worktree and the box's own home
   harn use [id] [dir] [--clear]     link a folder to a profile, or show its link
+  harn service bind <name> <profile> [--listen host:port] [--show-token]
+                                    bind a profile to a service on this machine
+  harn service link <name> <url> --token <t> | --token-file <file>
+                                    link this harn manager to a remote service
+  harn service list | show <name> [--show-token] | unlink <name>
+  harn service serve <name>         receive authenticated profile snapshots
+  harn service push <name>          send the catalog/profiles to a remote service
+  harn service watch <name> [--interval seconds]
+                                    push to a remote service whenever they change
   harn usage [name] [--days <n>] [--profile <id>]
                                     what agents used, or the latest calls of one tool
   harn usage --profile <id> --alert <percent>

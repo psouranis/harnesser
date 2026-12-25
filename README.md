@@ -32,6 +32,7 @@ make install
 harn                  # the TUI
 harn board            # local browser dashboard
 harn gateway          # OpenAI-compatible /v1 gateway over profile presets
+harn service watch t3code  # push profile/catalog changes to a linked service
 harn launch lean      # launch OpenCode with a profile
 harn launch lean --box fix-login   # the same, confined to its own Git worktree
 harn use lean         # make this folder use that profile
